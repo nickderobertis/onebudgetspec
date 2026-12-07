@@ -105,12 +105,14 @@ def main(out: Path):
     after_text = mock.report_text(report)
     pages = {
         "1-check-before": terminal(
-            "Before: onebudgetspec check, released v0.2.2 binary (unchanged base); host readings set to fixed synthetic values",
+            "Before: capture of onebudgetspec check on the released v0.2.2 binary (unchanged base); host readings set to fixed synthetic values",
             "$ onebudgetspec check\n" + before_check,
         ),
         "1-check-after": terminal("After (mock): onebudgetspec check", mock.check_terminal(check_json)),
         "2-comment-before": comment(
-            "Before: report --output markdown, released v0.2.2 binary (unchanged base)", before_md
+            "Before: capture of report --output markdown on the released v0.2.2 binary (unchanged base). "
+            "Its Within budget and Details sections are collapsed in the comment; opened here to show their contents.",
+            before_md.replace("<details>", "<details open>"),
         ),
         "2-comment-after": comment(
             "After (mock): report --output markdown. The Informational, Within budget and Details sections "
@@ -118,8 +120,8 @@ def main(out: Path):
             mock.comment_markdown(report).replace("<details>", "<details open>"),
         ),
         "3-joblog-before": job_log(
-            "Before: budgets job log as it reads today; the Check and compare lines are the released v0.2.2 "
-            "binary's stderr over the same budgets",
+            "Before: budgets job log as it reads today, captured on the unchanged base: the Check and compare "
+            "lines are the released v0.2.2 binary's stderr over the same budgets",
             [
                 ("ok", "Check and compare", check_stderr.rstrip("\n").split("\n")),
                 ("x", "Conclude with the ordinary budget verdict", [("error", "Process completed with exit code 1.")]),
