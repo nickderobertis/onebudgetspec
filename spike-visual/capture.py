@@ -105,7 +105,7 @@ def main(out: Path):
     after_text = mock.report_text(report)
     pages = {
         "1-check-before": terminal(
-            "Before: onebudgetspec check, released v0.2.2 binary (unchanged base)",
+            "Before: onebudgetspec check, released v0.2.2 binary (unchanged base); host readings set to fixed synthetic values",
             "$ onebudgetspec check\n" + before_check,
         ),
         "1-check-after": terminal("After (mock): onebudgetspec check", mock.check_terminal(check_json)),

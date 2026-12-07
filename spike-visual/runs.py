@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -10,6 +11,23 @@ import data
 
 HERE = Path(__file__).resolve().parent
 BIN = os.environ.get("ONEBUDGETSPEC_BIN", "onebudgetspec")
+
+# Fixed synthetic host readings: never show a reading taken on the capturing machine.
+HOST = dict(load1=0.5, cpus=4, mem_available_mib=8000)
+HOST_TEXT = re.compile(r"host: load=\S+ mem_available=\S+")
+
+
+def synthetic_host_text(text):
+    """The v0.2.2 text line's host readings, replaced by the fixed synthetic ones."""
+    return HOST_TEXT.sub(
+        f"host: load={HOST['load1']}/{HOST['cpus']} mem_available={HOST['mem_available_mib']}MiB", text
+    )
+
+
+def synthetic_host_json(check):
+    for r in check["results"]:
+        r["host"].update(HOST)
+    return check
 
 
 def write_workspace(ws: Path):
@@ -42,7 +60,8 @@ def run_check(ws: Path):
     stderr_only = subprocess.run(
         [BIN, "check"], cwd=ws, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True
     ).stderr
-    return proc.stdout, proc.returncode, json.loads((ws / "check.json").read_text()), stderr_only
+    check = synthetic_host_json(json.loads((ws / "check.json").read_text()))
+    return synthetic_host_text(proc.stdout), proc.returncode, check, synthetic_host_text(stderr_only)
 
 
 def catalog():
@@ -84,7 +103,7 @@ def _result(b, value, when):
         error=None,
         started_at=when,
         ended_at=when,
-        host=dict(load1=0.5, cpus=4, mem_available_mib=14000, conditions={}),
+        host=dict(HOST, conditions={}),
     )
 
 

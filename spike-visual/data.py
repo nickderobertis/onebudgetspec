@@ -46,7 +46,7 @@ REPORT_ONLY = [
     ("example-wasm-bytes", "bytes", "max", 3000000, 1480000, 6100, 1.2),
 ]
 
-CACHE_MISSING = "its command reads .cache/stats.json, which is not available on this run"
+CACHE_MISSING = "its input .cache/stats.json was missing on that run"
 AUDIT_FAILURE = "example-audit-tool is not installed"
 
 

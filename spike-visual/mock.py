@@ -129,7 +129,8 @@ def command_output(budget_id):
 
 def tails(check):
     out = []
-    failing = [r for r in check["results"] if r["verdict"] != "within"]
+    # an error already carries its stderr tail in its result; an over result gets one here
+    failing = [r for r in check["results"] if r["verdict"] == "over"]
     for r in failing:
         lines = command_output(r["id"])
         if not lines:
