@@ -5,11 +5,6 @@ all-features = true
 [advisories]
 version = 2
 yanked = "deny"
-ignore = [
-    # Unmaintained, not vulnerable, and with no successor release: chrono carries the reports'
-    # serialized timestamps and schemars' chrono04 schemas, so moving off it changes the contract.
-    { id = "RUSTSEC-2026-0543", reason = "chrono is unmaintained with no fixed release; replacing it changes the serialized report contract" },
-]
 
 [licenses]
 version = 2
