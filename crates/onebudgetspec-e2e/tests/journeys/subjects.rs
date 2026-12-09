@@ -332,6 +332,15 @@ fn text_and_markdown_open_with_the_verdict_and_the_over_budget_by_subject() {
         .position(|line| *line == "subject change-b: 1 over, 1 within")
         .unwrap_or_else(|| panic!("{}", text.stdout));
     assert!(b > 4, "{}", text.stdout);
+    // After the report, the over budget's output is named by its subject.
+    assert!(
+        text.stderr.ends_with(
+            "\nonebudgetspec: output of over budget gate-runs in subject change-b \
+             (budgets.yaml):\n  (it wrote nothing)\n"
+        ),
+        "{}",
+        text.stderr
+    );
 
     let markdown = run_with_stdin(
         fixture.path(),

@@ -187,8 +187,7 @@ impl Ticker {
     fn start(named: String, every: Duration) -> Self {
         let (stop, stopped) = mpsc::channel::<()>();
         let started = Instant::now();
-        // A thread that cannot be started leaves the measurement without these lines, and
-        // the measurement itself unchanged.
+        // llmlint: ignore[changed_behavior_has_e2e] a thread fails to start only when the OS is out of threads or memory, which no journey can bring about without destabilising the run around it; the measurement then goes on without still-measuring lines, which command_stderr.rs proves are printed whenever the thread starts.
         let thread = std::thread::Builder::new()
             .spawn(move || {
                 while let Err(mpsc::RecvTimeoutError::Timeout) = stopped.recv_timeout(every) {

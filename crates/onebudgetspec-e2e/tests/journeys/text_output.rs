@@ -153,6 +153,15 @@ fn the_verdict_and_every_failing_budget_come_first_then_each_result_opens_with_i
     assert_eq!(blocks[3].len(), 2, "{:?}", blocks[3]);
     assert!(text.stdout.ends_with('\n'), "{}", text.stdout);
 
+    // After the report, stderr says the errored budget's command wrote nothing.
+    assert!(
+        text.stderr.ends_with(
+            "\nonebudgetspec: output of error budget broken (budgets.yaml):\n  (it wrote nothing)\n"
+        ),
+        "{}",
+        text.stderr
+    );
+
     // The JSON report for the same run still carries the whole detail.
     assert_eq!(result(&report, "bundle-size")["detail"], long_detail());
     assert_eq!(result(&report, "gate-time")["detail"], "WITHIN-DETAIL");
@@ -167,6 +176,11 @@ fn a_passing_check_says_so_and_a_failing_detail_prints_whole_under_the_bound() {
             detailed("steady", 4.0, "max", 10.0, "4 of 10 calls hit the cache"),
             detailed("empty", 4.0, "max", 10.0, ""),
         ]),
+    );
+    let none = fixture.run(["check", "--label", "absent"]);
+    assert_eq!(
+        none.expect_status(0).stdout,
+        "check passed: no budget was measured\n"
     );
     let passing = fixture.run(["check"]);
     passing.expect_status(0);

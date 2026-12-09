@@ -129,7 +129,7 @@ fn a_long_measurement_says_it_is_still_running_before_it_ends() {
     // Waits until the still-measuring line has been read from the binary's stderr and this
     // test has written `release`, so the line provably came before the command ended.
     let waits = node(
-        "const fs = require(\"fs\"); const until = Date.now() + 60000; \
+        "const fs = require(\"fs\"); const until = Date.now() + 20000; \
          const poll = () => fs.existsSync(process.argv[1]) || Date.now() > until \
          ? process.exit(0) : setTimeout(poll, 50); poll();",
         &[&release.to_string_lossy()],
@@ -633,4 +633,24 @@ fn a_command_finishing_within_its_timeout_is_reported_the_same_way() {
     assert_eq!(succeeding["actual"], 3.0);
     assert!(succeeding["error"].is_null(), "{succeeding:#}");
     assert!(!report.to_string().contains("cache cold"), "{report:#}");
+}
+
+#[test]
+fn the_still_measuring_interval_is_a_whole_number_of_seconds_while_capturing() {
+    let fixture = Fixture::new();
+    fixture.budgets("budgets.yaml", &file(&[reported("quick", 1.0, "max", 2.0)]));
+    for args in [
+        &["check", "--still-measuring-every", "0"][..],
+        &["check", "--still-measuring-every", "soon"][..],
+        &["check", "--stream-output", "--still-measuring-every", "5"][..],
+    ] {
+        let run = fixture.run(args);
+        run.expect_status(2);
+        assert!(run.stdout.is_empty(), "{args:?}: {}", run.stdout);
+        assert!(
+            run.stderr.contains("--still-measuring-every"),
+            "{args:?}: {}",
+            run.stderr
+        );
+    }
 }
