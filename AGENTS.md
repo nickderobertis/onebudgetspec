@@ -64,9 +64,11 @@ regenerates them, and each generator's `--check` runs under its project's `lint`
 0, 1 and 3 return the report; 2 raises or rejects `OnebudgetspecError` with the CLI's message.
 
 - **Rust** — `onebudgetspec-core` (`cargo add onebudgetspec-core`): `load`, `select`,
-  `check`, `check_subjects`, `list_report`, `schema_bundle`, `report`, `compare`, `render_markdown` and
-  `merge_standing_report`, in process. Owes
-  `crates/onebudgetspec-core/tests/` (`subjects.rs` for `check_subjects`) and, through the binary, every journey and conformance
+  `check` (and `check_with`, which captures commands' output), `check_subjects` (and
+  `check_subjects_with`), `list_report`, `schema_bundle`, `report`, `compare`, `render_markdown`,
+  `render_text` and `merge_standing_report`, in process. Owes
+  `crates/onebudgetspec-core/tests/` (`subjects.rs` for `check_subjects`, `render_text.rs` for
+  `render_text`) and, through the binary, every journey and conformance
   case; `report` the `rust_report.rs` journey.
 - **Python** — `onebudgetspec-sdk` (`pip install onebudgetspec-sdk`, requiring
   `onebudgetspec-cli==` the workspace version): `check`, `check_subjects`, `validate`, `list_budgets`,
@@ -98,20 +100,21 @@ A new conformance case must use only flags both SDK runners parse; each fails on
 - `crates/onebudgetspec-e2e/tests/journeys/returned_conditions.rs` — returned conditions stay in their result; collisions and malformed ones are errors.
 - `crates/onebudgetspec-e2e/tests/journeys/budget_id.rs` — `ONEBUDGETSPEC_BUDGET_ID` reaches every budget's command and no condition's; one generic runner serves two budgets.
 - `crates/onebudgetspec-e2e/tests/journeys/command_environment.rs` — working directory, a relative program found from the file's directory, inherited environment, empty result file, no shell.
-- `crates/onebudgetspec-e2e/tests/journeys/command_stderr.rs` — a failed or unreadable measurement's `error` keeps its exit status and bounded stderr tail, in JSON and text; a failing condition's diagnostic line too; success unchanged.
+- `crates/onebudgetspec-e2e/tests/journeys/command_stderr.rs` — a failed or unreadable measurement's `error` keeps its exit status and bounded stderr tail, in JSON and text, captured or streamed; a failing condition's diagnostic line too; success unchanged; a long measurement prints a still-measuring line before it ends.
 - `crates/onebudgetspec-e2e/tests/journeys/saved_report.rs` — saved comparisons reproduce offline with all catalog rows, ordinary exits and real external reporter diagnostics; a row's result note is a Details bullet, never in a table, and a document without notes renders with no Notes block; standing history deduplicates and bounds reports.
+- `crates/onebudgetspec-e2e/tests/journeys/report_text.rs` — `report --output text`, the default, over the synthetic observed failed check: plain text, the verdict first, then each failing enforced budget, then report-only failures, flags against the base mean and SD and baseline notes under a heading saying they do not fail the check; an excluded label keeps an over budget report-only exactly as the exit status does; `--output markdown` and `--json` print what they printed.
 - `crates/onebudgetspec-e2e/tests/journeys/report_layout.rs` — over real saved inputs (onepipeline-ui #676, #686, and #686 with a flagged and an enforced `error` row), every row in exactly one of Needs attention (open), Within budget and Not measured (collapsed), each reason and diagnostic once inside Details, no row marked, and v0.2.0's verdicts, flags, statistics and exits.
 - `crates/onebudgetspec-e2e/tests/journeys/standing_report.rs` — across successive heads, earlier heads' flags sit in one collapsed section after Details, never the current head's; the section is absent with no earlier flag and no omission, holds only the capacity line when heads were left out; a v0.2.0 body is read and its hidden block round-trips byte-for-byte.
-- `crates/onebudgetspec-e2e/tests/journeys/subjects.rs` — `check --subjects` checks each subject from its own directory with its own environment, echoes each `context`, puts an unreadable or empty-selection subject under `unanswered` with its reason, keeps only over results under `--over-only`, renders a section per subject in markdown and text, exits 0, 1, 3 and 2 as `check` does, and answers as the library and a plain `check` do.
+- `crates/onebudgetspec-e2e/tests/journeys/subjects.rs` — `check --subjects` checks each subject from its own directory with its own environment, echoes each `context`, puts an unreadable or empty-selection subject under `unanswered` with its reason, keeps only over results under `--over-only`, opens its text and markdown with the verdict and every over budget by subject before a section per subject, exits 0, 1, 3 and 2 as `check` does, and answers as the library and a plain `check` do.
 - `crates/onebudgetspec-e2e/tests/journeys/save_results.rs` — `check --save-results` leaves the JSON document under every verdict with stdout and status unchanged, creates parents, replaces atomically, writes nothing on a refusal, and exits 3 when it cannot write.
 - `crates/onebudgetspec-e2e/tests/journeys/rust_report.rs` — a Rust measurement's `report` under a check gives `actual` and `detail`; outside one it writes nothing; a non-finite value or a failed write is an error.
-- `crates/onebudgetspec-e2e/tests/journeys/output_streams.rs` — command output on stderr only; an unwritable report exits 3.
+- `crates/onebudgetspec-e2e/tests/journeys/output_streams.rs` — stdout carries only the report; by default commands' output is captured, stderr getting a progress line per budget and, after the report, the bounded tail of each failing budget's output; `--stream-output` streams it live; a command printing 128 MiB to each stream is captured in bounded memory, recording `check`'s peak for its budget; an unwritable report exits 3.
 - `crates/onebudgetspec-e2e/tests/journeys/host.rs` — host values each platform supplies (load on Linux and macOS, available memory on Linux and Windows), `unknown` conditions, the file path and ordered times.
 - `crates/onebudgetspec-e2e/tests/journeys/files.rs` — the default file, several files, a missing file refused.
 - `crates/onebudgetspec-e2e/tests/journeys/selection.rs` — id, label and excluded-label filters together; unknown ids refused.
 - `crates/onebudgetspec-e2e/tests/journeys/discovery.rs` — recursive discovery in path order, `.gitignore`, cross-file ids, invalid nested files.
 - `crates/onebudgetspec-e2e/tests/journeys/invalid_files.rs` — every invalid shape refused with 2, naming file and key, running nothing.
-- `crates/onebudgetspec-e2e/tests/journeys/text_output.rs` — the text line for each verdict, matching the JSON; a non-empty `detail`'s lines follow it, indented by two spaces.
+- `crates/onebudgetspec-e2e/tests/journeys/text_output.rs` — the verdict and every over and errored budget first, then one block per result opening with its verdict, host readings on their own line, only a failing result's detail, cut to a stated bound; the JSON keeps it whole.
 - `crates/onebudgetspec-e2e/tests/journeys/json_flag.rs` — `--json` equals `--output json` on every verb.
 - `crates/onebudgetspec-e2e/tests/journeys/list.rs` — `list` under every selection, running nothing.
 - `crates/onebudgetspec-e2e/tests/journeys/validate.rs` — `validate` accepts a good file, running nothing.

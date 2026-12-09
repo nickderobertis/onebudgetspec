@@ -174,9 +174,16 @@ fn saved_enforcement_and_malformed_baselines_preserve_offline_outcomes() {
     let report: Value = serde_json::from_str(&run.expect_status(0).stdout).unwrap();
     assert_eq!(report["rows"][0]["verdict"], "over");
     assert_eq!(report["rows"][0]["flag"], true);
-    fixture
-        .run(["report", "--input", "input.json"])
-        .expect_status(0);
+    // The default text decides the check as the exit status does: the excluded budget is
+    // report-only, so the check passes.
+    let text = fixture.run(["report", "--input", "input.json"]);
+    assert!(
+        text.expect_status(0)
+            .stdout
+            .starts_with("Budget check passed: none of the 0 enforced budgets fails it.\n"),
+        "{}",
+        text.stdout
+    );
     input.current.enforcement_exclude_labels.clear();
     let mut json = serde_json::to_value(input).unwrap();
     json["baseline"][0] = json!({"invalid": true});

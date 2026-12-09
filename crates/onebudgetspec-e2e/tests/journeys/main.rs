@@ -20,6 +20,7 @@ mod list;
 mod measurement_order;
 mod output_streams;
 mod report_layout;
+mod report_text;
 mod returned_conditions;
 mod rust_report;
 mod save_results;
