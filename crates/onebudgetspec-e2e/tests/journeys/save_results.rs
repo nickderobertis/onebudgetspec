@@ -23,13 +23,10 @@ fn stable(mut report: Value) -> Value {
     report
 }
 
-/// Text output without each result line's host sample, which differs from run to run.
+/// Text output without each result's host line, whose sample differs from run to run.
 fn stable_text(text: &str) -> Vec<&str> {
     text.lines()
-        .map(|line| {
-            line.split_once("; host: ")
-                .map_or(line, |(result, _)| result)
-        })
+        .filter(|line| !line.starts_with("  host: "))
         .collect()
 }
 

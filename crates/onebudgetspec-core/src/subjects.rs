@@ -15,6 +15,7 @@ use serde_json::Value;
 
 use crate::error::Error;
 use crate::load::{Discovered, discover, load_discovered};
+use crate::measure::{CapturedOutput, CommandOutput, Measuring};
 use crate::model::{FILE_NAME, SCHEMA_VERSION};
 use crate::report::{CheckReport, Verdict, exit};
 use crate::select::Selection;
@@ -191,24 +192,54 @@ impl Subjects {
 /// [`Unanswered`], with the reason, and every other subject is still checked.
 ///
 /// `recursive` lets a subject's `files` name directories, searched as `--recursive` does.
+///
+/// Every command's output is copied to this process's stderr as it arrives;
+/// [`check_subjects_with`] can capture it instead.
 #[must_use]
 pub fn check_subjects(
     subjects: &Subjects,
     selection: &Selection,
     recursive: bool,
 ) -> SubjectsReport {
+    check_subjects_with(subjects, selection, recursive, CommandOutput::Streamed).report
+}
+
+/// A [`SubjectsReport`], and what its check kept of each budget's command output.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CheckedSubjects {
+    /// The answer [`check_subjects`] returns.
+    pub report: SubjectsReport,
+    /// For each checked subject, in the order of `report.subjects`, one entry per result of
+    /// its report as checked.
+    pub output: Vec<Vec<CapturedOutput>>,
+}
+
+/// [`check_subjects`], with the commands' output handled as `output` says, and the tail
+/// kept of each budget's command output returned beside the answer. Under
+/// [`CommandOutput::Captured`] each progress line names the subject too.
+#[must_use]
+pub fn check_subjects_with(
+    subjects: &Subjects,
+    selection: &Selection,
+    recursive: bool,
+    output: CommandOutput,
+) -> CheckedSubjects {
     let mut report = SubjectsReport {
         schema_version: SCHEMA_VERSION,
         subjects: Vec::new(),
         unanswered: Vec::new(),
     };
+    let mut kept = Vec::new();
     for subject in &subjects.subjects {
-        match check_subject(subject, selection, recursive) {
-            Ok(checked) => report.subjects.push(SubjectReport {
-                id: subject.id.clone(),
-                context: subject.context.clone(),
-                report: checked,
-            }),
+        match check_subject(subject, selection, recursive, output) {
+            Ok(checked) => {
+                report.subjects.push(SubjectReport {
+                    id: subject.id.clone(),
+                    context: subject.context.clone(),
+                    report: checked.report,
+                });
+                kept.push(checked.output);
+            }
             Err(reason) => report.unanswered.push(Unanswered {
                 id: subject.id.clone(),
                 context: subject.context.clone(),
@@ -216,14 +247,18 @@ pub fn check_subjects(
             }),
         }
     }
-    report
+    CheckedSubjects {
+        report,
+        output: kept,
+    }
 }
 
 fn check_subject(
     subject: &Subject,
     selection: &Selection,
     recursive: bool,
-) -> Result<CheckReport, String> {
+    output: CommandOutput,
+) -> Result<crate::measure::Checked, String> {
     let directory = Path::new(&subject.directory);
     std::fs::read_dir(directory)
         .map_err(|error| format!("directory {} cannot be read: {error}", directory.display()))?;
@@ -252,7 +287,12 @@ fn check_subject(
     // as a budgets file's own directory is, so a command's program and working directory
     // resolve alike on every platform.
     let working = std::path::absolute(directory).unwrap_or_else(|_| directory.to_path_buf());
-    Ok(selected.check_in(Some(&working), &subject.env))
+    Ok(selected.check_in(
+        Some(&working),
+        &subject.env,
+        output,
+        Measuring::Subject(&subject.id),
+    ))
 }
 
 /// A refusal as an unanswered subject's reason: its message, without the next step a

@@ -5,6 +5,11 @@ all-features = true
 [advisories]
 version = 2
 yanked = "deny"
+ignore = [
+    # Unmaintained, not vulnerable: chrono carries the reports' serialized timestamps and
+    # schemars' chrono04 schemas. Its replacement is tracked as a follow-up.
+    { id = "RUSTSEC-2026-0543", reason = "chrono is unmaintained and has no fixed release; its replacement is tracked as a follow-up" },
+]
 
 [licenses]
 version = 2

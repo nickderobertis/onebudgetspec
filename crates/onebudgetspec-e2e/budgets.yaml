@@ -1,0 +1,24 @@
+schema_version: 1
+budgets:
+  - id: onebudgetspec-check-output-peak-memory
+    description: |
+      Check memory while capturing a loud command's output. Peak resident memory, in MiB,
+      that one `onebudgetspec check` run in its default captured mode reaches while it
+      measures one over budget whose command, a `node` one-liner, prints 128 MiB to stdout
+      and 128 MiB to stderr in 1 MiB writes: ten times the ~25 MiB a loud realistic
+      measuring command prints, in a check of about 30 budgets run once per pull-request
+      push. On Linux and macOS it is `wait4`'s `ru_maxrss` for the reaped `check` process,
+      the larger of `check`'s own peak and its reaped measuring command's (KiB on Linux,
+      bytes on macOS, converted to MiB); on Windows it is `PeakWorkingSetSize` from
+      `GetProcessMemoryInfo` on the `check` process, `check` alone. Either way it includes
+      `check`'s own peak, where a retained stream would sit, so a `check` holding either
+      whole 128 MiB stream exceeds the threshold. The `output_streams.rs` journey records
+      the figure and its breakdown (platform, reading, bytes printed per stream, characters
+      of the failure tail printed after the report); this command only reads them.
+      Evidence: onebudgetspec 0.2.2, streaming output and keeping a 4,000-byte stderr tail,
+      reached 46.5 MiB on Linux, the `node` producer's peak, with `check` itself near 5 MiB.
+    measure: reported
+    command: [node, budgets/check-memory.mjs, --telemetry, telemetry/check-output-peak-memory.json]
+    unit: mib
+    direction: max
+    threshold: 96
