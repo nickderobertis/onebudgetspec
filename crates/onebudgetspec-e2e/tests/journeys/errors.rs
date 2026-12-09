@@ -188,6 +188,50 @@ fn a_timeout_ends_the_command_promptly() {
     assert!(took.num_milliseconds() >= 1000, "{errored:#}");
 }
 
+/// In text, an error and an over budget both open the report, and the check exits with the
+/// error's status; a timed-out command's captured output still follows the report.
+#[test]
+fn an_error_beside_an_over_budget_opens_the_text_and_a_timed_out_tail_follows_it() {
+    let fixture = Fixture::new();
+    let mut slow = budget(
+        "times-out",
+        &node(
+            "console.log(\"waiting on the lock\"); setTimeout(() => {}, 30000);",
+            &[],
+        ),
+    );
+    slow["timeout_seconds"] = json!(2);
+    fixture.budgets(
+        "budgets.yaml",
+        &file(&[
+            budget("over", &reports(r#"{"value": 11}"#)),
+            slow,
+            budget("within", &reports(r#"{"value": 1}"#)),
+        ]),
+    );
+    let run = fixture.run(["check"]);
+    run.expect_status(3);
+    let lines: Vec<&str> = run.stdout.lines().collect();
+    assert_eq!(
+        lines[..3],
+        [
+            "check failed: 2 of 3 budgets fail it (1 over, 1 error)",
+            "  over   over: 11 requests, max 10 requests, 1 requests over",
+            "  error  times-out: node timed out after 2 seconds and was killed",
+        ],
+        "{}",
+        run.stdout
+    );
+    assert!(
+        run.stderr.ends_with(
+            "\nonebudgetspec: output of error budget times-out (budgets.yaml):\n  \
+             stdout:\n    waiting on the lock\n"
+        ),
+        "{}",
+        run.stderr
+    );
+}
+
 /// How long the child of a timed-out command waits before it would mark that it survived:
 /// well past the timeout, however slowly Node starts.
 const SURVIVAL_DELAY_MS: u64 = 8000;

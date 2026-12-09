@@ -47,9 +47,11 @@ pub enum Command {
     ///
     /// Text output opens with the verdict, `check failed` or `check passed`, and straight
     /// after it every over and errored budget with its value, its limit with direction and
-    /// how far over it is, or its error. One line per result follows, in file order, opening
-    /// with its verdict (`over`, `within` or `error`), then the budget, its value, its limit
-    /// and the distance from it; then the host readings beside it. An over or errored
+    /// how far over it is, or its error. One block per result follows, in file order: a
+    /// line opening with its verdict (`over`, `within` or `error`), then the budget, its
+    /// value, its limit and the distance from it; then its host readings on a line of their
+    /// own. With --subjects it opens the same way over every subject, naming each failing
+    /// budget's subject, before each subject's own results. An over or errored
     /// result's detail follows indented, cut to 10 lines of 200 characters, with one line
     /// saying how much was left out; `--json` and `--save-results` hold all of it. A within
     /// result prints no detail. Figures print whole when whole, else rounded: thousands
