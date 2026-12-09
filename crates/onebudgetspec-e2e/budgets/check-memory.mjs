@@ -38,7 +38,4 @@ const detail = [
   `command printed: ${telemetry.stdout_bytes} bytes to stdout, ${telemetry.stderr_bytes} bytes to stderr`,
   `failure tail printed after the report: ${telemetry.failure_tail_chars} characters`,
 ].join("\n");
-writeFileSync(
-  resultFile,
-  JSON.stringify({ value: Number(telemetry.peak_mib.toFixed(2)), detail }),
-);
+writeFileSync(resultFile, JSON.stringify({ value: Number(telemetry.peak_mib.toFixed(2)), detail }));
