@@ -1,6 +1,11 @@
 // Reads the figure the output_streams.rs journey recorded and reports it; runs no check.
 import { readFileSync, writeFileSync } from "node:fs";
 
+const resultFile = process.env.ONEBUDGETSPEC_RESULT;
+if (!resultFile) {
+  console.error("ONEBUDGETSPEC_RESULT is unset; run this through onebudgetspec check");
+  process.exit(2);
+}
 const args = process.argv.slice(2);
 if (args.length !== 2 || args[0] !== "--telemetry") {
   console.error("usage: node budgets/check-memory.mjs --telemetry JSON");
@@ -34,6 +39,6 @@ const detail = [
   `failure tail printed after the report: ${telemetry.failure_tail_chars} characters`,
 ].join("\n");
 writeFileSync(
-  process.env.ONEBUDGETSPEC_RESULT,
+  resultFile,
   JSON.stringify({ value: Number(telemetry.peak_mib.toFixed(2)), detail }),
 );

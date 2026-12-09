@@ -91,6 +91,7 @@ A new conformance case must use only flags both SDK runners parse; each fails on
 
 `tools/tests/test_journeys.py` fails when this list and the journey files differ.
 
+<!-- llmlint: ignore-block[instruction_layer_localized] tools/tests/test_journeys.py reads this list from the root AGENTS.md and fails when it and the journey files differ, so every journey's line belongs here, whichever project holds the journey. -->
 - `crates/onebudgetspec-e2e/tests/journeys/verdicts.rs` — within and over under both directions, equality within, the figures, exits 0, 1 and 3.
 - `crates/onebudgetspec-e2e/tests/journeys/elapsed.rs` — `elapsed` times a short wait; a non-zero exit is an error.
 - `crates/onebudgetspec-e2e/tests/journeys/errors.rs` — every failed measurement is an error, and an error wins over over-budget; a timeout ends the command's whole process tree; a failure names its exit status (an NTSTATUS in hex on Windows).
@@ -122,6 +123,7 @@ A new conformance case must use only flags both SDK runners parse; each fails on
 - `crates/onebudgetspec-packaging-e2e/tests/packaging/npm_launcher.rs` — the launcher runs its carrier like the cargo build, and refuses a missing, broken or killed one.
 - `crates/onebudgetspec-packaging-e2e/tests/packaging/sdk_python.rs` — the SDK wheel pins `onebudgetspec-cli` at the workspace version, and installed beside it answers a conformance case through every call, `check_subjects` included, typed; a Python runner's `report` reaches that binary's check.
 - `crates/onebudgetspec-packaging-e2e/tests/packaging/sdk_typescript.rs` — the SDK tarball takes `@onebudgetspec/cli` as an optional dependency at the workspace version, answers a conformance case through every call beside the launcher, and type-checks a consumer; a JavaScript runner's `report` reaches the launcher's check.
+<!-- llmlint: ignore-end[instruction_layer_localized] -->
 
 ## Commits, releases, and merging
 

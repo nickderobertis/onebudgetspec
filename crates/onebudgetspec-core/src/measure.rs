@@ -588,7 +588,7 @@ fn kind(value: &Value) -> &'static str {
 ///
 /// Its stdout and stderr are pipes of this process's, never this process's own streams:
 /// a process the command leaves running then holds only those pipes, which are not waited
-/// for past [`STDERR_DRAIN`], rather than holding this process's output open after it
+/// for past [`PIPE_DRAIN`], rather than holding this process's output open after it
 /// exits for whoever reads it to its end.
 ///
 /// `env` is added to the inherited environment; the variables this library sets for a
@@ -895,7 +895,7 @@ pub const OUTPUT_TAIL_BYTES: usize = STDERR_TAIL_CHARS * 4;
 /// How long a command's stdout and stderr are still read once the command has exited. A
 /// pipe closes as soon as nothing holds it open; a process the command left running may
 /// hold it for ever, and is not waited for.
-const STDERR_DRAIN: Duration = Duration::from_millis(250);
+const PIPE_DRAIN: Duration = Duration::from_millis(250);
 
 /// The tails kept of a command's stdout and stderr.
 #[derive(Default)]
@@ -957,9 +957,9 @@ impl CommandStreams {
     }
 
     /// The tails of both streams, once the command has exited and its pipes have closed or
-    /// [`STDERR_DRAIN`] has passed.
+    /// [`PIPE_DRAIN`] has passed.
     fn finish(self) -> Tails {
-        let deadline = Instant::now() + STDERR_DRAIN;
+        let deadline = Instant::now() + PIPE_DRAIN;
         for _ in 0..self.reading {
             let left = deadline.saturating_duration_since(Instant::now());
             if self.closed.recv_timeout(left).is_err() {
