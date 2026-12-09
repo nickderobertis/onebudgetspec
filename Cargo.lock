@@ -831,11 +831,13 @@ version = "0.2.2"
 dependencies = [
  "chrono",
  "jsonschema",
+ "libc",
  "onebudgetspec-core",
  "regex",
  "serde-saphyr",
  "serde_json",
  "tempfile",
+ "windows-sys",
 ]
 
 [[package]]

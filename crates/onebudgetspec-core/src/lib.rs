@@ -39,16 +39,22 @@ mod reporter;
 mod schema;
 mod select;
 pub mod subjects;
+pub mod text;
 
 pub use error::Error;
 pub use load::{Budgets, Discovered, LoadedFile, discover, load, load_discovered};
-pub use measure::{UNKNOWN, judge};
+pub use measure::{
+    CapturedOutput, Checked, CommandOutput, OUTPUT_TAIL_BYTES, OutputTail, UNKNOWN, judge,
+};
 pub use model::{Budget, BudgetsFile, Condition, Direction, Measure};
 pub use report::{CheckReport, CheckResult, Host, ListReport, ListedBudget, Verdict, exit};
 pub use reporter::report;
 pub use schema::{SCHEMA_BUNDLE_VERSION, schema_bundle};
 pub use select::{Selected, SelectedBudgets, Selection};
-pub use subjects::{Subject, SubjectReport, Subjects, SubjectsReport, Unanswered, check_subjects};
+pub use subjects::{
+    CheckedSubjects, Subject, SubjectReport, Subjects, SubjectsReport, Unanswered, check_subjects,
+    check_subjects_with,
+};
 
-pub use comparison::{compare, render_markdown};
+pub use comparison::{compare, render_markdown, render_text};
 pub use delivery::merge_standing_report;

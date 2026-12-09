@@ -13,7 +13,8 @@ use std::process::ExitCode;
 
 use clap::Parser;
 use onebudgetspec_core::{
-    CheckReport, Error, Selection, Subjects, check_subjects, exit, load, schema_bundle,
+    CheckReport, CommandOutput, Error, Selection, Subjects, check_subjects_with, exit, load,
+    schema_bundle,
 };
 
 use crate::cli::{Cli, Command, Output, SelectedFiles};
@@ -64,7 +65,8 @@ fn run(command: &Command, output: Output) -> Result<i32, Error> {
             let SelectedFiles { files, select } = &args.selected;
             let budgets = load(&files.paths, files.recursive)?;
             let selected = budgets.select(&selection(select))?;
-            let report = selected.check();
+            let checked = selected.check_with(args.command_output());
+            let report = checked.report;
             let saved = args
                 .save_results
                 .as_deref()
@@ -74,6 +76,10 @@ fn run(command: &Command, output: Output) -> Result<i32, Error> {
                 Output::Text | Output::Markdown => render::check_text(stdout, &report),
             };
             let code = delivered(written, report.exit_code());
+            if let CommandOutput::Captured { .. } = args.command_output() {
+                let failed = report.results.iter().zip(&checked.output);
+                print_failure_output(stdout, failed.map(|(result, kept)| (None, result, kept)));
+            }
             Ok(if saved { code } else { exit::ERROR })
         }
         Command::Validate(files) => {
@@ -127,7 +133,13 @@ fn run_subjects(
     })?;
     let subjects = Subjects::from_json(&text)?;
     let SelectedFiles { files, select } = &args.selected;
-    let mut answer = check_subjects(&subjects, &selection(select), files.recursive);
+    let checked = check_subjects_with(
+        &subjects,
+        &selection(select),
+        files.recursive,
+        args.command_output(),
+    );
+    let mut answer = checked.report.clone();
     let code = answer.exit_code();
     if args.over_only {
         answer.retain_over();
@@ -137,7 +149,44 @@ fn run_subjects(
         Output::Text => render::subjects_text(stdout, &answer),
         Output::Markdown => render::subjects_markdown(stdout, &answer),
     };
-    Ok(delivered(written, code))
+    let code = delivered(written, code);
+    if let CommandOutput::Captured { .. } = args.command_output() {
+        let failed = checked
+            .report
+            .subjects
+            .iter()
+            .zip(&checked.output)
+            .flat_map(|(subject, kept)| {
+                let id = subject.id.as_str();
+                subject
+                    .report
+                    .results
+                    .iter()
+                    .zip(kept)
+                    .map(move |(result, kept)| (Some(id), result, kept))
+            });
+        print_failure_output(stdout, failed);
+    }
+    Ok(code)
+}
+
+/// After the report, the tails kept of each over or errored budget's command output, on
+/// stderr. Stdout is flushed first, so a terminal showing both shows the report first.
+fn print_failure_output<'a>(
+    stdout: &mut impl Write,
+    results: impl Iterator<
+        Item = (
+            Option<&'a str>,
+            &'a onebudgetspec_core::CheckResult,
+            &'a onebudgetspec_core::CapturedOutput,
+        ),
+    >,
+) {
+    let _ = stdout.flush();
+    let mut text = Vec::new();
+    // Writing to a Vec cannot fail.
+    let _ = render::failure_output(&mut text, results);
+    let _ = std::io::stderr().lock().write_all(&text);
 }
 
 /// Save the report to `path`, or name the reason on stderr and answer false.
@@ -240,10 +289,10 @@ fn run_report(
                 .push("report not delivered; saved comparison remains available offline".into());
         }
     }
-    let written = if output == Output::Json {
-        render::json(stdout, &report)
-    } else {
-        write!(stdout, "{}", onebudgetspec_core::render_markdown(&report))
+    let written = match output {
+        Output::Json => render::json(stdout, &report),
+        Output::Markdown => write!(stdout, "{}", onebudgetspec_core::render_markdown(&report)),
+        Output::Text => write!(stdout, "{}", onebudgetspec_core::render_text(&report)),
     };
     Ok(delivered(written, report.exit_code()))
 }

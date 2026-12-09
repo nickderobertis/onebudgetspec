@@ -33,7 +33,7 @@ impl Cli {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum Output {
-    /// One line per result, for a person.
+    /// For a person: the verdict first, then what failed, then the rest.
     Text,
     /// One JSON document on stdout, for a program.
     Json,
@@ -43,7 +43,25 @@ pub enum Output {
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
-    /// Measure every selected budget once and report actual, budget and headroom.
+    /// Measure every selected budget once and report each against its limit.
+    ///
+    /// Text output opens with the verdict, `check failed` or `check passed`, and straight
+    /// after it every over and errored budget with its value, its limit with direction and
+    /// how far over it is, or its error. One line per result follows, in file order, opening
+    /// with its verdict (`over`, `within` or `error`), then the budget, its value, its limit
+    /// and the distance from it; then the host readings beside it. An over or errored
+    /// result's detail follows indented, cut to 10 lines of 200 characters, with one line
+    /// saying how much was left out; `--json` and `--save-results` hold all of it. A within
+    /// result prints no detail. Figures print whole when whole, else rounded: thousands
+    /// separators from 100, one decimal from 10, two below.
+    ///
+    /// Measuring commands' stdout and stderr are captured, never printed while measuring:
+    /// stderr gets `onebudgetspec: measuring <id> (<n>/<total>)` as each budget starts and
+    /// `onebudgetspec: still measuring <id> after <seconds>s` while a long one runs. After
+    /// the report, stderr gets the last 20 lines of each over or errored budget's stdout and
+    /// stderr, from the last 4000 bytes kept of each, under a line naming the budget and
+    /// saying how many earlier bytes were left out. `--stream-output` prints every command's
+    /// output live instead. Stdout carries only the report either way.
     Check(CheckArgs),
     /// Check the files' shape and id uniqueness; runs no command.
     Validate(Files),
@@ -52,6 +70,14 @@ pub enum Command {
     /// Print the JSON Schema bundle: budgets-file, check-report and list-report.
     Schema,
     /// Reproduce a comparison from saved observations.
+    ///
+    /// Text output, the default, is plain text for a log: its first line says whether the
+    /// check failed or passed, by the same rule as the exit status; the next lines name each
+    /// enforced budget failing it with its value against its limit, or its measurement
+    /// error. Report-only failures, budgets flagged for moving against the base (each its
+    /// value against the base mean and SD), budgets not measured and baseline notes follow
+    /// under a heading saying none of them fails the check; then the run and diagnostics.
+    /// `--output markdown` prints the pull-request comment, and `--json` the comparison.
     Report(ReportArgs),
 }
 
@@ -94,6 +120,35 @@ pub struct CheckArgs {
     /// With --subjects, keep only the results whose verdict is `over`.
     #[arg(long)]
     pub over_only: bool,
+
+    /// Copy every measuring command's stdout and stderr to stderr live, as they arrive,
+    /// rather than capturing them and printing failures' tails after the report.
+    #[arg(long)]
+    pub stream_output: bool,
+
+    /// While output is captured, write a still-measuring line to stderr this often for a
+    /// measurement that is still running.
+    #[arg(
+        long,
+        value_name = "SECONDS",
+        default_value_t = 30,
+        value_parser = clap::value_parser!(u64).range(1..),
+        conflicts_with = "stream_output"
+    )]
+    pub still_measuring_every: u64,
+}
+
+impl CheckArgs {
+    /// What the check does with its commands' output.
+    pub fn command_output(&self) -> onebudgetspec_core::CommandOutput {
+        if self.stream_output {
+            onebudgetspec_core::CommandOutput::Streamed
+        } else {
+            onebudgetspec_core::CommandOutput::Captured {
+                still_measuring_every: std::time::Duration::from_secs(self.still_measuring_every),
+            }
+        }
+    }
 }
 
 // llmlint: ignore-block[invalid_states_unrepresentable] the contract gives these their meaning at selection, not parsing: an id matching no budget is refused by Budgets::select with status 2, and a label matching none leaves an empty selection that exits 0, which a validating type here would turn into a refusal.

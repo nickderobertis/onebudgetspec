@@ -1,5 +1,7 @@
 //! A command that fails, or whose result cannot be read, has the tail of its stderr in its
-//! reason; a command that succeeds is reported as if it had written nothing there.
+//! reason, whether the check captures commands' output or streams it; a command that
+//! succeeds is reported as if it had written nothing there; and a long measurement says it
+//! is still running.
 
 use serde_json::{Value, json};
 
@@ -55,7 +57,7 @@ fn error(report: &Value, id: &str) -> String {
 }
 
 #[test]
-fn a_failing_command_names_its_exit_status_and_its_stderr() {
+fn a_failing_command_names_its_exit_status_and_its_stderr_captured_or_streamed() {
     let fixture = Fixture::new();
     explaining(&fixture);
     fixture.budgets(
@@ -66,36 +68,113 @@ fn a_failing_command_names_its_exit_status_and_its_stderr() {
             budget("silent", "elapsed", &exits(4)),
         ]),
     );
-    let run = fixture.run(["check", "--json"]);
-    let report = run.expect_status(3).check_report();
-    assert_eq!(error(&report, "reported"), EXPLAINED);
-    assert_eq!(error(&report, "elapsed"), EXPLAINED);
-    // A command that wrote nothing to stderr is reported as before.
-    assert_eq!(error(&report, "silent"), "node exited with status 4");
-    // Its stderr still reaches the binary's stderr as written.
-    assert!(
-        run.stderr.contains("   run the collector first  \n"),
-        "{}",
-        run.stderr
-    );
+    for streaming in [false, true] {
+        let mut args = vec!["check", "--json"];
+        if streaming {
+            args.push("--stream-output");
+        }
+        let run = fixture.run(&args);
+        let report = run.expect_status(3).check_report();
+        assert_eq!(error(&report, "reported"), EXPLAINED, "{args:?}");
+        assert_eq!(error(&report, "elapsed"), EXPLAINED, "{args:?}");
+        // A command that wrote nothing to stderr is reported as before.
+        assert_eq!(error(&report, "silent"), "node exited with status 4");
+        // Its stderr reaches the binary's stderr as written: live when streamed, after the
+        // report as its failure's tail when captured.
+        assert!(
+            run.stderr.contains("   run the collector first  \n"),
+            "{args:?}: {}",
+            run.stderr
+        );
+        let tail = run
+            .stderr
+            .find("onebudgetspec: output of error budget reported");
+        assert_eq!(tail.is_some(), !streaming, "{args:?}: {}", run.stderr);
+    }
 }
 
 #[test]
-fn the_text_line_carries_the_same_reason() {
+fn the_text_report_carries_the_same_reason_captured_or_streamed() {
     let fixture = Fixture::new();
     explaining(&fixture);
     fixture.budgets(
         "budgets.yaml",
         &file(&[budget("explained", "reported", &json!(EXPLAIN))]),
     );
-    let run = fixture.run(["check"]);
-    run.expect_status(3);
-    let lines: Vec<&str> = run.stdout.lines().collect();
-    assert_eq!(lines.len(), 1, "{}", run.stdout);
+    for args in [&["check"][..], &["check", "--stream-output"][..]] {
+        let run = fixture.run(args);
+        run.expect_status(3);
+        let lines: Vec<&str> = run.stdout.lines().collect();
+        assert_eq!(
+            lines[..5],
+            [
+                "check failed: 1 of 1 budget fails it (0 over, 1 error)",
+                &format!("  error  explained: {EXPLAINED}"),
+                "",
+                &format!("error  explained: {EXPLAINED}"),
+                lines[4],
+            ],
+            "{args:?}: {}",
+            run.stdout
+        );
+        assert!(lines[4].starts_with("  host: "), "{}", run.stdout);
+        assert_eq!(lines.len(), 5, "{}", run.stdout);
+    }
+}
+
+#[test]
+fn a_long_measurement_says_it_is_still_running_before_it_ends() {
+    let fixture = Fixture::new();
+    let release = fixture.path().join("release");
+    // Waits until the still-measuring line has been read from the binary's stderr and this
+    // test has written `release`, so the line provably came before the command ended.
+    let waits = node(
+        "const fs = require(\"fs\"); const until = Date.now() + 60000; \
+         const poll = () => fs.existsSync(process.argv[1]) || Date.now() > until \
+         ? process.exit(0) : setTimeout(poll, 50); poll();",
+        &[&release.to_string_lossy()],
+    );
+    fixture.budgets(
+        "budgets.yaml",
+        &file(&[budget("waiting", "elapsed", &waits)]),
+    );
+    let mut child = crate::common::spawn(
+        std::process::Command::new(crate::common::binary())
+            .args(["check", "--json", "--still-measuring-every", "1"])
+            .current_dir(fixture.path())
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped()),
+    );
+    let stdout = child.stdout.take().unwrap();
+    let reading = std::thread::spawn(move || {
+        let mut text = String::new();
+        std::io::Read::read_to_string(&mut { stdout }, &mut text).unwrap();
+        text
+    });
+    let mut stderr = std::io::BufReader::new(child.stderr.take().unwrap());
+    let mut seen = Vec::new();
+    loop {
+        let mut line = String::new();
+        let read = std::io::BufRead::read_line(&mut stderr, &mut line).unwrap();
+        assert!(
+            read > 0,
+            "stderr closed before any still-measuring line: {seen:?}"
+        );
+        seen.push(line.trim_end().to_owned());
+        if line.starts_with("onebudgetspec: still measuring waiting after ") {
+            break;
+        }
+    }
+    assert_eq!(seen[0], "onebudgetspec: measuring waiting (1/1)");
+    std::fs::write(&release, "").unwrap();
+    let status = child.wait().unwrap();
+    assert_eq!(status.code(), Some(0), "{seen:?}");
+    let report: Value = serde_json::from_str(&reading.join().unwrap()).unwrap();
+    assert_eq!(result(&report, "waiting")["verdict"], "within");
     assert!(
-        lines[0].starts_with(&format!("budget explained: error — {EXPLAINED}; host: ")),
-        "{}",
-        lines[0]
+        result(&report, "waiting")["actual"].as_f64().unwrap() >= 1.0,
+        "{report:#}"
     );
 }
 
@@ -132,8 +211,20 @@ fn only_the_bounded_tail_of_a_long_stderr_is_kept() {
         (990..=1000).contains(&kept),
         "{kept} characters kept: {tail}"
     );
-    // Only the report is bounded; the binary's stderr still has every line.
-    assert!(run.stderr.contains("FIRST-LINE"), "{}", run.stderr);
+    // Captured, the binary's stderr holds only the tail after the report; streamed, it has
+    // every line.
+    assert!(!run.stderr.contains("FIRST-LINE"), "{}", run.stderr);
+    assert!(run.stderr.contains("    LAST-LINE\n"), "{}", run.stderr);
+    let streamed = fixture.run(["check", "--json", "--stream-output"]);
+    assert!(
+        streamed.stderr.contains("FIRST-LINE"),
+        "{}",
+        streamed.stderr
+    );
+    assert_eq!(
+        self::error(&streamed.expect_status(3).check_report(), "verbose"),
+        error
+    );
 }
 
 #[test]
@@ -236,7 +327,18 @@ fn a_succeeding_command_is_reported_as_if_it_wrote_nothing_to_stderr() {
     assert_eq!(comparable("noisy"), comparable("quiet"));
     assert!(result(&report, "noisy")["error"].is_null());
     assert!(!report.to_string().contains("cache cold"), "{report:#}");
-    assert!(run.stderr.contains("warning: cache cold"), "{}", run.stderr);
+    // A within budget's output is captured and never printed, unless streamed.
+    assert!(
+        !run.stderr.contains("warning: cache cold"),
+        "{}",
+        run.stderr
+    );
+    let streamed = fixture.run(["check", "--json", "--stream-output"]);
+    assert!(
+        streamed.stderr.contains("warning: cache cold"),
+        "{}",
+        streamed.stderr
+    );
 }
 
 #[test]

@@ -18,5 +18,12 @@ regex.workspace = true
 serde-saphyr.workspace = true
 tempfile.workspace = true
 
+# The peak memory of a waited `check` process, as each platform reports it.
+[target.'cfg(unix)'.dev-dependencies]
+libc.workspace = true
+
+[target.'cfg(windows)'.dev-dependencies]
+windows-sys = { workspace = true, features = ["Win32_System_ProcessStatus"] }
+
 [lints]
 workspace = true

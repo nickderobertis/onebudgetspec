@@ -250,11 +250,11 @@ fn markdown_renders_one_section_per_subject() {
     let a = &markdown[markdown.find("## Subject `change-a`").unwrap()
         ..markdown.find("## Subject `change-b`").unwrap()];
     assert!(
-        a.contains("| `delivery-time` | over | 30 minutes | 10 minutes | -20 minutes |"),
+        a.contains("| over | `delivery-time` | 30 minutes | max 10 minutes | 20 minutes over |"),
         "{a}"
     );
     assert!(
-        a.contains("| `gate-runs` | within | 2 runs | 5 runs | 3 runs |"),
+        a.contains("| within | `gate-runs` | 2 runs | max 5 runs | 3 runs under |"),
         "{a}"
     );
     assert!(markdown.contains("- `change-c`: "), "{markdown}");
@@ -268,18 +268,103 @@ fn text_names_each_subject_and_each_unanswered_one() {
     let run = fixture.run(["check", "--subjects", "subjects.json"]);
     run.expect_status(1);
     let lines: Vec<&str> = run.stdout.lines().collect();
-    assert_eq!(lines[0], "subject change-a:");
-    assert!(
-        lines[1].starts_with("  budget delivery-time: actual 30 minutes"),
-        "{}",
-        run.stdout
+    let a = lines
+        .iter()
+        .position(|line| *line == "subject change-a: 1 over, 1 within")
+        .unwrap_or_else(|| panic!("{}", run.stdout));
+    assert_eq!(
+        lines[a + 1],
+        "  over   delivery-time: 30 minutes, max 10 minutes, 20 minutes over"
     );
+    assert!(lines[a + 2].starts_with("    host: "), "{}", run.stdout);
     assert!(
         lines
             .iter()
             .any(|line| line.starts_with("subject change-c: unanswered — ")),
         "{}",
         run.stdout
+    );
+    assert!(
+        lines[0].ends_with("; 1 subject unanswered"),
+        "{}",
+        run.stdout
+    );
+}
+
+/// `change-d` has only a within budget and `change-b` holds an over one, in that order.
+fn within_then_over() -> Value {
+    json!({
+        "schema_version": 1,
+        "subjects": [
+            { "id": "change-d", "directory": "change-d" },
+            { "id": "change-b", "directory": "change-b", "env": { "SUBJECT_MINUTES": "4" } },
+        ],
+    })
+}
+
+#[test]
+fn text_and_markdown_open_with_the_verdict_and_the_over_budget_by_subject() {
+    let fixture = Fixture::new();
+    subjects(&fixture);
+    fixture.write("subjects.json", &within_then_over().to_string());
+
+    let text = fixture.run(["check", "--subjects", "subjects.json"]);
+    text.expect_status(1);
+    let lines: Vec<&str> = text.stdout.lines().collect();
+    assert_eq!(
+        lines[..3],
+        [
+            "check failed: 1 of 3 budgets in 2 subjects fails it (1 over, 0 errors)",
+            "  over   gate-runs in subject change-b: 7 runs, max 5 runs, 2 runs over",
+            "",
+        ],
+        "{}",
+        text.stdout
+    );
+    // Then each subject's own results, the within subject first, as the document orders them.
+    assert_eq!(lines[3], "subject change-d: 1 within", "{}", text.stdout);
+    assert_eq!(
+        lines[4],
+        "  within gate-runs: 1 runs, max 5 runs, 4 runs under"
+    );
+    let b = lines
+        .iter()
+        .position(|line| *line == "subject change-b: 1 over, 1 within")
+        .unwrap_or_else(|| panic!("{}", text.stdout));
+    assert!(b > 4, "{}", text.stdout);
+
+    let markdown = run_with_stdin(
+        fixture.path(),
+        &["check", "--subjects", "-", "--output", "markdown"],
+        &within_then_over(),
+    );
+    markdown.expect_status(1);
+    let lines: Vec<&str> = markdown.stdout.lines().collect();
+    assert_eq!(
+        lines[..5],
+        [
+            "# Budget check failed",
+            "",
+            "1 of 3 budgets in 2 subjects fails it (1 over, 0 errors).",
+            "",
+            "- **over** `gate-runs` in subject `change-b`: 7 runs, max 5 runs, 2 runs over",
+        ],
+        "{}",
+        markdown.stdout
+    );
+    assert_eq!(lines[6], "## Subject `change-d`", "{}", markdown.stdout);
+
+    // A passing answer says so, and lists nothing before the subjects.
+    fixture.write("change-b/measure.txt", "3");
+    let passing = fixture.run(["check", "--subjects", "subjects.json"]);
+    passing.expect_status(0);
+    assert_eq!(
+        passing.stdout.lines().take(3).collect::<Vec<_>>(),
+        [
+            "check passed: all 3 budgets in 2 subjects within their limits",
+            "",
+            "subject change-d: 1 within",
+        ]
     );
 }
 

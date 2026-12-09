@@ -1,10 +1,12 @@
 //! Measuring the selected budgets: each once, in file order, one at a time.
 //!
 //! Every command runs from the directory holding its budgets file, with the environment
-//! inherited, no shell, and its stdout and stderr copied to this process's stderr so they
-//! never mix with a report on stdout. A command that fails, or whose result cannot be
-//! read, has the tail of its stderr kept in the reason recorded for it. A budget's command
-//! is given its budget's id in `ONEBUDGETSPEC_BUDGET_ID`; a condition's command is not.
+//! inherited and no shell. Its stdout and stderr never reach a report on stdout: by
+//! default only a bounded tail of each is kept, and [`CommandOutput::Streamed`] copies
+//! them to this process's stderr as they arrive instead. A command that fails, or whose
+//! result cannot be read, has the tail of its stderr kept in the reason recorded for it. A
+//! budget's command is given its budget's id in `ONEBUDGETSPEC_BUDGET_ID`; a condition's
+//! command is not.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::io::{self, Read, Write};
@@ -28,9 +30,64 @@ use crate::select::{Selected, SelectedBudgets};
 /// What a condition command that could not be read records.
 pub const UNKNOWN: &str = "unknown";
 
+/// What a check does with the stdout and stderr of the commands it runs, conditions'
+/// included. A condition's stdout is its value, read whole either way.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CommandOutput {
+    /// Keep only a bounded tail of each stream, printing none of it while measuring; write
+    /// `onebudgetspec: measuring <id> (<n>/<total>)` to stderr as each budget starts, and
+    /// `onebudgetspec: still measuring <id> after <seconds>s` every `still_measuring_every`
+    /// while its measurement runs, so a slow one never looks hung.
+    Captured {
+        /// How often a running measurement is said to be still running.
+        still_measuring_every: Duration,
+    },
+    /// Copy every command's stdout and stderr to this process's stderr as they arrive.
+    Streamed,
+}
+
+/// The bounded tail a check kept of one stream of a budget's command.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct OutputTail {
+    /// The last bytes the command wrote, decoded lossily; at most [`OUTPUT_TAIL_BYTES`].
+    pub text: String,
+    /// How many earlier bytes were written and not kept.
+    pub dropped_bytes: u64,
+}
+
+/// What a check kept of one budget's command output.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CapturedOutput {
+    /// The budget's id.
+    pub id: String,
+    /// The budgets file's path, as its result reports it.
+    pub file: String,
+    /// The tail of its stdout; empty for a command that never ran.
+    pub stdout: OutputTail,
+    /// The tail of its stderr; empty for a command that never ran.
+    pub stderr: OutputTail,
+}
+
+/// A check's report, and what it kept of each budget's command output, in result order.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Checked {
+    /// The report [`SelectedBudgets::check`] returns.
+    pub report: CheckReport,
+    /// One entry per result, in the same order.
+    pub output: Vec<CapturedOutput>,
+}
+
+/// Who a check's progress lines name a budget for: a plain check, or one subject's.
+#[derive(Clone, Copy)]
+pub(crate) enum Measuring<'a> {
+    Plain,
+    Subject(&'a str),
+}
+
 impl SelectedBudgets<'_> {
     /// Measure every selected budget exactly once, in file order, one at a time, and
-    /// report each.
+    /// report each, with every command's output copied to this process's stderr as it
+    /// arrives ([`CommandOutput::Streamed`]). [`Self::check_with`] can capture it instead.
     ///
     /// Each file's condition commands run once, just before the first of its budgets is
     /// measured, and their values are recorded beside every result from that file and no
@@ -42,34 +99,119 @@ impl SelectedBudgets<'_> {
     /// hand a child its streams, explicitly.
     #[must_use]
     pub fn check(&self) -> CheckReport {
-        self.check_in(None, &BTreeMap::new())
+        self.check_with(CommandOutput::Streamed).report
     }
 
-    /// [`Self::check`], with every command it runs, conditions included, run from `dir`
-    /// when given instead of the directory holding its budgets file, and with `env` added
-    /// to its inherited environment.
+    /// [`Self::check`], with the commands' output handled as `output` says, and the tail
+    /// kept of each budget's command output returned beside the report.
+    #[must_use]
+    pub fn check_with(&self, output: CommandOutput) -> Checked {
+        self.check_in(None, &BTreeMap::new(), output, Measuring::Plain)
+    }
+
+    /// [`Self::check_with`], with every command it runs, conditions included, run from
+    /// `dir` when given instead of the directory holding its budgets file, and with `env`
+    /// added to its inherited environment.
     pub(crate) fn check_in(
         &self,
         dir: Option<&Path>,
         env: &BTreeMap<String, String>,
-    ) -> CheckReport {
+        output: CommandOutput,
+        measuring: Measuring<'_>,
+    ) -> Checked {
         #[cfg(windows)]
         keep_standard_handles();
         let mut declared: Vec<(&Path, BTreeMap<String, String>)> = Vec::new();
         let mut results = Vec::with_capacity(self.entries.len());
-        for selected in &self.entries {
+        let mut kept = Vec::with_capacity(self.entries.len());
+        let total = self.entries.len();
+        for (index, selected) in self.entries.iter().enumerate() {
             let known = declared
                 .iter()
                 .position(|(path, _)| *path == selected.file.path.as_path());
-            let index = known.unwrap_or_else(|| {
-                declared.push((&selected.file.path, run_conditions(selected.file, dir, env)));
+            let conditions = known.unwrap_or_else(|| {
+                declared.push((
+                    &selected.file.path,
+                    run_conditions(selected.file, dir, env, output),
+                ));
                 declared.len() - 1
             });
-            results.push(measure(*selected, &declared[index].1, dir, env));
+            let _ticker = match output {
+                CommandOutput::Captured {
+                    still_measuring_every,
+                } => {
+                    let named = match measuring {
+                        Measuring::Plain => selected.budget.id.clone(),
+                        Measuring::Subject(subject) => {
+                            format!("{} for subject {subject}", selected.budget.id)
+                        }
+                    };
+                    progress(&format!("measuring {named} ({}/{total})", index + 1));
+                    Some(Ticker::start(named, still_measuring_every))
+                }
+                CommandOutput::Streamed => None,
+            };
+            let (result, tails) = measure(*selected, &declared[conditions].1, dir, env, output);
+            kept.push(CapturedOutput {
+                id: result.id.clone(),
+                file: result.file.clone(),
+                stdout: tails.stdout.output_tail(),
+                stderr: tails.stderr.output_tail(),
+            });
+            results.push(result);
         }
-        CheckReport {
-            schema_version: SCHEMA_VERSION,
-            results,
+        Checked {
+            report: CheckReport {
+                schema_version: SCHEMA_VERSION,
+                results,
+            },
+            output: kept,
+        }
+    }
+}
+
+/// Write `onebudgetspec: <line>` to stderr. Unlike `eprintln!`, a stderr that cannot be
+/// written to is no reason to stop measuring, so a failed write is let go.
+fn progress(line: &str) {
+    let _ = writeln!(io::stderr().lock(), "onebudgetspec: {line}");
+}
+
+/// Writes `onebudgetspec: still measuring <named> after <seconds>s` to stderr every
+/// interval, on a thread of its own, until dropped.
+struct Ticker {
+    stop: Option<mpsc::Sender<()>>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Ticker {
+    fn start(named: String, every: Duration) -> Self {
+        let (stop, stopped) = mpsc::channel::<()>();
+        let started = Instant::now();
+        // A thread that cannot be started leaves the measurement without these lines, and
+        // the measurement itself unchanged.
+        let thread = std::thread::Builder::new()
+            .spawn(move || {
+                while let Err(mpsc::RecvTimeoutError::Timeout) = stopped.recv_timeout(every) {
+                    progress(&format!(
+                        "still measuring {named} after {}s",
+                        started.elapsed().as_secs()
+                    ));
+                }
+            })
+            .ok();
+        Self {
+            stop: Some(stop),
+            thread,
+        }
+    }
+}
+
+impl Drop for Ticker {
+    fn drop(&mut self) {
+        // Closing the channel wakes the thread at once, so the join does not wait.
+        drop(self.stop.take());
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
         }
     }
 }
@@ -102,13 +244,14 @@ fn run_conditions(
     file: &LoadedFile,
     dir: Option<&Path>,
     env: &BTreeMap<String, String>,
+    output: CommandOutput,
 ) -> BTreeMap<String, String> {
     let dir = dir.unwrap_or(&file.dir);
     file.contents
         .conditions
         .iter()
         .map(|condition| {
-            let value = match run_condition(dir, &condition.command, env) {
+            let value = match run_condition(dir, &condition.command, env, output) {
                 Ok(value) => value,
                 Err(reason) => {
                     eprintln!(
@@ -127,6 +270,7 @@ fn run_condition(
     dir: &Path,
     argv: &[String],
     env: &BTreeMap<String, String>,
+    output: CommandOutput,
 ) -> Result<String, String> {
     // A condition belongs to no budget, so it never sees an id, even one this process
     // inherited from a check it is itself measured by.
@@ -136,7 +280,7 @@ fn run_condition(
         .map_err(|error| format!("cannot run {}: {error}", argv[0]))?;
     // The value is the command's stdout, read here rather than passed through.
     let value_pipe = child.stdout.take();
-    let tee = StderrTee::start(&mut child, &Tree::Alone, &argv[0])?;
+    let streams = CommandStreams::start(&mut child, &Tree::Alone, &argv[0], output)?;
     let mut value = Vec::new();
     if let Some(mut pipe) = value_pipe {
         // llmlint: ignore[changed_behavior_has_e2e] reading a pipe this process holds fails only when the OS fails the read, which no journey can bring about; the command is reaped and the OS's reason recorded.
@@ -148,9 +292,11 @@ fn run_condition(
     let status = child
         .wait()
         .map_err(|error| format!("cannot wait for {}: {error}", argv[0]))?;
-    let stderr = tee.finish();
-    // Like every command's output, the value reaches this process's stderr too.
-    let _ = io::stderr().write_all(&value);
+    let stderr = streams.finish().stderr.text();
+    if output == CommandOutput::Streamed {
+        // Like every streamed command's output, the value reaches this process's stderr.
+        let _ = io::stderr().write_all(&value);
+    }
     if !status.success() {
         return Err(with_stderr(describe_exit(&argv[0], status), &stderr));
     }
@@ -170,18 +316,26 @@ fn measure(
     declared: &BTreeMap<String, String>,
     dir: Option<&Path>,
     env: &BTreeMap<String, String>,
-) -> CheckResult {
+    output: CommandOutput,
+) -> (CheckResult, Tails) {
     let Selected { file, budget } = selected;
     let dir = dir.unwrap_or(&file.dir);
     let started_at = Utc::now();
     let sample = host::sample();
-    let timeout = budget.timeout_seconds.map(Duration::from_secs);
-    let outcome = match budget.measure {
-        Measure::Elapsed => measure_elapsed(dir, &budget.id, &budget.command, timeout, env),
-        Measure::Reported => {
-            measure_reported(dir, &budget.id, &budget.command, timeout, declared, env)
-        }
+    let mut running = Running {
+        dir,
+        id: &budget.id,
+        argv: &budget.command,
+        timeout: budget.timeout_seconds.map(Duration::from_secs),
+        env,
+        output,
+        kept: Tails::default(),
     };
+    let outcome = match budget.measure {
+        Measure::Elapsed => running.elapsed(),
+        Measure::Reported => running.reported(declared),
+    };
+    let tails = running.kept;
     let ended_at = Utc::now().max(started_at);
 
     let mut conditions = declared.clone();
@@ -202,7 +356,7 @@ fn measure(
         Err(reason) => (Verdict::Error, None, None, None, None, Some(reason)),
     };
 
-    CheckResult {
+    let result = CheckResult {
         id: budget.id.clone(),
         file: file.display.clone(),
         labels: budget.labels.clone(),
@@ -223,7 +377,8 @@ fn measure(
             mem_available_mib: sample.mem_available_mib,
             conditions,
         },
-    }
+    };
+    (result, tails)
 }
 
 /// The verdict, headroom and headroom percentage of `actual` against a budget.
@@ -249,56 +404,69 @@ pub fn judge(direction: Direction, threshold: f64, actual: f64) -> (Verdict, f64
     (verdict, headroom, percent)
 }
 
-fn measure_elapsed(
-    dir: &Path,
-    id: &str,
-    argv: &[String],
+/// One budget's command, about to be measured, and the tails kept of its output once it
+/// has run.
+struct Running<'a> {
+    dir: &'a Path,
+    id: &'a str,
+    argv: &'a [String],
     timeout: Option<Duration>,
-    env: &BTreeMap<String, String>,
-) -> Result<Measured, String> {
-    let mut command = command(dir, argv, env);
-    command.env(BUDGET_ID_ENV, id);
-    let finished = run(&mut command, &argv[0], timeout)?;
-    if !finished.status.success() {
-        return Err(finished.failure(&argv[0], None));
-    }
-    Ok(Measured {
-        value: finished.elapsed.as_secs_f64(),
-        detail: None,
-        returned: BTreeMap::new(),
-    })
+    env: &'a BTreeMap<String, String>,
+    output: CommandOutput,
+    kept: Tails,
 }
 
-fn measure_reported(
-    dir: &Path,
-    id: &str,
-    argv: &[String],
-    timeout: Option<Duration>,
-    declared: &BTreeMap<String, String>,
-    env: &BTreeMap<String, String>,
-) -> Result<Measured, String> {
-    let result_file = tempfile::Builder::new()
-        .prefix("onebudgetspec-result-")
-        .suffix(".json")
-        .tempfile()
-        .map_err(|error| format!("cannot create the result file: {error}"))?;
-    let mut command = command(dir, argv, env);
-    command
-        .env(BUDGET_ID_ENV, id)
-        .env(RESULT_ENV, result_file.path());
-    let finished = run(&mut command, &argv[0], timeout)?;
-    if !finished.status.success() {
-        return Err(finished.failure(&argv[0], None));
+impl Running<'_> {
+    fn elapsed(&mut self) -> Result<Measured, String> {
+        let mut command = command(self.dir, self.argv, self.env);
+        command.env(BUDGET_ID_ENV, self.id);
+        let finished = self.run(&mut command)?;
+        if !finished.status.success() {
+            return Err(finished.failure(&self.argv[0], None));
+        }
+        Ok(Measured {
+            value: finished.elapsed.as_secs_f64(),
+            detail: None,
+            returned: BTreeMap::new(),
+        })
     }
-    let text = std::fs::read_to_string(result_file.path()).map_err(|error| {
-        finished.failure(
-            &argv[0],
-            Some(format!(
-                "cannot read the result file {RESULT_ENV} names: {error}"
-            )),
+
+    fn reported(&mut self, declared: &BTreeMap<String, String>) -> Result<Measured, String> {
+        let result_file = tempfile::Builder::new()
+            .prefix("onebudgetspec-result-")
+            .suffix(".json")
+            .tempfile()
+            .map_err(|error| format!("cannot create the result file: {error}"))?;
+        let mut command = command(self.dir, self.argv, self.env);
+        command
+            .env(BUDGET_ID_ENV, self.id)
+            .env(RESULT_ENV, result_file.path());
+        let finished = self.run(&mut command)?;
+        let program = &self.argv[0];
+        if !finished.status.success() {
+            return Err(finished.failure(program, None));
+        }
+        let text = std::fs::read_to_string(result_file.path()).map_err(|error| {
+            finished.failure(
+                program,
+                Some(format!(
+                    "cannot read the result file {RESULT_ENV} names: {error}"
+                )),
+            )
+        })?;
+        parse_result(&text, declared).map_err(|reason| finished.failure(program, Some(reason)))
+    }
+
+    /// Run `command` with [`run`], keeping the tails of its output in `self.kept`.
+    fn run(&mut self, command: &mut Command) -> Result<Finished, String> {
+        run(
+            command,
+            &self.argv[0],
+            self.timeout,
+            self.output,
+            &mut self.kept,
         )
-    })?;
-    parse_result(&text, declared).map_err(|reason| finished.failure(&argv[0], Some(reason)))
+    }
 }
 
 /// Read what a `reported` command wrote to its result file.
@@ -448,7 +616,7 @@ fn command(dir: &Path, argv: &[String], env: &BTreeMap<String, String>) -> Comma
 struct Finished {
     status: ExitStatus,
     elapsed: Duration,
-    /// The bounded tail of its stderr, as [`StderrTee::finish`] returns it.
+    /// The bounded tail of its stderr, as [`Tail::text`] gives it.
     stderr: String,
 }
 
@@ -462,12 +630,14 @@ impl Finished {
     }
 }
 
-/// Run `command` to completion, killing it once `timeout` passes, with its output passed
-/// through a [`StderrTee`].
+/// Run `command` to completion, killing it once `timeout` passes, with its output read by
+/// [`CommandStreams`] as `output` says and the tails of both streams left in `kept`.
 fn run(
     command: &mut Command,
     program: &str,
     timeout: Option<Duration>,
+    output: CommandOutput,
+    kept: &mut Tails,
 ) -> Result<Finished, String> {
     // A budget with a timeout runs its command in a tree of its own, so the timeout ends
     // everything the command started rather than only the command itself.
@@ -485,16 +655,20 @@ fn run(
         processes.kill(&mut child);
         return Err(format!("cannot run {program} under its timeout: {error}"));
     }
-    let tee = StderrTee::start(&mut child, &processes, program)?;
+    let streams = CommandStreams::start(&mut child, &processes, program, output)?;
+    let mut finish = |streams: CommandStreams| {
+        *kept = streams.finish();
+        kept.stderr.text()
+    };
     let Some(timeout) = timeout else {
-        let status = child
-            .wait()
-            .map_err(|error| format!("cannot wait for {program}: {error}"))?;
+        let status = child.wait();
         let elapsed = started.elapsed();
+        let stderr = finish(streams);
+        let status = status.map_err(|error| format!("cannot wait for {program}: {error}"))?;
         return Ok(Finished {
             status,
             elapsed,
-            stderr: tee.finish(),
+            stderr,
         });
     };
 
@@ -508,7 +682,7 @@ fn run(
             return Ok(Finished {
                 status,
                 elapsed,
-                stderr: tee.finish(),
+                stderr: finish(streams),
             });
         }
         let waited = started.elapsed();
@@ -518,7 +692,7 @@ fn run(
                 "{program} timed out after {} seconds and was killed",
                 timeout.as_secs()
             );
-            return Err(with_stderr(reason, &tee.finish()));
+            return Err(with_stderr(reason, &finish(streams)));
         }
         std::thread::sleep(pause.min(timeout.saturating_sub(waited)));
         pause = (pause * 2).min(Duration::from_millis(50));
@@ -714,41 +888,58 @@ mod job {
 /// How many characters of a command's stderr a failure's reason keeps, from its end.
 const STDERR_TAIL_CHARS: usize = 1000;
 
-/// The raw bytes kept to make that tail: enough for every character to take four.
-const STDERR_TAIL_BYTES: usize = STDERR_TAIL_CHARS * 4;
+/// The raw bytes kept of each stream a command writes: enough for every character of a
+/// failure's reason to take four. It is the only copy of a command's output a check keeps,
+/// so a command printing without end costs no more memory than a quiet one.
+pub const OUTPUT_TAIL_BYTES: usize = STDERR_TAIL_CHARS * 4;
 
 /// How long a command's stdout and stderr are still read once the command has exited. A
 /// pipe closes as soon as nothing holds it open; a process the command left running may
 /// hold it for ever, and is not waited for.
 const STDERR_DRAIN: Duration = Duration::from_millis(250);
 
-/// A command's stderr, written through to this process's stderr as it arrives, with its
-/// tail kept for the reason a failure records; and its stdout, when piped and not taken
-/// first, written through the same way.
-struct StderrTee {
-    tail: Arc<Mutex<StderrTail>>,
+/// The tails kept of a command's stdout and stderr.
+#[derive(Default)]
+struct Tails {
+    stdout: Tail,
+    stderr: Tail,
+}
+
+/// A command's piped stdout, when not taken first, and its stderr, each read on a thread of
+/// its own into a [`Tail`], and under [`CommandOutput::Streamed`] written through to this
+/// process's stderr as it arrives.
+struct CommandStreams {
+    stdout: Arc<Mutex<Tail>>,
+    stderr: Arc<Mutex<Tail>>,
     closed: mpsc::Receiver<()>,
     /// How many pipes are being read: each sends on `closed` once it closes.
     reading: usize,
 }
 
-impl StderrTee {
+impl CommandStreams {
     /// Start reading `child`'s piped stdout and stderr. When no thread can be started to
     /// read one, `child` is killed, since nothing would drain the pipe, and the reason is
     /// returned.
-    fn start(child: &mut Child, tree: &Tree, program: &str) -> Result<Self, String> {
-        let tail = Arc::new(Mutex::new(StderrTail::default()));
+    fn start(
+        child: &mut Child,
+        tree: &Tree,
+        program: &str,
+        output: CommandOutput,
+    ) -> Result<Self, String> {
+        let stdout = Arc::new(Mutex::new(Tail::default()));
+        let stderr = Arc::new(Mutex::new(Tail::default()));
+        let through = output == CommandOutput::Streamed;
         let (sender, closed) = mpsc::channel();
         let mut reading = 0;
         let started = [
             child
                 .stdout
                 .take()
-                .map(|pipe| ("stdout", read_through(pipe, None, &sender))),
+                .map(|pipe| ("stdout", read_into(pipe, &stdout, through, &sender))),
             child
                 .stderr
                 .take()
-                .map(|pipe| ("stderr", read_through(pipe, Some(&tail), &sender))),
+                .map(|pipe| ("stderr", read_into(pipe, &stderr, through, &sender))),
         ];
         for (stream, reader) in started.into_iter().flatten() {
             // llmlint: ignore[changed_behavior_has_e2e] a thread fails to start only when the OS is out of threads or memory, which no journey can bring about without destabilising the run around it; this path kills the command and records the OS's reason.
@@ -759,17 +950,16 @@ impl StderrTee {
             reading += 1;
         }
         Ok(Self {
-            tail,
+            stdout,
+            stderr,
             closed,
             reading,
         })
     }
 
-    /// The tail of what the command wrote to stderr, once it has exited: decoded lossily,
-    /// each line trimmed, blank lines dropped and the rest joined by ` | `, with any other
-    /// control character made a space. Past [`STDERR_TAIL_CHARS`] characters only the last
-    /// that many are kept, after a leading `…`. Empty when it wrote nothing but whitespace.
-    fn finish(self) -> String {
+    /// The tails of both streams, once the command has exited and its pipes have closed or
+    /// [`STDERR_DRAIN`] has passed.
+    fn finish(self) -> Tails {
         let deadline = Instant::now() + STDERR_DRAIN;
         for _ in 0..self.reading {
             let left = deadline.saturating_duration_since(Instant::now());
@@ -777,44 +967,55 @@ impl StderrTee {
                 break;
             }
         }
-        self.tail
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .text()
+        let take = |tail: &Mutex<Tail>| {
+            std::mem::take(&mut *tail.lock().unwrap_or_else(PoisonError::into_inner))
+        };
+        Tails {
+            stdout: take(&self.stdout),
+            stderr: take(&self.stderr),
+        }
     }
 }
 
-/// Copy `pipe` to this process's stderr, and into `tail` when given, on a thread of its own
-/// that sends on `closed` once the pipe closes.
-fn read_through(
+/// Read `pipe` into `tail`, and when `through` also to this process's stderr, on a thread
+/// of its own that sends on `closed` once the pipe closes.
+fn read_into(
     mut pipe: impl Read + Send + 'static,
-    tail: Option<&Arc<Mutex<StderrTail>>>,
+    tail: &Arc<Mutex<Tail>>,
+    through: bool,
     closed: &mpsc::Sender<()>,
 ) -> io::Result<()> {
-    let mut through = StderrThrough(tail.map(Arc::clone));
+    let mut into = IntoTail {
+        tail: Arc::clone(tail),
+        through,
+    };
     let closed = closed.clone();
     std::thread::Builder::new()
         .spawn(move || {
             // A pipe that cannot be read further ends the reading like its close does.
-            let _ = io::copy(&mut pipe, &mut through);
+            let _ = io::copy(&mut pipe, &mut into);
             let _ = closed.send(());
         })
         .map(drop)
 }
 
-/// Where a [`StderrTee`] copies a pipe to: this process's stderr, and for the command's
-/// stderr the tail.
-struct StderrThrough(Option<Arc<Mutex<StderrTail>>>);
+/// Where [`CommandStreams`] copies a pipe to: its tail, and when `through` this process's
+/// stderr.
+struct IntoTail {
+    tail: Arc<Mutex<Tail>>,
+    through: bool,
+}
 
-impl Write for StderrThrough {
+impl Write for IntoTail {
     fn write(&mut self, chunk: &[u8]) -> io::Result<usize> {
-        // This process's stderr failing must not stop the tail being kept.
-        let _ = io::stderr().write_all(chunk);
-        if let Some(tail) = &self.0 {
-            tail.lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .push(chunk);
+        if self.through {
+            // This process's stderr failing must not stop the tail being kept.
+            let _ = io::stderr().write_all(chunk);
         }
+        self.tail
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(chunk);
         Ok(chunk.len())
     }
 
@@ -823,33 +1024,57 @@ impl Write for StderrThrough {
     }
 }
 
+/// The last [`OUTPUT_TAIL_BYTES`] bytes of a stream, and how many came before them.
 #[derive(Default)]
-struct StderrTail {
+struct Tail {
     bytes: VecDeque<u8>,
-    /// Whether earlier bytes were dropped to keep `bytes` within [`STDERR_TAIL_BYTES`].
-    dropped: bool,
+    dropped: u64,
 }
 
-impl StderrTail {
+impl Tail {
     fn push(&mut self, chunk: &[u8]) {
-        self.bytes.extend(chunk);
-        let excess = self.bytes.len().saturating_sub(STDERR_TAIL_BYTES);
+        // Only the chunk's own last bytes can survive, so no more than those are copied.
+        let kept = &chunk[chunk.len().saturating_sub(OUTPUT_TAIL_BYTES)..];
+        self.dropped += (chunk.len() - kept.len()) as u64;
+        self.bytes.extend(kept);
+        let excess = self.bytes.len().saturating_sub(OUTPUT_TAIL_BYTES);
         if excess > 0 {
             self.bytes.drain(..excess);
-            self.dropped = true;
+            self.dropped += excess as u64;
         }
     }
 
-    fn text(&self) -> String {
+    /// The kept bytes, without the continuation bytes of a character the cut split, which
+    /// are not text; and how many bytes that leaves out in all.
+    fn kept(&self) -> (Vec<u8>, u64) {
         let mut bytes: Vec<u8> = self.bytes.iter().copied().collect();
-        if self.dropped {
-            // The cut may have split a character; its continuation bytes are not text.
+        let mut dropped = self.dropped;
+        if dropped > 0 {
             let split = bytes
                 .iter()
                 .take_while(|byte| (0x80..0xC0).contains(*byte))
                 .count();
             bytes.drain(..split);
+            dropped += split as u64;
         }
+        (bytes, dropped)
+    }
+
+    /// The tail as a check returns it beside its report.
+    fn output_tail(&self) -> OutputTail {
+        let (bytes, dropped_bytes) = self.kept();
+        OutputTail {
+            text: String::from_utf8_lossy(&bytes).into_owned(),
+            dropped_bytes,
+        }
+    }
+
+    /// The tail as a failure's reason keeps it: decoded lossily, each line trimmed, blank
+    /// lines dropped and the rest joined by ` | `, with any other control character made a
+    /// space. Past [`STDERR_TAIL_CHARS`] characters only the last that many are kept, after
+    /// a leading `…`. Empty when the command wrote nothing but whitespace.
+    fn text(&self) -> String {
+        let (bytes, dropped) = self.kept();
         let decoded = String::from_utf8_lossy(&bytes);
         let joined: String = decoded
             .lines()
@@ -867,7 +1092,7 @@ impl StderrTail {
             })
             .collect();
         let count = joined.chars().count();
-        if count == 0 || (count <= STDERR_TAIL_CHARS && !self.dropped) {
+        if count == 0 || (count <= STDERR_TAIL_CHARS && dropped == 0) {
             return joined;
         }
         let kept: String = joined

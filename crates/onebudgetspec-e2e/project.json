@@ -38,9 +38,20 @@
       "options": {
         "command": "bash scripts/rust-coverage.sh onebudgetspec-e2e"
       },
-      "outputs": ["{workspaceRoot}/target/llvm-cov-target"],
+      "outputs": [
+        "{workspaceRoot}/target/llvm-cov-target",
+        "{projectRoot}/telemetry/check-output-peak-memory.json"
+      ],
       "cache": false,
       "dependsOn": ["workspace:coverage-clear", "onebudgetspec:build"]
+    },
+    "budgets": {
+      "executor": "nx:run-commands",
+      "options": {
+        "command": "cargo run --quiet --locked -p onebudgetspec -- check crates/onebudgetspec-e2e/budgets.yaml"
+      },
+      "dependsOn": ["test"],
+      "cache": false
     }
   }
 }
