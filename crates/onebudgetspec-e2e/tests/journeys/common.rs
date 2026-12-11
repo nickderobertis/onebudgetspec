@@ -6,9 +6,11 @@
 //! or a Unix utility, so the same journey runs on Linux, macOS and Windows.
 
 use std::ffi::OsStr;
+use std::fmt;
 use std::fs;
+use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Output, Stdio};
+use std::process::{Child, Command, ExitStatus, Output, Stdio};
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 
 use serde_json::Value;
@@ -36,6 +38,67 @@ pub fn output(command: &mut Command) -> Output {
     spawn(command)
         .wait_with_output()
         .expect("onebudgetspec's output is read")
+}
+
+/// A write to a child's stdin that failed with anything but the child closing it early.
+/// The child has been killed and reaped by the time this is returned.
+#[derive(Debug)]
+pub struct InputNotDelivered {
+    pub error: io::Error,
+    pub status: ExitStatus,
+    pub stderr: String,
+}
+
+impl fmt::Display for InputNotDelivered {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            formatter,
+            "writing the child's stdin failed ({:?}: {}); it was killed and exited {}\nstderr:\n{}",
+            self.error.kind(),
+            self.error,
+            self.status,
+            self.stderr
+        )
+    }
+}
+
+/// Write `input` to `child`'s piped stdin, close it, and wait for the child's output.
+///
+/// A command may refuse and exit before reading its input, so a broken pipe is that child
+/// closing its input early and its own exit and output are returned as usual. Any other
+/// write error kills the child, so the wait cannot hang on one that never reads.
+/// Either way the child is reaped before this returns.
+pub fn feed(mut child: Child, input: &[u8]) -> Result<Output, InputNotDelivered> {
+    let mut stdin = child.stdin.take().expect("the child's stdin is piped");
+    let written = stdin.write_all(input);
+    drop(stdin);
+    match written {
+        Err(error) if error.kind() != io::ErrorKind::BrokenPipe => {
+            // An error here means the child has already exited, which the wait reports.
+            let _ = child.kill();
+            let output = child
+                .wait_with_output()
+                .expect("the killed child's output is read");
+            Err(InputNotDelivered {
+                error,
+                status: output.status,
+                stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+            })
+        }
+        Ok(()) | Err(_) => Ok(child
+            .wait_with_output()
+            .expect("the child's output is read")),
+    }
+}
+
+/// Run `command` with `input` on its stdin and its output captured, spawned under the fork
+/// lock; see [`feed`].
+pub fn output_with_input(command: &mut Command, input: &[u8]) -> Output {
+    command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    feed(spawn(command), input).unwrap_or_else(|undelivered| panic!("{undelivered}"))
 }
 
 /// The built `onebudgetspec` binary: `ONEBUDGETSPEC_BIN` when set, else the one cargo
@@ -72,7 +135,7 @@ pub struct Run {
 }
 
 impl Run {
-    fn from(output: Output) -> Self {
+    pub fn from(output: Output) -> Self {
         Self {
             status: output
                 .status
@@ -320,4 +383,97 @@ pub fn ids(report: &Value, key: &str) -> Vec<String> {
         .iter()
         .map(|item| item["id"].as_str().expect("an id").to_owned())
         .collect()
+}
+
+/// [`feed`] driven against real `node` children, since every journey sending input
+/// relies on it.
+mod feed_tests {
+    use super::*;
+
+    /// More than any platform's pipe buffer holds, so a write cannot complete unread.
+    const LARGE: usize = 4 * 1024 * 1024;
+
+    fn node_child(script: &str) -> Child {
+        spawn(
+            Command::new("node")
+                .args(["-e", script])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped()),
+        )
+    }
+
+    #[test]
+    fn a_child_that_exits_before_reading_keeps_its_own_status_and_stderr() {
+        let mut child = node_child(
+            "process.stdout.write(\"partial\"); process.stderr.write(\"refused: no input wanted\"); process.exitCode = 2;",
+        );
+        // Exited before any write, so the write meets a closed pipe rather than a buffer.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while child.try_wait().expect("the child is polled").is_none() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the child never exited"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+
+        let output = feed(child, &vec![b'x'; LARGE]).expect("an early close is no failure");
+
+        assert_eq!(output.status.code(), Some(2));
+        assert_eq!(String::from_utf8_lossy(&output.stdout), "partial");
+        assert_eq!(
+            String::from_utf8_lossy(&output.stderr),
+            "refused: no input wanted"
+        );
+    }
+
+    #[test]
+    fn a_child_that_reads_gets_the_whole_input() {
+        let child = node_child(
+            "let n = 0; process.stdin.on(\"data\", (c) => { n += c.length; }); \
+             process.stdin.on(\"end\", () => { process.stdout.write(String(n)); });",
+        );
+
+        let output = feed(child, &vec![b'x'; LARGE]).expect("the input is delivered");
+
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(String::from_utf8_lossy(&output.stdout), LARGE.to_string());
+    }
+
+    /// Unix only: Windows offers no way to make an anonymous pipe's write end non-blocking,
+    /// which is how this induces a write error other than a broken pipe.
+    #[cfg(unix)]
+    #[test]
+    fn any_other_write_error_is_a_diagnostic_and_the_child_is_reaped() {
+        use std::os::fd::AsRawFd as _;
+
+        let child = node_child("process.stderr.write(\"waiting\"); setTimeout(() => {}, 600000);");
+        let pid = libc::pid_t::try_from(child.id()).expect("a pid fits pid_t");
+        let fd = child.stdin.as_ref().expect("stdin is piped").as_raw_fd();
+        // SAFETY: `fd` is the child's stdin pipe, open and owned by `child` throughout.
+        let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+        assert!(flags >= 0, "F_GETFL: {}", io::Error::last_os_error());
+        // SAFETY: as above; only the status flags of that one descriptor change.
+        let set = unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) };
+        assert_eq!(set, 0, "F_SETFL: {}", io::Error::last_os_error());
+
+        let undelivered =
+            feed(child, &vec![b'x'; LARGE]).expect_err("a full non-blocking pipe fails the write");
+
+        assert_eq!(undelivered.error.kind(), io::ErrorKind::WouldBlock);
+        let diagnostic = undelivered.to_string();
+        assert!(diagnostic.contains("WouldBlock"), "{diagnostic}");
+        assert!(
+            !undelivered.status.success() && undelivered.status.code().is_none(),
+            "killed by a signal: {diagnostic}"
+        );
+        // SAFETY: signal 0 only asks whether `pid` still exists; it delivers nothing.
+        let alive = unsafe { libc::kill(pid, 0) };
+        assert_eq!(
+            (alive, io::Error::last_os_error().raw_os_error()),
+            (-1, Some(libc::ESRCH)),
+            "the child's process remains after the helper returned"
+        );
+    }
 }

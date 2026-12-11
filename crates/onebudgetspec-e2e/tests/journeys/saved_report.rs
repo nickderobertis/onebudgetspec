@@ -274,8 +274,7 @@ fn standing_comments_bound_history_and_link_oversized_current_tables() {
 
 #[test]
 fn markdown_is_refused_for_ordinary_verbs_and_bad_reporter_requests_exit_cleanly() {
-    use std::io::Write;
-    use std::process::{Command, Stdio};
+    use std::process::Command;
     let fixture = Fixture::new();
     for verb in ["check", "validate", "list", "schema"] {
         let run = fixture.run([verb, "--output", "markdown"]);
@@ -290,20 +289,11 @@ fn markdown_is_refused_for_ordinary_verbs_and_bad_reporter_requests_exit_cleanly
         "{}",
         r#"{"schema_version":2,"destination":"","key":"","head_sha":"head","run_id":"run","run_url":"url","attempt":1,"markdown":"body","flags":[]}"#,
     ] {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_onebudgetspec-e2e-publish"))
-            .current_dir(fixture.path())
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        child
-            .stdin
-            .take()
-            .unwrap()
-            .write_all(input.as_bytes())
-            .unwrap();
-        let output = child.wait_with_output().unwrap();
+        let output = crate::common::output_with_input(
+            Command::new(env!("CARGO_BIN_EXE_onebudgetspec-e2e-publish"))
+                .current_dir(fixture.path()),
+            input.as_bytes(),
+        );
         assert!(!output.status.success());
         let error = String::from_utf8(output.stderr).unwrap();
         assert!(!error.contains("panicked"), "{error}");
