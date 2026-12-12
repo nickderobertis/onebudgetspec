@@ -74,7 +74,8 @@ pub fn feed(mut child: Child, input: &[u8]) -> Result<Output, InputNotDelivered>
     drop(stdin);
     match written {
         Err(error) if error.kind() != io::ErrorKind::BrokenPipe => {
-            // An error here means the child has already exited, which the wait reports.
+            // The child may still be running and never read; killing one that already
+            // exited fails harmlessly, and the wait reaps it either way.
             let _ = child.kill();
             let output = child
                 .wait_with_output()
