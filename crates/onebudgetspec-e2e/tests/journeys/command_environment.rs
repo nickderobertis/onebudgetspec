@@ -145,8 +145,7 @@ fn arguments_reach_the_command_byte_for_byte_with_no_shell() {
 /// an immediate end of input, so none can hang on or consume it.
 #[test]
 fn commands_see_end_of_input_whatever_the_caller_pipes_in() {
-    use std::io::Write as _;
-    use std::process::{Command, Stdio};
+    use std::process::Command;
 
     let fixture = Fixture::new();
     let counting = |then: &str| {
@@ -175,21 +174,12 @@ fn commands_see_end_of_input_whatever_the_caller_pipes_in() {
             }],
         }),
     );
-    let mut child = crate::common::spawn(
+    let output = crate::common::output_with_input(
         Command::new(crate::common::binary())
             .args(["check", "--json"])
-            .current_dir(fixture.path())
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped()),
+            .current_dir(fixture.path()),
+        b"caller data the commands must not see\n",
     );
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(b"caller data the commands must not see\n")
-        .unwrap();
-    let output = child.wait_with_output().unwrap();
     assert_eq!(output.status.code(), Some(0), "{output:?}");
     let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     crate::common::validate("check-report", &report);

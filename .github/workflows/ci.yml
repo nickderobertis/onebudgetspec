@@ -248,7 +248,8 @@ jobs:
           just setup-llmlint
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
       - name: Install the coding harnesses
-        run: npm i -g @anthropic-ai/claude-code @openai/codex
+        # Newer harnesses returned no judge JSON; this pair passes onevcs llmlint.
+        run: npm i -g @anthropic-ai/claude-code@2.1.220 @openai/codex@0.145.0
       - name: Validate the llmlint config (no model)
         run: just lint-llm-validate --diff-base origin/main
       - name: Lint the changed files

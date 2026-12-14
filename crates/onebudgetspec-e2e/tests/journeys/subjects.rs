@@ -2,9 +2,8 @@
 //! read from its own directory and its commands run there with its own environment, and the
 //! verdicts reported per subject, with every subject that could not be checked named apart.
 
-use std::io::Write as _;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Command;
 
 use serde_json::{Value, json};
 
@@ -100,26 +99,12 @@ fn document(base: &str, with_d: bool) -> Value {
 
 /// Run the binary from `cwd` with `document` on stdin as `--subjects -`.
 fn run_with_stdin(cwd: &Path, args: &[&str], document: &Value) -> Run {
-    let mut child = crate::common::spawn(
+    Run::from(crate::common::output_with_input(
         Command::new(crate::common::binary())
             .args(args)
-            .current_dir(cwd)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped()),
-    );
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(document.to_string().as_bytes())
-        .unwrap();
-    let output = child.wait_with_output().unwrap();
-    Run {
-        status: output.status.code().expect("an exit status"),
-        stdout: String::from_utf8(output.stdout).unwrap(),
-        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
-    }
+            .current_dir(cwd),
+        document.to_string().as_bytes(),
+    ))
 }
 
 /// The subject with `id` in a subjects report's `key` list.
@@ -564,26 +549,21 @@ fn a_document_with_trailing_text_is_refused_with_2_running_nothing() {
     let fixture = Fixture::new();
     subjects(&fixture);
     let document = r#"{"schema_version": 1, "subjects": [{"id": "a", "directory": "change-a", "env": {"SUBJECT_MINUTES": "1"}}]} trailing"#;
-    for args in [
-        &["check", "--subjects", "subjects.json", "--json"][..],
-        &["check", "--subjects", "-", "--json"][..],
+    fixture.write("subjects.json", document);
+    for (args, stdin) in [
+        // The file names the document, so nothing is sent on stdin.
+        (
+            &["check", "--subjects", "subjects.json", "--json"][..],
+            None,
+        ),
+        (&["check", "--subjects", "-", "--json"][..], Some(document)),
     ] {
-        fixture.write("subjects.json", document);
-        let mut child = crate::common::spawn(
-            Command::new(crate::common::binary())
-                .args(args)
-                .current_dir(fixture.path())
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped()),
-        );
-        child
-            .stdin
-            .take()
-            .unwrap()
-            .write_all(document.as_bytes())
-            .unwrap();
-        let output = child.wait_with_output().unwrap();
+        let mut command = Command::new(crate::common::binary());
+        command.args(args).current_dir(fixture.path());
+        let output = match stdin {
+            Some(input) => crate::common::output_with_input(&mut command, input.as_bytes()),
+            None => crate::common::output(&mut command),
+        };
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert_eq!(output.status.code(), Some(2), "{args:?}: {stderr}");
         assert!(output.stdout.is_empty(), "{args:?}");
