@@ -10,10 +10,7 @@ publish = false
 [dependencies]
 chrono.workspace = true
 onebudgetspec-core.workspace = true
-# The published 0.3.0, beside this tree's: the compatibility journey's program, written
-# against 0.3.0, is built against both and must compile and answer the same with each.
-# Pinned to that release on purpose; it is never bumped with the workspace's version.
-onebudgetspec-core-released = { package = "onebudgetspec-core", version = "=0.3.0" }
+onebudgetspec-core-released.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]
