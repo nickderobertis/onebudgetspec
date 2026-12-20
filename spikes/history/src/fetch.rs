@@ -229,7 +229,7 @@ fn read(repo: &str, data: &Path) -> Result<(Value, u32), String> {
             "listed_out_of_time_order": listed_out_of_time_order,
             "downloaded": taken, "rolling_bytes_unpacked": unpacked,
             "measured_commits": ordered.len(), "first": first, "last": last, "days": days,
-            "base_commits_in_span": log.len(), "runs_not_on_the_base_log": off_log,
+            "base_commits_listed": log.len(), "runs_not_on_the_base_log": off_log,
             "completion_order_differs_from_commit_order": out_of_commit_order,
             "cost": {"listing": listing, "downloads": downloads, "commits": commit_cost, "total": sum},
             "second_read": second,

@@ -1,7 +1,7 @@
 {
   "onepipeline": {
     "artifacts_listed": 941,
-    "base_commits_in_span": 254,
+    "base_commits_listed": 254,
     "completion_order_differs_from_commit_order": 0,
     "cost": {
       "commits": {
@@ -14,7 +14,7 @@
         "blob_gets": 22,
         "bytes": 10143286,
         "requests": 22,
-        "seconds": 9.055778015000001
+        "seconds": 9.055778015
       },
       "listing": {
         "blob_gets": 0,
@@ -148,7 +148,16 @@
     }
   },
   "onepipeline-ui": {
+    "artifacts_listed": 516,
+    "base_commits_listed": 169,
+    "completion_order_differs_from_commit_order": 0,
     "cost": {
+      "commits": {
+        "blob_gets": 0,
+        "bytes": 1289279,
+        "requests": 2,
+        "seconds": 1.538501306
+      },
       "downloads": {
         "blob_gets": 14,
         "bytes": 1980549,
@@ -166,12 +175,6 @@
         "bytes": 3646692,
         "requests": 22,
         "seconds": 8.832654877
-      },
-      "commits": {
-        "blob_gets": 0,
-        "bytes": 1289279,
-        "requests": 2,
-        "seconds": 1.538501306
       }
     },
     "days": 40.01827546296296,
@@ -246,6 +249,7 @@
     ],
     "main_unexpired": 152,
     "measured_commits": 152,
+    "requests_spent_measuring": 25,
     "rolling_bytes_unpacked": 6098701,
     "runs_not_on_the_base_log": 0,
     "second_read": {
@@ -253,40 +257,36 @@
       "bytes": 409939,
       "requests": 3,
       "seconds": 1.047233271
-    },
-    "artifacts_listed": 516,
-    "base_commits_in_span": 169,
-    "completion_order_differs_from_commit_order": 0,
-    "requests_spent_measuring": 25
+    }
   },
   "onetaskgraph": {
     "artifacts_listed": 497,
-    "base_commits_in_span": 136,
+    "base_commits_listed": 136,
     "completion_order_differs_from_commit_order": 0,
     "cost": {
       "commits": {
         "blob_gets": 0,
         "bytes": 1180994,
         "requests": 2,
-        "seconds": 1.119796115
+        "seconds": 0.773225778
       },
       "downloads": {
         "blob_gets": 8,
         "bytes": 2919274,
         "requests": 8,
-        "seconds": 3.6436375919999997
+        "seconds": 3.347532916
       },
       "listing": {
         "blob_gets": 0,
         "bytes": 359596,
         "requests": 5,
-        "seconds": 1.790830116
+        "seconds": 1.6736823739999998
       },
       "total": {
         "blob_gets": 8,
         "bytes": 4459864,
         "requests": 15,
-        "seconds": 6.554263822999999
+        "seconds": 5.794441067999999
       }
     },
     "days": 43.32554398148148,
@@ -336,14 +336,14 @@
     ],
     "main_unexpired": 122,
     "measured_commits": 122,
+    "requests_spent_measuring": 18,
     "rolling_bytes_unpacked": 13452741,
     "runs_not_on_the_base_log": 0,
     "second_read": {
       "blob_gets": 1,
       "bytes": 581347,
       "requests": 3,
-      "seconds": 0.79882655
-    },
-    "requests_spent_measuring": 18
+      "seconds": 0.851584239
+    }
   }
 }
