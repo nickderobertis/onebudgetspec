@@ -43,8 +43,14 @@ and npm, with Python and TypeScript SDKs, all released at one version.
 The Rust types in `crates/onebudgetspec-core` are the one source of the budgets file, both
 reports, and `check --subjects`'s subjects document and answer (`subjects.rs`, the
 `subjects` and `subjects-report` roots, each `schema_version` 1; a subject's `report` is the
-`CheckReport` unchanged, which `tests/schema.rs` reconciles); `onebudgetspec schema` emits
-them. Never hand-write a copy: generate it or
+`CheckReport` unchanged, which `tests/schema.rs` reconciles), `record`'s `figures` and
+`config show`'s `config-show`; `onebudgetspec schema` emits them. 0.3.0's public structs and
+enums are frozen (`compatibility.rs` builds a 0.3.0 program against this tree): what a
+result, budget or run adds lives in `measured.rs`'s `#[non_exhaustive]` types, whose one
+wire struct per document (`measured/wire.rs`) writes today's bytes when nothing is added and
+lets today's types read a document that carries additions; the `budgets-file`,
+`check-report`, `list-report` and `budget-run` roots are emitted from it, and
+`tests/schema.rs` holds each, less its optional additions, to today's type's schema. Never hand-write a copy: generate it or
 reconcile it with a test. A schema change bumps `SCHEMA_BUNDLE_VERSION` and re-records
 `schema.golden` in the same change. Other repositories build against this contract, so
 changing it is its owner's decision. The CLI parses, calls the SDK and renders; behaviour
@@ -66,22 +72,27 @@ regenerates them, and each generator's `--check` runs under its project's `lint`
 - **Rust** — `onebudgetspec-core` (`cargo add onebudgetspec-core`): `load`, `select`,
   `check` (and `check_with`, which captures commands' output), `check_subjects` (and
   `check_subjects_with`), `list_report`, `schema_bundle`, `report`, `compare`, `render_markdown`,
-  `render_text` and `merge_standing_report`, in process. Owes
+  `render_text` and `merge_standing_report`, in process; beside them `check_measured`,
+  `list_measured`, `record_measured` and `Report` (`measured`), and `config::resolve`. Owes
   `crates/onebudgetspec-core/tests/` (`subjects.rs` for `check_subjects`, `render_text.rs` for
-  `render_text`) and, through the binary, every journey and conformance
-  case; `report` the `rust_report.rs` journey.
+  `render_text`, `measured.rs` and `config.rs`) and, through the binary, every journey and
+  conformance case; `report` the `rust_report.rs` journey, `Report` `sample_reporting.rs`,
+  `record_measured` `record.rs`.
 - **Python** — `onebudgetspec-sdk` (`pip install onebudgetspec-sdk`, requiring
-  `onebudgetspec-cli==` the workspace version): `check`, `check_subjects`, `validate`, `list_budgets`,
-  `schema`, `compare`, `render_markdown`, and `report`, which runs no binary. Binary: `binary=`, `ONEBUDGETSPEC_BIN`, the cli wheel's (`bin/onebudgetspec`,
+  `onebudgetspec-cli==` the workspace version): `check`, `check_subjects`, `record`,
+  `validate`, `list_budgets`, `config_show`, `schema`, `compare`, `render_markdown`, each
+  taking `config` and `set`, and `report`, which runs no binary. Binary: `binary=`, `ONEBUDGETSPEC_BIN`, the cli wheel's (`bin/onebudgetspec`,
   or `Scripts/onebudgetspec.exe` on Windows), `PATH`. Owes
   `sdks/python/tests/test_conformance.py` (every case), `test_binary.py` (resolution,
-  refusals), `test_generate.py` (the generator), `test_report.py` (`report`), `test_comparison.py` (saved reports), `test_subjects.py` (`check_subjects`) and the
+  refusals), `test_generate.py` (the generator), `test_report.py` (`report`), `test_comparison.py` (saved reports), `test_subjects.py` (`check_subjects`),
+  `test_record.py` (`record`), `test_config.py` (`config_show`, `set`) and the
   `sdk_python.rs` journey.
 - **TypeScript** — `@onebudgetspec/sdk` (`npm install @onebudgetspec/sdk`, with
   `@onebudgetspec/cli` optional, `workspace:*` packed as the workspace version): `check`,
-  `checkSubjects`, `validate`, `listBudgets`, `schema`, `compare`, `renderMarkdown`, and `report`, which runs no binary. Binary: `binary`, `ONEBUDGETSPEC_BIN`, the resolved
+  `checkSubjects`, `record`, `validate`, `listBudgets`, `configShow`, `schema`, `compare`,
+  `renderMarkdown`, each taking `config` and `set`, and `report`, which runs no binary. Binary: `binary`, `ONEBUDGETSPEC_BIN`, the resolved
   `@onebudgetspec/cli` launcher. Owes `sdks/typescript/tests/conformance.test.ts`,
-  `binary.test.ts`, `errors.test.ts`, `generator.test.ts`, `report.test.ts`, `comparison.test.ts`, `subjects.test.ts`, `build.test.ts` (a rebuild never empties `dist`) and the
+  `binary.test.ts`, `errors.test.ts`, `generator.test.ts`, `report.test.ts`, `comparison.test.ts`, `subjects.test.ts`, `record.test.ts`, `config.test.ts`, `build.test.ts` (a rebuild never empties `dist`) and the
   `sdk_typescript.rs` journey.
 
 A new conformance case must use only flags both SDK runners parse; each fails on any other.
@@ -125,8 +136,8 @@ A new conformance case must use only flags both SDK runners parse; each fails on
 - `crates/onebudgetspec-e2e/tests/journeys/validate.rs` — `validate` accepts a good file, running nothing.
 - `crates/onebudgetspec-packaging-e2e/tests/packaging/cli_wheel.rs` — the wheel's binary checks a case exactly as the cargo build does; the sequential native release builder installs wheel, npm and Cargo products, drives a real check, and proves payload reuse.
 - `crates/onebudgetspec-packaging-e2e/tests/packaging/npm_launcher.rs` — the launcher runs its carrier like the cargo build, and refuses a missing, broken or killed one.
-- `crates/onebudgetspec-packaging-e2e/tests/packaging/sdk_python.rs` — the SDK wheel pins `onebudgetspec-cli` at the workspace version, and installed beside it answers a conformance case through every call, `check_subjects` included, typed; a Python runner's `report` reaches that binary's check.
-- `crates/onebudgetspec-packaging-e2e/tests/packaging/sdk_typescript.rs` — the SDK tarball takes `@onebudgetspec/cli` as an optional dependency at the workspace version, answers a conformance case through every call beside the launcher, and type-checks a consumer; a JavaScript runner's `report` reaches the launcher's check.
+- `crates/onebudgetspec-packaging-e2e/tests/packaging/sdk_python.rs` — the SDK wheel pins `onebudgetspec-cli` at the workspace version, and installed beside it answers a conformance case through every call, `check_subjects` included, typed; a Python runner's `report` reaches that binary's check, and its samples, measured time and link a saved report and run.
+- `crates/onebudgetspec-packaging-e2e/tests/packaging/sdk_typescript.rs` — the SDK tarball takes `@onebudgetspec/cli` as an optional dependency at the workspace version, answers a conformance case through every call beside the launcher, and type-checks a consumer; a JavaScript runner's `report` reaches the launcher's check, and its samples, measured time and link a saved report and run.
 <!-- llmlint: ignore-end[instruction_layer_localized] -->
 
 ## Commits, releases, and merging
