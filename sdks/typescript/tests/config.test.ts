@@ -6,19 +6,31 @@
 import { afterAll, afterEach, beforeEach, expect, test } from "bun:test";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { type ConfigShow, check, configShow, OnebudgetspecError, schema } from "../src/index.ts";
+import {
+  type ConfigShow,
+  check,
+  checkSubjects,
+  compare,
+  configShow,
+  listBudgets,
+  OnebudgetspecError,
+  record,
+  renderMarkdown,
+  type SettingsOptions,
+  schema,
+  validate,
+} from "../src/index.ts";
 import { builtBinary, cleanScratch, rejection, runCli, scratch } from "./helpers.ts";
 
-/** Each key, and what the flag, the environment, the project file, the user file state, and
- * its default. */
-const KEYS: Record<string, number[]> = {
-  min_noise_ratio: [6, 5.5, 4.5, 3.5, 3],
-  confidence: [0.9, 0.95, 0.98, 0.99, 0.997],
-  min_measurements: [9, 8, 7, 6, 5],
-  min_measurements_after: [8, 7, 6, 4, 3],
-  noise_floor_percent: [5, 4, 3, 2, 1],
+type Layer = "flag" | "environment" | "project" | "user" | "default";
+/** Each key, and what each layer states for it; the default's is the one in force alone. */
+const KEYS: Record<string, Record<Layer, number>> = {
+  min_noise_ratio: { flag: 6, environment: 5.5, project: 4.5, user: 3.5, default: 3 },
+  confidence: { flag: 0.9, environment: 0.95, project: 0.98, user: 0.99, default: 0.997 },
+  min_measurements: { flag: 9, environment: 8, project: 7, user: 6, default: 5 },
+  min_measurements_after: { flag: 8, environment: 7, project: 6, user: 4, default: 3 },
+  noise_floor_percent: { flag: 5, environment: 4, project: 3, user: 2, default: 1 },
 };
-const LAYERS = ["flag", "environment", "project", "user", "default"] as const;
 const variable = (key: string) => `ONEBUDGETSPEC_ANALYSIS__${key.toUpperCase()}`;
 const VARIABLES = [...Object.keys(KEYS).map(variable), "ONEBUDGETSPEC_CONFIG", "XDG_CONFIG_HOME"];
 let caller: Record<string, string | undefined> = {};
@@ -41,7 +53,7 @@ function layout() {
   const work = join(root, "repository", "services", "api");
   mkdirSync(work, { recursive: true });
   process.env.XDG_CONFIG_HOME = join(root, "home", ".config");
-  const write = (path: string, layer: number) => {
+  const write = (path: string, layer: Layer) => {
     mkdirSync(join(path, ".."), { recursive: true });
     const lines = Object.entries(KEYS).map(([key, values]) => `  ${key}: ${values[layer]}\n`);
     writeFileSync(path, `analysis:\n${lines.join("")}`);
@@ -50,9 +62,8 @@ function layout() {
   return {
     root,
     work,
-    project: (layer = 2) => write(join(root, "repository", "onebudgetspec.yaml"), layer),
-    user: (layer = 3) =>
-      write(join(root, "home", ".config", "onebudgetspec", "config.yaml"), layer),
+    project: () => write(join(root, "repository", "onebudgetspec.yaml"), "project"),
+    user: () => write(join(root, "home", ".config", "onebudgetspec", "config.yaml"), "user"),
   };
 }
 
@@ -68,7 +79,7 @@ async function shown(work: string, set?: Record<string, unknown>): Promise<Confi
   return answer;
 }
 
-function assertFrom(answer: ConfigShow, layer: number): void {
+function assertFrom(answer: ConfigShow, layer: Layer): void {
   const { analysis } = answer;
   const settings: Record<string, { value: number; layer: string; name?: string | null }> = {
     min_noise_ratio: analysis.min_noise_ratio,
@@ -77,8 +88,7 @@ function assertFrom(answer: ConfigShow, layer: number): void {
     min_measurements_after: analysis.min_measurements_after,
     noise_floor_percent: analysis.noise_floor_percent,
   };
-  const layerName = LAYERS[layer] ?? "default";
-  const names: Record<string, (key: string) => string | undefined> = {
+  const names: Record<Layer, (key: string) => string | undefined> = {
     flag: (key) => `analysis.${key}`,
     environment: variable,
     project: () => "onebudgetspec.yaml",
@@ -90,49 +100,50 @@ function assertFrom(answer: ConfigShow, layer: number): void {
     expect([key, setting?.value, setting?.layer, setting?.name]).toEqual([
       key,
       values[layer],
-      layerName,
-      names[layerName]?.(key),
+      layer,
+      names[layer](key),
     ]);
   }
 }
 
 const flags = () =>
-  Object.fromEntries(Object.entries(KEYS).map(([key, values]) => [`analysis.${key}`, values[0]]));
+  Object.fromEntries(Object.entries(KEYS).map(([key, values]) => [`analysis.${key}`, values.flag]));
 /** Unset each setting's variable: an empty variable is unset, which is also what a child
  * process is sure to see, wherever the runtime keeps its environment. */
 const unsetEnvironment = () => {
   for (const key of Object.keys(KEYS)) process.env[variable(key)] = "";
 };
 const environment = () => {
-  for (const [key, values] of Object.entries(KEYS)) process.env[variable(key)] = String(values[1]);
+  for (const [key, values] of Object.entries(KEYS))
+    process.env[variable(key)] = String(values.environment);
 };
 
 test("each layer alone is the one in force", async () => {
   const { work, project, user } = layout();
-  assertFrom(await shown(work), 4);
-  assertFrom(await shown(work, flags()), 0);
+  assertFrom(await shown(work), "default");
+  assertFrom(await shown(work, flags()), "flag");
   environment();
-  assertFrom(await shown(work), 1);
+  assertFrom(await shown(work), "environment");
   unsetEnvironment();
   const written = project();
-  assertFrom(await shown(work), 2);
+  assertFrom(await shown(work), "project");
   rmSync(written);
   user();
-  assertFrom(await shown(work), 3);
+  assertFrom(await shown(work), "user");
 });
 
 test("with every layer set, each wins in turn as those above it are removed", async () => {
   const { work, project, user } = layout();
   const [projectFile, userFile] = [project(), user()];
   environment();
-  assertFrom(await shown(work, flags()), 0);
-  assertFrom(await shown(work), 1);
+  assertFrom(await shown(work, flags()), "flag");
+  assertFrom(await shown(work), "environment");
   unsetEnvironment();
-  assertFrom(await shown(work), 2);
+  assertFrom(await shown(work), "project");
   rmSync(projectFile);
-  assertFrom(await shown(work), 3);
+  assertFrom(await shown(work), "user");
   rmSync(userFile);
-  assertFrom(await shown(work), 4);
+  assertFrom(await shown(work), "default");
 });
 
 test("a named file replaces both files from its option and its variable", async () => {
@@ -216,4 +227,43 @@ test("a setting the SDK cannot pass is refused before anything runs", async () =
     /must be an object/,
   );
   await expect(loose({ config: 3, binary: noBinary })).rejects.toThrow(/config must be a string/);
+});
+
+test("every call passes its config and set to the binary", async () => {
+  // Settings are resolved before any verb, so a call that dropped either would answer.
+  const { work } = layout();
+  const named = join(work, "named.yaml");
+  writeFileSync(named, "analysis:\n  confidence: 2\n");
+  const binary = builtBinary();
+  const calls: Record<string, (settings: SettingsOptions) => Promise<unknown>> = {
+    check: (settings) => check({ cwd: work, binary, ...settings }),
+    record: (settings) => record({ figures: [], cwd: work, binary, ...settings }),
+    checkSubjects: (settings) =>
+      checkSubjects({
+        subjects: { schema_version: 1, subjects: [] },
+        cwd: work,
+        binary,
+        ...settings,
+      }),
+    validate: (settings) => validate({ cwd: work, binary, ...settings }),
+    listBudgets: (settings) => listBudgets({ cwd: work, binary, ...settings }),
+    configShow: (settings) => configShow({ cwd: work, binary, ...settings }),
+    schema: (settings) => schema({ binary, ...settings }),
+    compare: (settings) => compare({ input: "saved.json", cwd: work, binary, ...settings }),
+    renderMarkdown: (settings) =>
+      renderMarkdown({ input: "saved.json", cwd: work, binary, ...settings }),
+  };
+  const refusing: [SettingsOptions, string][] = [
+    [{ set: { "analysis.confidence": 1.5 } }, "the flag --set"],
+    [{ config: named }, "named.yaml"],
+  ];
+  for (const [name, call] of Object.entries(calls)) {
+    for (const [settings, statedBy] of refusing) {
+      const error = await rejection(call(settings), OnebudgetspecError);
+      expect([name, error.exitCode]).toEqual([name, 2]);
+      for (const word of ["analysis.confidence", statedBy, "not between 0 and 1"]) {
+        expect(error.message).toContain(word);
+      }
+    }
+  }
 });

@@ -7,6 +7,7 @@ and a value out of range are refused naming the key and the layer.
 """
 
 import json
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
@@ -15,7 +16,19 @@ import pytest
 from conftest import run_cli
 from pydantic import JsonValue
 
-from onebudgetspec_sdk import ConfigShow, OnebudgetspecError, check, config_show, schema
+from onebudgetspec_sdk import (
+    ConfigShow,
+    OnebudgetspecError,
+    check,
+    check_subjects,
+    compare,
+    config_show,
+    list_budgets,
+    record,
+    render_markdown,
+    schema,
+    validate,
+)
 
 Layer = Literal["flag", "environment", "project", "user", "default"]
 
@@ -233,3 +246,53 @@ def test_a_setting_the_sdk_cannot_pass_is_refused_before_anything_runs(tmp_path:
     with pytest.raises(TypeError, match="must be a mapping"):
         # The wrong type is the point: a caller with no type checker can pass it.
         config_show(set=["analysis.confidence=0.9"], binary=no_binary)  # ty: ignore[invalid-argument-type]
+
+
+def test_every_call_passes_its_config_and_set_to_the_binary(work: Path, built_binary: Path) -> None:
+    """A refused setting from either argument fails each call before anything runs.
+
+    Settings are resolved before any verb, so a call that dropped ``config`` or ``set``
+    would answer rather than raise.
+    """
+    named = _write(work / "named.yaml", "analysis:\n  confidence: 2\n")
+    calls: dict[str, Callable[[Path | None, dict[str, JsonValue] | None], object]] = {
+        "check": lambda config, set: check(cwd=work, config=config, set=set, binary=built_binary),
+        "record": lambda config, set: record(
+            [], cwd=work, config=config, set=set, binary=built_binary
+        ),
+        "check_subjects": lambda config, set: check_subjects(
+            {"schema_version": 1, "subjects": []},
+            cwd=work,
+            config=config,
+            set=set,
+            binary=built_binary,
+        ),
+        "validate": lambda config, set: validate(
+            cwd=work, config=config, set=set, binary=built_binary
+        ),
+        "list_budgets": lambda config, set: list_budgets(
+            cwd=work, config=config, set=set, binary=built_binary
+        ),
+        "config_show": lambda config, set: config_show(
+            cwd=work, config=config, set=set, binary=built_binary
+        ),
+        "schema": lambda config, set: schema(config=config, set=set, binary=built_binary),
+        "compare": lambda config, set: compare(
+            "saved.json", cwd=work, config=config, set=set, binary=built_binary
+        ),
+        "render_markdown": lambda config, set: render_markdown(
+            "saved.json", cwd=work, config=config, set=set, binary=built_binary
+        ),
+    }
+    for name, call in calls.items():
+        refusing: dict[str, JsonValue] = {"analysis.confidence": 1.5}
+        for config, settings, stated_by in [
+            (None, refusing, "the flag --set"),
+            (named, None, "named.yaml"),
+        ]:
+            with pytest.raises(OnebudgetspecError) as refused:
+                call(config, settings)
+            message = str(refused.value)
+            assert refused.value.exit_code == 2, name
+            assert "analysis.confidence" in message and stated_by in message, (name, message)
+            assert "not between 0 and 1" in message, (name, message)
