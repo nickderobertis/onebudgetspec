@@ -6,7 +6,8 @@
 //! files, from `--config` and from `ONEBUDGETSPEC_CONFIG`; an unknown key, a wrong type and
 //! a value out of range are refused at every layer with 2, naming the key and the layer, by
 //! `config show` and by a verb that would run something, which then runs nothing; so is a
-//! settings file that cannot be read, naming it and its layer.
+//! settings file that cannot be read, naming it and its layer, and a configuration variable
+//! that is not UTF-8, naming it.
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -394,4 +395,49 @@ fn a_settings_file_that_cannot_be_read_is_refused_naming_it_and_its_layer() {
             );
         }
     }
+}
+
+// Unix only: a variable's value there is any bytes, so one can hold text that is not UTF-8;
+// Windows stores variables as UTF-16.
+#[cfg(unix)]
+#[test]
+fn a_variable_that_is_not_utf_8_is_refused_naming_it() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+    let layers = Layers::new();
+    for name in [variable("confidence"), "ONEBUDGETSPEC_CONFIG".to_owned()] {
+        let mut command = Command::new(binary());
+        command
+            .args(["config", "show"])
+            .current_dir(&layers.working)
+            .env_clear()
+            .env(&name, OsStr::from_bytes(b"0.9\xff"));
+        for (kept, value) in layers.environment(&[]) {
+            command.env(kept, value);
+        }
+        if let Some(value) = std::env::var_os("LLVM_PROFILE_FILE") {
+            command.env("LLVM_PROFILE_FILE", value);
+        }
+        let run = Run::from(output(&mut command));
+        run.expect_status(2);
+        assert!(run.stdout.is_empty(), "{name}: {}", run.stdout);
+        assert!(
+            run.stderr
+                .contains(&format!("the environment variable {name}"))
+                && run.stderr.contains("not UTF-8"),
+            "{name}: {}",
+            run.stderr
+        );
+    }
+    // A variable that is not configuration may hold any bytes.
+    let mut command = Command::new(binary());
+    command
+        .args(["config", "show"])
+        .current_dir(&layers.working)
+        .env_clear()
+        .env("ONEBUDGETSPEC_RESULT", OsStr::from_bytes(b"\xff"));
+    for (kept, value) in layers.environment(&[]) {
+        command.env(kept, value);
+    }
+    Run::from(output(&mut command)).expect_status(0);
 }

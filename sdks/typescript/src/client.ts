@@ -198,6 +198,31 @@ function selection(options: SelectionOptions): string[] {
   ];
 }
 
+/** Why `value`, at `at`, is not JSON that writes as given: `JSON.stringify` would drop an
+ * `undefined` member, write a non-finite number or an `undefined` item as `null`, and throw
+ * on a bigint, so each is refused wherever it sits. `undefined` when it is. */
+function jsonProblem(value: unknown, at: string): string | undefined {
+  if (value === null || typeof value === "string" || typeof value === "boolean") return undefined;
+  if (typeof value === "number") {
+    return Number.isFinite(value) ? undefined : `${at} is ${value}, not a finite JSON value`;
+  }
+  if (Array.isArray(value)) {
+    for (const [index, item] of value.entries()) {
+      const problem = jsonProblem(item, `${at}[${index}]`);
+      if (problem !== undefined) return problem;
+    }
+    return undefined;
+  }
+  if (isObject(value) && Object.getPrototypeOf(value) === Object.prototype) {
+    for (const [key, member] of Object.entries(value)) {
+      const problem = jsonProblem(member, `${at}.${key}`);
+      if (problem !== undefined) return problem;
+    }
+    return undefined;
+  }
+  return `${at} is ${typeof value === "object" ? "an object other than a plain one" : typeof value}, not a JSON value`;
+}
+
 /** `--config`, and one `--set PATH=VALUE` per setting, each value written as JSON, which
  * the binary reads as the YAML it also is. */
 function settings(options: SettingsOptions): string[] {
@@ -216,14 +241,9 @@ function settings(options: SettingsOptions): string[] {
         `a setting's path must be a dotted name such as analysis.confidence, not ${JSON.stringify(path)}`,
       );
     }
-    if (typeof value === "number" && !Number.isFinite(value)) {
-      throw new TypeError(`setting ${path}: ${value} is not a finite JSON value`);
-    }
-    const text = JSON.stringify(value);
-    if (text === undefined) {
-      throw new TypeError(`setting ${path}: ${String(value)} is not a JSON value`);
-    }
-    flags.push(`--set=${path}=${text}`);
+    const problem = jsonProblem(value, path);
+    if (problem !== undefined) throw new TypeError(`setting ${path}: ${problem}`);
+    flags.push(`--set=${path}=${JSON.stringify(value)}`);
   }
   return flags;
 }

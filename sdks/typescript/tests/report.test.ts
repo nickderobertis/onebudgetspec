@@ -180,6 +180,8 @@ test("an invalid extra is refused by name without writing", () => {
     [{ measuredAt: "2026-03-04T05:06:07+25:00" }, RangeError, /not a time on the calendar/],
     [{ measuredAt: "2026-03-04 05:06:07Z" }, RangeError, /not an RFC 3339 time/],
     [{ measuredAt: new Date(Number.NaN) }, RangeError, /invalid Date/],
+    [{ measuredAt: new Date(Date.UTC(10000, 0, 1)) }, RangeError, /outside the years/],
+    [{ measuredAt: new Date(Date.UTC(-1, 0, 1)) }, RangeError, /outside the years/],
     [{ measuredAt: 1700000000 }, TypeError, /must be a Date or a string/],
   ];
   for (const [options, error, message] of refused) {

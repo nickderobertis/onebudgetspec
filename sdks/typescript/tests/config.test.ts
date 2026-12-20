@@ -193,14 +193,15 @@ test("an unknown key, a wrong type and a value out of range are refused by name"
         project: "the project file",
         user: "the user file",
       };
+      // Each call starts only when awaited, so no rejection is left unhandled meanwhile.
       const calls = [
-        configShow({ cwd: work, set, binary: builtBinary() }),
-        check({ cwd: work, set, binary: builtBinary() }),
+        () => configShow({ cwd: work, set, binary: builtBinary() }),
+        () => check({ cwd: work, set, binary: builtBinary() }),
         // `schema` takes no working directory, so it finds no project file below this test's.
-        ...(layer === "project" ? [] : [schema({ set, binary: builtBinary() })]),
+        ...(layer === "project" ? [] : [() => schema({ set, binary: builtBinary() })]),
       ];
       for (const call of calls) {
-        const error = await rejection(call, OnebudgetspecError);
+        const error = await rejection(call(), OnebudgetspecError);
         expect(error.exitCode).toBe(2);
         for (const word of [`analysis.${key}`, String(statedBy[layer]), reason]) {
           expect(error.message).toContain(word);
@@ -218,6 +219,11 @@ test("a setting the SDK cannot pass is refused before anything runs", async () =
     { "analysis.a=b": 1 },
     { "analysis.confidence": Number.NaN },
     { "analysis.x": undefined },
+    { analysis: { confidence: undefined } },
+    { analysis: { confidence: Number.POSITIVE_INFINITY } },
+    { "analysis.confidence": [0.9, undefined] },
+    { "analysis.confidence": 10n },
+    { "analysis.confidence": new Date(0) },
   ]) {
     await expect(configShow({ set, binary: noBinary })).rejects.toThrow(TypeError);
   }

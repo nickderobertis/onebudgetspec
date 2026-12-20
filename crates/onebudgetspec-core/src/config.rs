@@ -345,7 +345,8 @@ impl Sources {
     ///
     /// # Errors
     ///
-    /// [`ConfigError`] when the working directory cannot be read.
+    /// [`ConfigError`] when the working directory cannot be read, or a configuration
+    /// variable, `ONEBUDGETSPEC_CONFIG` among them, holds text that is not UTF-8.
     pub fn from_process(
         sets: Vec<String>,
         config_file: Option<PathBuf>,
@@ -355,9 +356,25 @@ impl Sources {
             stated_by: "the working directory".into(),
             reason: format!("cannot be read: {error}"),
         })?;
-        let environment = std::env::vars_os()
-            .filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?)))
-            .collect();
+        let mut environment = Vec::new();
+        for (name, value) in std::env::vars_os() {
+            // A variable whose name is not UTF-8 cannot be one of ours.
+            let Ok(name) = name.into_string() else {
+                continue;
+            };
+            if let Ok(value) = value.into_string() {
+                environment.push((name, value));
+                continue;
+            }
+            let path = configuration_path(&name);
+            if path.is_some() || name == CONFIG_ENV {
+                return Err(ConfigError {
+                    key: path.unwrap_or_default(),
+                    stated_by: format!("the environment variable {name}"),
+                    reason: "holds text that is not UTF-8".into(),
+                });
+            }
+        }
         Ok(Self {
             sets,
             config_file,

@@ -52,7 +52,12 @@ const RFC_3339 =
 function measuredAtText(measuredAt: unknown): string {
   if (measuredAt instanceof Date) {
     if (Number.isNaN(measuredAt.getTime())) throw new RangeError("measuredAt is an invalid Date");
-    return measuredAt.toISOString();
+    const text = measuredAt.toISOString();
+    // A year outside 0 to 9999 is written with a sign and six digits, which RFC 3339 has not.
+    if (!RFC_3339.test(text)) {
+      throw new RangeError(`measuredAt ${text} is outside the years RFC 3339 can state, 0 to 9999`);
+    }
+    return text;
   }
   if (typeof measuredAt !== "string") {
     throw new TypeError(`measuredAt must be a Date or a string, not ${typeof measuredAt}`);
