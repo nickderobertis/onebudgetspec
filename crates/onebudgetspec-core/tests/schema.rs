@@ -125,7 +125,13 @@ fn a_subjects_report_holds_the_check_report_unchanged() {
 }
 
 /// The members this release adds to a document, and the definitions only they use.
-const ADDITIONS: [&str; 5] = ["samples", "measured_at", "link", "commit_related", "analysis"];
+const ADDITIONS: [&str; 5] = [
+    "samples",
+    "measured_at",
+    "link",
+    "commit_related",
+    "analysis",
+];
 const ADDED_DEFINITIONS: [&str; 2] = ["Link", "SavedAnalysis"];
 
 /// Each root a measured type is emitted from is today's type's schema exactly, beside its
@@ -134,8 +140,14 @@ const ADDED_DEFINITIONS: [&str; 2] = ["Link", "SavedAnalysis"];
 fn each_measured_root_is_todays_schema_with_optional_additions() {
     let bundle = schema_bundle();
     let today = [
-        ("budgets-file", serde_json::to_value(schema_for!(BudgetsFile))),
-        ("check-report", serde_json::to_value(schema_for!(CheckReport))),
+        (
+            "budgets-file",
+            serde_json::to_value(schema_for!(BudgetsFile)),
+        ),
+        (
+            "check-report",
+            serde_json::to_value(schema_for!(CheckReport)),
+        ),
         ("list-report", serde_json::to_value(schema_for!(ListReport))),
         ("budget-run", serde_json::to_value(schema_for!(BudgetRun))),
     ];

@@ -1,0 +1,264 @@
+//! The measured types through the public API: a link's rules, what each type writes and
+//! reads, where a link comes from, and every refusal of a figures document.
+
+use std::path::PathBuf;
+
+use onebudgetspec_core::comparison::BudgetRun;
+use onebudgetspec_core::measured::{
+    BudgetExtras, Extras, Figure, Link, MeasuredList, MeasuredReport, MeasuredRun, SavedAnalysis,
+    read_figures,
+};
+use onebudgetspec_core::{CheckReport, ListReport, load};
+use serde_json::{Value, json};
+
+#[test]
+fn a_link_is_an_http_or_https_address_with_a_host_and_a_short_label() {
+    let link = Link::new("HTTPS://dashboards.example.test/a?b=c", "Dashboard").unwrap();
+    assert_eq!(link.url(), "HTTPS://dashboards.example.test/a?b=c");
+    assert_eq!(link.label(), "Dashboard");
+    assert!(Link::new("http://x.test", "x").is_ok());
+    let long_url = format!("https://x.test/{}", "a".repeat(2048));
+    for (url, label, reason) in [
+        ("dashboards.example.test", "x", "has no scheme"),
+        ("ftp://x.test", "x", "has the scheme ftp"),
+        ("javascript://x.test", "x", "has the scheme javascript"),
+        ("https://", "x", "names no host"),
+        ("https:///path", "x", "names no host"),
+        (long_url.as_str(), "x", "longer than 2048"),
+        ("https://x.test/a b", "x", "whitespace"),
+        ("https://x.test", " ", "empty label"),
+        (
+            "https://x.test",
+            "a label longer than forty characters, by far",
+            "longer than 40",
+        ),
+        ("https://x.test", "tab\there", "control character"),
+    ] {
+        let error = Link::new(url, label).unwrap_err();
+        assert!(error.to_string().contains(reason), "{url}: {error}");
+    }
+    // Read from JSON, it is held to the same rules.
+    assert!(serde_json::from_value::<Link>(json!({"url": "ftp://x.test", "label": "x"})).is_err());
+    assert!(
+        serde_json::from_value::<Link>(json!({"url": "https://x.test", "label": "x", "extra": 1}))
+            .is_err()
+    );
+}
+
+#[test]
+fn extras_and_budget_extras_default_to_none_and_commit_related() {
+    let extras = Extras::default();
+    assert!(extras.is_empty());
+    assert_eq!(extras.sample_range(), None);
+    let mut extras = Extras::default();
+    extras.samples = vec![3.0, 1.5, 2.0];
+    assert!(!extras.is_empty());
+    assert_eq!(extras.sample_range(), Some((1.5, 3.0)));
+    let budget = BudgetExtras::default();
+    assert!(budget.commit_related);
+    assert_eq!(budget.link, None);
+    assert!(SavedAnalysis::default().is_empty());
+}
+
+fn saved_report() -> Value {
+    json!({
+        "schema_version": 1,
+        "results": [{
+            "id": "p95", "file": "budgets.yaml", "labels": [], "unit": "ms", "direction": "max",
+            "threshold": 15.0, "verdict": "over", "actual": 16.0, "headroom": -1.0,
+            "headroom_percent": -6.666_666_666_666_667, "detail": null, "error": null,
+            "started_at": "2026-01-02T03:04:05Z", "ended_at": "2026-01-02T03:04:06Z",
+            "host": {"load1": null, "cpus": 2, "mem_available_mib": null, "conditions": {}},
+        }],
+    })
+}
+
+#[test]
+fn a_report_without_extras_writes_today_s_document_and_setting_empty_extras_removes_them() {
+    let today: CheckReport = serde_json::from_value(saved_report()).unwrap();
+    let mut report = MeasuredReport::new(today.clone());
+    assert_eq!(
+        serde_json::to_string_pretty(&report).unwrap(),
+        serde_json::to_string_pretty(&today).unwrap()
+    );
+    let mut extras = Extras::default();
+    extras.samples = vec![14.0, 12.0];
+    report.set_extras("budgets.yaml", "p95", extras.clone());
+    assert_eq!(report.extras("budgets.yaml", "p95"), Some(&extras));
+    let written = serde_json::to_value(&report).unwrap();
+    assert_eq!(written["results"][0]["samples"], json!([14.0, 12.0]));
+    let read: MeasuredReport = serde_json::from_value(written.clone()).unwrap();
+    assert_eq!(read, report);
+    // Today's type reads it, leaving the samples out.
+    assert_eq!(
+        serde_json::from_value::<CheckReport>(written).unwrap(),
+        today
+    );
+    report.set_extras("budgets.yaml", "p95", Extras::default());
+    assert_eq!(report.extras("budgets.yaml", "p95"), None);
+    assert_eq!(report.exit_code(), 1);
+}
+
+#[test]
+fn a_run_keeps_every_addition_and_a_result_s_link_wins_over_its_budget_s() {
+    let report: CheckReport = serde_json::from_value(saved_report()).unwrap();
+    let catalog = json!({"schema_version": 1, "budgets": [{
+        "id": "p95", "file": "budgets.yaml", "description": null, "labels": [],
+        "measure": "reported", "command": ["node", "p95.js"], "unit": "ms", "direction": "max",
+        "threshold": 15.0, "timeout_seconds": null,
+    }]});
+    let list: ListReport = serde_json::from_value(catalog).unwrap();
+    let today = BudgetRun {
+        schema_version: 1,
+        repository: "example/widgets".into(),
+        head_sha: "cccc".into(),
+        base_ref: "main".into(),
+        run_id: "run-1".into(),
+        run_url: "https://ci.example.test/1".into(),
+        attempt: 1,
+        completed_at: "2026-01-02T03:05:00Z".into(),
+        catalog: list.budgets.clone(),
+        results: report.clone(),
+        unavailable: Vec::new(),
+        enforcement_exclude_labels: Vec::new(),
+        result_notes: Vec::new(),
+    };
+    let mut run = MeasuredRun::new(today.clone());
+    assert_eq!(
+        serde_json::to_string(&run).unwrap(),
+        serde_json::to_string(&today).unwrap()
+    );
+    assert_eq!(run.link("budgets.yaml", "p95"), None);
+    let budget_link = Link::new("https://dashboards.example.test/p95", "Dashboard").unwrap();
+    let mut budget = BudgetExtras::default();
+    budget.commit_related = false;
+    budget.link = Some(budget_link.clone());
+    run.set_budget_extras("budgets.yaml", "p95", budget.clone());
+    assert_eq!(run.link("budgets.yaml", "p95"), Some(&budget_link));
+    let result_link = Link::new("https://reports.example.test/1", "Report").unwrap();
+    let mut extras = Extras::default();
+    extras.link = Some(result_link.clone());
+    run.set_extras("budgets.yaml", "p95", extras);
+    assert_eq!(run.link("budgets.yaml", "p95"), Some(&result_link));
+    let mut analysis = SavedAnalysis::default();
+    analysis.min_measurements = Some(7);
+    run.analysis = Some(analysis);
+
+    let written = serde_json::to_value(&run).unwrap();
+    assert_eq!(written["analysis"], json!({"min_measurements": 7}));
+    assert_eq!(written["catalog"][0]["commit_related"], false);
+    let read: MeasuredRun = serde_json::from_value(written.clone()).unwrap();
+    assert_eq!(read, run);
+    assert_eq!(read.budget_extras("budgets.yaml", "p95"), Some(&budget));
+    assert_eq!(serde_json::from_value::<BudgetRun>(written).unwrap(), today);
+
+    // An empty analysis is left out, and the defaults remove what was set.
+    run.analysis = Some(SavedAnalysis::default());
+    run.set_budget_extras("budgets.yaml", "p95", BudgetExtras::default());
+    run.set_extras("budgets.yaml", "p95", Extras::default());
+    assert_eq!(
+        serde_json::to_string(&run).unwrap(),
+        serde_json::to_string(&today).unwrap()
+    );
+
+    // A run from a report and a list keeps both their extras.
+    let mut measured = MeasuredReport::new(report);
+    let mut sampled = Extras::default();
+    sampled.samples = vec![15.5];
+    measured.set_extras("budgets.yaml", "p95", sampled.clone());
+    let mut listed = MeasuredList::new(list);
+    listed.set_budget_extras("budgets.yaml", "p95", budget.clone());
+    assert_eq!(listed.budget_extras("budgets.yaml", "p95"), Some(&budget));
+    let joined = MeasuredRun::from_parts(today, measured, listed);
+    assert_eq!(joined.budget_extras("budgets.yaml", "p95"), Some(&budget));
+    assert_eq!(joined.extras("budgets.yaml", "p95"), Some(&sampled));
+    assert_eq!(joined.run.catalog.len(), 1);
+}
+
+#[test]
+fn every_malformed_figures_document_is_refused_naming_the_figure() {
+    for (text, reason) in [
+        ("not json", "not valid JSON"),
+        ("[]", "an array rather than a JSON object"),
+        (r#"{"figures": [], "extra": 1}"#, "unknown key \"extra\""),
+        (r#"{"figure": []}"#, "unknown key \"figure\""),
+        ("{}", "no \"figures\" array"),
+        (
+            r#"{"figures": [3]}"#,
+            "figures[0] (\"\"): a number rather than an object",
+        ),
+        (r#"{"figures": [{"value": 1}]}"#, "it has no \"id\""),
+        (
+            r#"{"figures": [{"id": 7, "value": 1}]}"#,
+            "\"id\" is a number",
+        ),
+        (
+            r#"{"figures": [{"id": "a"}]}"#,
+            "figures[0] (\"a\"): the figure has no \"value\"",
+        ),
+        (
+            r#"{"figures": [{"id": "a", "value": 1, "detail": 2}]}"#,
+            "\"detail\" is a number",
+        ),
+        (
+            r#"{"figures": [{"id": "a", "value": 1, "samples": 2}]}"#,
+            "rather than an array of numbers",
+        ),
+        (
+            r#"{"figures": [{"id": "a", "value": 1, "measured_at": 2}]}"#,
+            "rather than an RFC 3339 string",
+        ),
+        (
+            r#"{"figures": [{"id": "a", "value": 1, "link": "x"}]}"#,
+            "rather than an object of url and label",
+        ),
+        (
+            r#"{"figures": [{"id": "a", "value": 1, "link": {"url": "https://x.test"}}]}"#,
+            "it has no \"label\"",
+        ),
+        (
+            r#"{"figures": [{"id": "a", "value": 1, "link": {"url": 1, "label": "x"}}]}"#,
+            "its \"url\" is a number",
+        ),
+        (
+            r#"{"figures": [{"id": "a", "value": 1, "link": {"url": "https://x.test", "label": "x", "at": 1}}]}"#,
+            "a link holds only url and label",
+        ),
+    ] {
+        let error = read_figures(text.as_bytes()).unwrap_err().to_string();
+        assert!(error.contains(reason), "{text}: {error}");
+    }
+    let figures = read_figures(
+        br#"{"figures": [{"id": "a", "value": 1, "samples": null, "detail": null, "measured_at": null, "link": null}]}"#,
+    )
+    .unwrap();
+    assert_eq!(figures, [Figure::new("a", 1.0)]);
+}
+
+#[test]
+fn recording_refuses_an_unknown_budget_and_a_non_finite_sample() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("budgets.yaml");
+    std::fs::write(
+        &path,
+        "schema_version: 1\nbudgets:\n  - id: score\n    measure: reported\n    command: [node, score.js]\n    unit: points\n    direction: min\n    threshold: 90\n",
+    )
+    .unwrap();
+    let budgets = load(&[PathBuf::from(&path)], false).unwrap();
+    let selected = budgets.all();
+    let mut figure = Figure::new("score", 92.0);
+    figure.extras.samples = vec![91.0, f64::INFINITY];
+    let error = selected.record_measured(&[figure]).unwrap_err();
+    assert_eq!((error.index, error.id.as_str()), (0, "score"));
+    assert!(error.reason.contains("samples[1] inf"), "{error}");
+    assert!(
+        error.to_string().contains("nothing was recorded"),
+        "{error}"
+    );
+    let error = selected
+        .record_measured(&[Figure::new("missing", 1.0)])
+        .unwrap_err();
+    assert!(error.reason.contains("no selected budget"), "{error}");
+    let report = selected.record_measured(&[]).unwrap();
+    assert!(report.report.results.is_empty());
+}

@@ -498,7 +498,7 @@ fn stated_by_files(
         let value = if text.trim().is_empty() {
             Value::Null
         } else {
-            serde_saphyr::from_str::<Value>(&text).map_err(|error| ConfigError {
+            read_yaml(&text).map_err(|error| ConfigError {
                 key: String::new(),
                 stated_by: origin.stated_by.clone(),
                 reason: format!("is not valid YAML: {error}"),
@@ -601,7 +601,7 @@ fn yaml_value(text: &str, path: &str, origin: &Origin) -> Result<Value, ConfigEr
     if text.trim().is_empty() {
         return Ok(Value::Null);
     }
-    serde_saphyr::from_str::<Value>(text).map_err(|error| ConfigError {
+    read_yaml(text).map_err(|error| ConfigError {
         key: path.to_owned(),
         stated_by: origin.stated_by.clone(),
         reason: format!("{text:?} is not a YAML value: {error}"),
@@ -698,27 +698,28 @@ fn check(value: &Value, rule: Kind) -> Result<Stated, String> {
             }
             Ok(Stated::Count(count))
         }
+        // The YAML reader refuses a non-finite number, so every one here is finite.
         Kind::Positive => {
-            let value = number
-                .as_f64()
-                .filter(|value| value.is_finite())
-                .ok_or_else(|| format!("{number} is not a finite number"))?;
-            if value <= 0.0 {
+            let value = number.as_f64().unwrap_or(f64::NAN);
+            if value.is_nan() || value <= 0.0 {
                 return Err(format!("{number} is not above 0"));
             }
             Ok(Stated::Number(value))
         }
         Kind::Probability => {
-            let value = number
-                .as_f64()
-                .filter(|value| value.is_finite())
-                .ok_or_else(|| format!("{number} is not a finite number"))?;
-            if value <= 0.0 || value >= 1.0 {
+            let value = number.as_f64().unwrap_or(f64::NAN);
+            if value.is_nan() || value <= 0.0 || value >= 1.0 {
                 return Err(format!("{number} is not between 0 and 1"));
             }
             Ok(Stated::Number(value))
         }
     }
+}
+
+/// `text` as YAML, its errors on one line with no snippet of the input.
+fn read_yaml(text: &str) -> Result<Value, serde_saphyr::Error> {
+    let options = serde_saphyr::options! { with_snippet: false };
+    serde_saphyr::from_str_with_options(text, options)
 }
 
 fn kind(value: &Value) -> &'static str {
