@@ -380,12 +380,15 @@ def _figure(index: int, figure: FigureDocument | Mapping[str, Any]) -> dict[str,
     JSON holds no infinity or NaN, so only this side can refuse one; every other rule is
     the binary's, which names the figure too.
     """
-    if isinstance(figure, FigureDocument):
-        data = figure.model_dump(mode="json", exclude_none=True)
-    elif isinstance(figure, Mapping):
-        data = dict(figure)
-    else:
-        raise TypeError(f"figures[{index}] must be a FigureDocument or a mapping, not {figure!r}")
+    match figure:
+        case FigureDocument():
+            data = figure.model_dump(mode="json", exclude_none=True)
+        case Mapping():
+            data = dict(figure)
+        case _:
+            raise TypeError(
+                f"figures[{index}] must be a FigureDocument or a mapping, not {figure!r}"
+            )
     numbers = [("value", data.get("value"))]
     samples = data.get("samples")
     if isinstance(samples, list):

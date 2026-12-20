@@ -8,6 +8,7 @@ and a value out of range are refused naming the key and the layer.
 
 import json
 from pathlib import Path
+from typing import Literal
 
 import pytest
 from conftest import run_cli
@@ -15,15 +16,29 @@ from pydantic import JsonValue
 
 from onebudgetspec_sdk import ConfigShow, OnebudgetspecError, check, config_show, schema
 
-#: Each key, and what the flag, the environment, the project file and the user file state.
-KEYS = {
-    "min_noise_ratio": (6, 5.5, 4.5, 3.5, 3),
-    "confidence": (0.9, 0.95, 0.98, 0.99, 0.997),
-    "min_measurements": (9, 8, 7, 6, 5),
-    "min_measurements_after": (8, 7, 6, 4, 3),
-    "noise_floor_percent": (5, 4, 3, 2, 1),
+Layer = Literal["flag", "environment", "project", "user", "default"]
+
+
+def _stated(
+    flag: float, environment: float, project: float, user: float, default: float
+) -> dict[Layer, float]:
+    return {
+        "flag": flag,
+        "environment": environment,
+        "project": project,
+        "user": user,
+        "default": default,
+    }
+
+
+#: Each key, and what each layer states for it; the default's is the one in force alone.
+KEYS: dict[str, dict[Layer, float]] = {
+    "min_noise_ratio": _stated(flag=6, environment=5.5, project=4.5, user=3.5, default=3),
+    "confidence": _stated(flag=0.9, environment=0.95, project=0.98, user=0.99, default=0.997),
+    "min_measurements": _stated(flag=9, environment=8, project=7, user=6, default=5),
+    "min_measurements_after": _stated(flag=8, environment=7, project=6, user=4, default=3),
+    "noise_floor_percent": _stated(flag=5, environment=4, project=3, user=2, default=1),
 }
-LAYERS = ("flag", "environment", "project", "user", "default")
 
 
 def _variable(key: str) -> str:
@@ -42,12 +57,17 @@ def work(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return work
 
 
-def _file(path: Path, layer: int) -> Path:
+def _write(path: Path, text: str) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(
-        "analysis:\n" + "".join(f"  {key}: {values[layer]}\n" for key, values in KEYS.items())
-    )
+    path.write_text(text)
     return path
+
+
+def _file(path: Path, layer: Layer) -> Path:
+    return _write(
+        path,
+        "analysis:\n" + "".join(f"  {key}: {values[layer]}\n" for key, values in KEYS.items()),
+    )
 
 
 def _project(work: Path) -> Path:
@@ -68,7 +88,7 @@ def _show(work: Path, built_binary: Path, settings: dict | None = None) -> Confi
     return shown
 
 
-def _assert_from(shown: ConfigShow, layer: int) -> None:
+def _assert_from(shown: ConfigShow, layer: Layer) -> None:
     names = {
         "flag": lambda key: f"analysis.{key}",
         "environment": _variable,
@@ -80,59 +100,59 @@ def _assert_from(shown: ConfigShow, layer: int) -> None:
         setting = getattr(shown.analysis, key)
         assert (setting.value, setting.layer, setting.name) == (
             values[layer],
-            LAYERS[layer],
-            names[LAYERS[layer]](key),
+            layer,
+            names[layer](key),
         ), key
 
 
 def _flags() -> dict[str, float]:
-    return {f"analysis.{key}": values[0] for key, values in KEYS.items()}
+    return {f"analysis.{key}": values["flag"] for key, values in KEYS.items()}
 
 
 def _environment(monkeypatch: pytest.MonkeyPatch) -> None:
     for key, values in KEYS.items():
-        monkeypatch.setenv(_variable(key), str(values[1]))
+        monkeypatch.setenv(_variable(key), str(values["environment"]))
 
 
 def test_each_layer_alone_is_the_one_in_force(
     work: Path, built_binary: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The flag, the environment, the project file and the user file, each on its own."""
-    _assert_from(_show(work, built_binary), 4)
-    _assert_from(_show(work, built_binary, _flags()), 0)
+    _assert_from(_show(work, built_binary), "default")
+    _assert_from(_show(work, built_binary, _flags()), "flag")
     with monkeypatch.context() as variables:
         _environment(variables)
-        _assert_from(_show(work, built_binary), 1)
-    project = _file(_project(work), 2)
-    _assert_from(_show(work, built_binary), 2)
+        _assert_from(_show(work, built_binary), "environment")
+    project = _file(_project(work), "project")
+    _assert_from(_show(work, built_binary), "project")
     project.unlink()
-    _file(_user(work), 3)
-    _assert_from(_show(work, built_binary), 3)
+    _file(_user(work), "user")
+    _assert_from(_show(work, built_binary), "user")
 
 
 def test_with_every_layer_set_each_wins_in_turn_as_those_above_it_are_removed(
     work: Path, built_binary: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Flag, then environment, project file, user file and default."""
-    project, user = _file(_project(work), 2), _file(_user(work), 3)
+    project, user = _file(_project(work), "project"), _file(_user(work), "user")
     _environment(monkeypatch)
-    _assert_from(_show(work, built_binary, _flags()), 0)
-    _assert_from(_show(work, built_binary), 1)
+    _assert_from(_show(work, built_binary, _flags()), "flag")
+    _assert_from(_show(work, built_binary), "environment")
     for key in KEYS:
         monkeypatch.delenv(_variable(key))
-    _assert_from(_show(work, built_binary), 2)
+    _assert_from(_show(work, built_binary), "project")
     project.unlink()
-    _assert_from(_show(work, built_binary), 3)
+    _assert_from(_show(work, built_binary), "user")
     user.unlink()
-    _assert_from(_show(work, built_binary), 4)
+    _assert_from(_show(work, built_binary), "default")
 
 
 def test_a_named_file_replaces_both_files_from_its_argument_and_its_variable(
     work: Path, built_binary: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Neither discovered file is read; the named one is the project layer."""
-    _file(_project(work), 2)
-    _file(_user(work), 3)
+    _file(_project(work), "project")
+    _file(_user(work), "user")
     named = work.parents[2] / "elsewhere" / "settings.yaml"
     named.parent.mkdir()
     named.write_text("analysis:\n  confidence: 0.9\n")
@@ -163,21 +183,22 @@ def test_an_unknown_key_a_wrong_type_and_a_value_out_of_range_are_refused_by_nam
     work: Path,
     built_binary: Path,
     monkeypatch: pytest.MonkeyPatch,
-    layer: str,
+    layer: Layer,
     key: str,
     value: JsonValue,
     reason: str,
 ) -> None:
     """Exit status 2, the key and the layer named, by every call."""
     settings: dict[str, JsonValue] | None = None
-    if layer == "flag":
-        settings = {f"analysis.{key}": value}
-    elif layer == "environment":
-        monkeypatch.setenv(_variable(key), str(value))
-    else:
-        path = _project(work) if layer == "project" else _user(work)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(f"analysis:\n  {key}: {json.dumps(value)}\n")
+    match layer:
+        case "flag":
+            settings = {f"analysis.{key}": value}
+        case "environment":
+            monkeypatch.setenv(_variable(key), str(value))
+        case "project":
+            _write(_project(work), f"analysis:\n  {key}: {json.dumps(value)}\n")
+        case "user":
+            _write(_user(work), f"analysis:\n  {key}: {json.dumps(value)}\n")
     stated_by = {
         "flag": "the flag --set",
         "environment": f"the environment variable {_variable(key)}",
