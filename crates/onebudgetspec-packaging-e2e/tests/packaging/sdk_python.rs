@@ -9,8 +9,9 @@ use std::process::Command;
 use serde_json::Value;
 
 use crate::common::{
-    SDK_CASE, VERSION, artifact, assert_reports, assert_sdk_answers, comparison_consumer,
-    conformance_case, exe, node_dir, saved_comparison, succeed, venv_bin, write_reporting_budgets,
+    SDK_CASE, VERSION, artifact, assert_reports, assert_sampled, assert_sdk_answers,
+    comparison_consumer, conformance_case, exe, node_dir, saved_comparison, succeed, venv_bin,
+    write_reporting_budgets, write_sampled_budget,
 };
 
 /// Each call over the case named by argv[1], with the selection its case.json gives.
@@ -59,15 +60,15 @@ selection = {
     "exclude_labels": flags["--exclude-label"],
 }
 print(json.dumps({
-    "check": sdk.check(cwd=case, **selection).model_dump(mode="json"),
+    "check": sdk.check(cwd=case, **selection).model_dump(mode="json", exclude_unset=True),
     "subjects": sdk.check_subjects(
         {"schema_version": 1, "subjects": [
             {"id": "case", "directory": str(case), "context": {"case": "selection"}},
         ]},
         **selection,
-    ).model_dump(mode="json"),
-    "list": sdk.list_budgets(cwd=case, **selection).model_dump(mode="json"),
-    "validate": sdk.validate(cwd=case).model_dump(mode="json"),
+    ).model_dump(mode="json", exclude_unset=True),
+    "list": sdk.list_budgets(cwd=case, **selection).model_dump(mode="json", exclude_unset=True),
+    "validate": sdk.validate(cwd=case).model_dump(mode="json", exclude_unset=True),
     "schema": sdk.schema(),
     "binary": str(sdk.resolve_binary()),
 }))
@@ -219,4 +220,31 @@ fn a_python_measurement_reports_through_the_installed_sdk_to_the_wheel_s_binary(
     std::fs::write(budgets.join("measure.py"), MEASURE).unwrap();
     write_reporting_budgets(&budgets, &[python.to_str().unwrap(), "measure.py"]);
     assert_reports(&bin.join(exe("onebudgetspec")), &[], &budgets);
+}
+
+/// A measurement that hands over its samples, when its figure was really taken and a link.
+const MEASURE_SAMPLED: &str = r#"
+from onebudgetspec_sdk import report
+
+assert report(
+    16,
+    "p95 of 5 runs",
+    samples=[14, 10, 12, 13, 11],
+    measured_at="2026-03-04T05:06:07.250Z",
+    link={"url": "https://dashboards.example.test/p95", "label": "Dashboard"},
+) is True
+"#;
+
+#[test]
+fn a_python_measurement_s_samples_time_and_link_reach_the_saved_report_and_run() {
+    let sdk = artifact("sdk-python");
+    let cli = artifact("cli-wheel");
+    let dir = tempfile::tempdir().unwrap();
+    let bin = venv_with_requirements(dir.path(), &[&sdk, &cli]);
+    let python = bin.join(exe("python"));
+    let budgets = dir.path().join("budgets");
+    std::fs::create_dir_all(&budgets).unwrap();
+    std::fs::write(budgets.join("measure.py"), MEASURE_SAMPLED).unwrap();
+    write_sampled_budget(&budgets, &[python.to_str().unwrap(), "measure.py"]);
+    assert_sampled(&bin.join(exe("onebudgetspec")), &[], &budgets);
 }

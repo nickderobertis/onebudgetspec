@@ -11,8 +11,9 @@ use std::process::Command;
 use serde_json::Value;
 
 use crate::common::{
-    SDK_CASE, VERSION, artifact, assert_reports, assert_sdk_answers, comparison_consumer,
-    conformance_case, npm_project_with, root, saved_comparison, succeed, write_reporting_budgets,
+    SDK_CASE, VERSION, artifact, assert_reports, assert_sampled, assert_sdk_answers,
+    comparison_consumer, conformance_case, npm_project_with, root, saved_comparison, succeed,
+    write_reporting_budgets, write_sampled_budget,
 };
 
 /// Each call over the case named by argv[1], with the selection its case.json gives.
@@ -240,6 +241,34 @@ fn a_javascript_measurement_reports_through_the_installed_sdk_to_the_launcher() 
     fs::write(project.join("measure.mjs"), MEASURE).unwrap();
     write_reporting_budgets(&project, &["node", "measure.mjs"]);
     assert_reports(
+        Path::new("node"),
+        &["node_modules/@onebudgetspec/cli/bin/onebudgetspec.js"],
+        &project,
+    );
+}
+
+/// A measurement that hands over its samples, when its figure was really taken and a link.
+const MEASURE_SAMPLED: &str = r#"
+import { report } from "@onebudgetspec/sdk";
+
+const written = report(16, "p95 of 5 runs", {
+  samples: [14, 10, 12, 13, 11],
+  measuredAt: "2026-03-04T05:06:07.250Z",
+  link: { url: "https://dashboards.example.test/p95", label: "Dashboard" },
+});
+if (written !== true) throw new Error("report wrote nothing under a check");
+"#;
+
+#[test]
+fn a_javascript_measurement_s_samples_time_and_link_reach_the_saved_report_and_run() {
+    let sdk = artifact("sdk-typescript");
+    let launcher = artifact("npm-launcher");
+    let carrier = artifact("npm-carrier");
+    let dir = tempfile::tempdir().unwrap();
+    let project = npm_project_with(dir.path(), &[&carrier, &launcher, &sdk]);
+    fs::write(project.join("measure.mjs"), MEASURE_SAMPLED).unwrap();
+    write_sampled_budget(&project, &["node", "measure.mjs"]);
+    assert_sampled(
         Path::new("node"),
         &["node_modules/@onebudgetspec/cli/bin/onebudgetspec.js"],
         &project,

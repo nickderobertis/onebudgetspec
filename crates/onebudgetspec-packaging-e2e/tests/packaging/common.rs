@@ -475,6 +475,104 @@ pub fn assert_reports(program: &Path, args: &[&str], dir: &Path) {
     }
 }
 
+/// The samples the sampled measurement takes: mean and median 12, every one within its
+/// max limit of 15.
+pub const SAMPLES: [f64; 5] = [14.0, 10.0, 12.0, 13.0, 11.0];
+/// The value it reports, over that limit: the one figure judged, whatever the samples say.
+pub const SAMPLED_VALUE: f64 = 16.0;
+/// When it says its figure was really taken.
+pub const MEASURED_AT: &str = "2026-03-04T05:06:07.250Z";
+/// The link of its own it reports.
+pub const LINK_URL: &str = "https://dashboards.example.test/p95";
+
+/// Write `dir/budgets.yaml`: one `reported` budget, `sampled`, max 15, measured by
+/// `command`, which reports [`SAMPLED_VALUE`] with [`SAMPLES`], [`MEASURED_AT`] and a link
+/// to [`LINK_URL`] labelled `Dashboard`.
+pub fn write_sampled_budget(dir: &Path, command: &[&str]) {
+    let file = serde_json::json!({ "schema_version": 1, "budgets": [{
+        "id": "sampled",
+        "measure": "reported",
+        "command": command,
+        "unit": "ms",
+        "direction": "max",
+        "threshold": 15,
+    }]});
+    fs::write(dir.join("budgets.yaml"), file.to_string()).unwrap();
+}
+
+/// Assert `check --save-results`, run by `program` with `args` before it from `dir`, saves
+/// a report holding the sampled measurement's samples in order, its time and its link, with
+/// its value judged; and that a run made of that report and the listed catalog, as a CI step
+/// saves one, holds the same and is read by `report`.
+pub fn assert_sampled(program: &Path, args: &[&str], dir: &Path) {
+    let with = |rest: &[&str]| {
+        let mut all = args.to_vec();
+        all.extend(rest);
+        run(program, &all, dir)
+    };
+    let output = with(&["check", "--json", "--save-results", "saved/check.json"]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "the value is over:\n{stderr}"
+    );
+    let saved: Value =
+        serde_json::from_slice(&fs::read(dir.join("saved/check.json")).unwrap()).unwrap();
+    let printed: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(saved, printed);
+    let result = &saved["results"][0];
+    let mean = SAMPLES.iter().sum::<f64>() / 5.0;
+    assert!(
+        mean < 15.0 && SAMPLED_VALUE > 15.0,
+        "the samples and the value straddle the limit"
+    );
+    assert_eq!(result["actual"].as_f64(), Some(SAMPLED_VALUE), "{result:#}");
+    assert_eq!(result["verdict"], "over", "{result:#}");
+    assert_eq!(result["samples"], serde_json::json!(SAMPLES), "{result:#}");
+    assert_eq!(result["measured_at"], MEASURED_AT, "{result:#}");
+    assert_eq!(
+        result["link"],
+        serde_json::json!({"url": LINK_URL, "label": "Dashboard"}),
+        "{result:#}"
+    );
+
+    let listed = with(&["list", "--json"]);
+    let listed: Value = serde_json::from_slice(&listed.stdout).unwrap();
+    let run_document = serde_json::json!({
+        "schema_version": 1,
+        "repository": "example/widgets",
+        "head_sha": "cccc",
+        "base_ref": "main",
+        "run_id": "run-7",
+        "run_url": "https://ci.example.test/run-7",
+        "attempt": 1,
+        "completed_at": "2026-03-04T05:10:00Z",
+        "catalog": listed["budgets"],
+        "results": saved,
+        "unavailable": [],
+    });
+    fs::write(dir.join("saved/budget-run.json"), run_document.to_string()).unwrap();
+    let reread: Value =
+        serde_json::from_slice(&fs::read(dir.join("saved/budget-run.json")).unwrap()).unwrap();
+    assert_eq!(
+        reread["results"]["results"][0]["samples"],
+        serde_json::json!(SAMPLES)
+    );
+    assert_eq!(reread["results"]["results"][0]["measured_at"], MEASURED_AT);
+    let input = serde_json::json!({"schema_version": 1, "current": reread, "baseline": []});
+    fs::write(dir.join("saved/input.json"), input.to_string()).unwrap();
+    let compared = with(&["report", "--input", "saved/input.json", "--json"]);
+    assert_eq!(
+        compared.status.code(),
+        Some(1),
+        "{}",
+        String::from_utf8_lossy(&compared.stderr)
+    );
+    let compared: Value = serde_json::from_slice(&compared.stdout).unwrap();
+    assert_eq!(compared["rows"][0]["current"].as_f64(), Some(SAMPLED_VALUE));
+}
+
 /// A saved synthetic 100-budget, 20-base-commit workload for installed consumers.
 pub fn saved_comparison(dir: &Path) -> PathBuf {
     let mut current: Value = serde_json::from_str(include_str!(
