@@ -6,8 +6,10 @@
 //! a repeated budget, a sample that is not a number, a malformed time and a link that is not
 //! http or https are refused by name with 2, writing nothing; so is a non-finite value, which
 //! only the Rust program can hold. A figure without the optional members records the result
-//! 0.3.0 would have written. A report that cannot be saved exits 3, naming the path, and is
-//! still printed.
+//! 0.3.0 would have written. An unreadable figures document and a destination that names
+//! no file are refused with 2, writing nothing; a report that cannot be saved exits 3,
+//! naming the path, and is still printed; one that cannot be printed exits 3 and is still
+//! saved.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -331,5 +333,89 @@ fn a_report_that_cannot_be_saved_exits_3_naming_the_path_and_still_prints_it() {
         fs::read_to_string(fixture.path().join("blocker")).unwrap(),
         "a file where a directory is needed"
     );
+    assert_no_command_ran(&fixture);
+}
+
+#[test]
+fn an_unreadable_figures_document_and_an_unusable_destination_are_refused_writing_nothing() {
+    let fixture = Fixture::new();
+    budgets(&fixture);
+    fixture.write("figures.json", &figures().to_string());
+    fs::create_dir(fixture.path().join("a-directory")).unwrap();
+    let refusals: [(&[&str], &str); 4] = [
+        (
+            &["--figures", "missing.json", "--save-results", "saved.json"],
+            "cannot read the figures document: missing.json",
+        ),
+        (
+            &["--figures", "a-directory", "--save-results", "saved.json"],
+            "cannot read the figures document: a-directory",
+        ),
+        (
+            &["--figures", "figures.json", "--save-results", "."],
+            "does not name a file",
+        ),
+        (
+            &["--figures", "figures.json", "--save-results", "a-directory"],
+            "does not name a file",
+        ),
+    ];
+    for (args, reason) in refusals {
+        let run = fixture.run(["record"].iter().chain(args));
+        run.expect_status(2);
+        assert!(run.stdout.is_empty(), "{args:?}: {}", run.stdout);
+        assert!(run.stderr.contains(reason), "{args:?}: {}", run.stderr);
+        assert!(!fixture.path().join("saved.json").exists(), "{args:?}");
+        assert!(
+            fs::read_dir(fixture.path().join("a-directory"))
+                .unwrap()
+                .next()
+                .is_none()
+        );
+    }
+    assert_no_command_ran(&fixture);
+}
+
+/// A report nobody received never reads as a pass, though it is still saved.
+// Linux only: /dev/full, a device that refuses every write, exists only there.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_report_that_cannot_be_printed_exits_3_and_is_still_saved() {
+    let fixture = Fixture::new();
+    budgets(&fixture);
+    fixture.write("figures.json", &figures().to_string());
+    for args in [&["--json"][..], &[][..]] {
+        let full = fs::OpenOptions::new()
+            .write(true)
+            .open("/dev/full")
+            .expect("/dev/full opens for writing");
+        let save = fixture.path().join("saved.json");
+        let _ = fs::remove_file(&save);
+        let output = crate::common::spawn(
+            Command::new(crate::common::binary())
+                .args([
+                    "record",
+                    "--figures",
+                    "figures.json",
+                    "--save-results",
+                    "saved.json",
+                ])
+                .args(args)
+                .current_dir(fixture.path())
+                .stdin(Stdio::null())
+                .stdout(full)
+                .stderr(Stdio::piped()),
+        )
+        .wait_with_output()
+        .expect("onebudgetspec's output is read");
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert_eq!(output.status.code(), Some(3), "{args:?}: {stderr}");
+        assert!(
+            stderr.contains("onebudgetspec: cannot write the report: No space left on device"),
+            "{args:?}: {stderr}"
+        );
+        let saved: Value = serde_json::from_str(&fs::read_to_string(&save).unwrap()).unwrap();
+        assert_eq!(saved["results"].as_array().unwrap().len(), 4, "{args:?}");
+    }
     assert_no_command_ran(&fixture);
 }

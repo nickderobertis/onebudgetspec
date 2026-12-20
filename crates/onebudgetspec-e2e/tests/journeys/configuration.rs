@@ -5,7 +5,8 @@
 //! `config::resolve` give the same value and name the same layer. A named file replaces both
 //! files, from `--config` and from `ONEBUDGETSPEC_CONFIG`; an unknown key, a wrong type and
 //! a value out of range are refused at every layer with 2, naming the key and the layer, by
-//! `config show` and by a verb that would run something, which then runs nothing.
+//! `config show` and by a verb that would run something, which then runs nothing; so is a
+//! settings file that cannot be read, naming it and its layer.
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -367,4 +368,30 @@ fn config_show_text_names_each_key_its_value_and_where_it_came_from() {
          analysis.min_measurements_after = 3 (default)\n\
          analysis.noise_floor_percent = 2 (environment: ONEBUDGETSPEC_ANALYSIS__NOISE_FLOOR_PERCENT)\n"
     );
+}
+
+#[test]
+fn a_settings_file_that_cannot_be_read_is_refused_naming_it_and_its_layer() {
+    for (layer, relative) in [
+        ("project", "repository/onebudgetspec.yaml"),
+        ("user", "home/.config/onebudgetspec/config.yaml"),
+    ] {
+        let layers = Layers::new();
+        // Bytes that are not UTF-8: the file is found, then cannot be read as text.
+        let path = layers.fixture.write(relative, "");
+        std::fs::write(&path, b"analysis:\n  confidence: \xff\xfe\n").unwrap();
+        for args in [&["config", "show"][..], &["check"][..]] {
+            let args: Vec<String> = args.iter().map(|arg| (*arg).to_owned()).collect();
+            let run = layers.run(&args, &[]);
+            run.expect_status(2);
+            assert!(run.stdout.is_empty(), "{layer} {args:?}: {}", run.stdout);
+            assert!(
+                run.stderr.contains(&format!("the {layer} file"))
+                    && run.stderr.contains(&path.display().to_string())
+                    && run.stderr.contains("cannot be read"),
+                "{layer} {args:?}: {}",
+                run.stderr
+            );
+        }
+    }
 }
