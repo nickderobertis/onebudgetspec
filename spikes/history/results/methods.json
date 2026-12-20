@@ -1,0 +1,4324 @@
+{
+  "evidence": {
+    "1e-3": {
+      "shifts": {
+        "3x_at_100": {
+          "commits_until_found": [
+            5.0,
+            17.0
+          ],
+          "found": 0.8222,
+          "reported_size": [
+            2.78,
+            3.1,
+            3.5
+          ],
+          "right_commit": 0.8567,
+          "still_a_change_at_the_end": 0.5325,
+          "within_two": 0.9704
+        },
+        "3x_at_20": {
+          "commits_until_found": [
+            4.0,
+            11.0
+          ],
+          "found": 0.7495,
+          "reported_size": [
+            2.77,
+            3.35,
+            4.42
+          ],
+          "right_commit": 0.8452,
+          "still_a_change_at_the_end": 0.5646,
+          "within_two": 0.9676
+        },
+        "4x_at_100": {
+          "commits_until_found": [
+            4.0,
+            6.0
+          ],
+          "found": 0.9998,
+          "reported_size": [
+            3.57,
+            4.04,
+            4.57
+          ],
+          "right_commit": 0.9463,
+          "still_a_change_at_the_end": 0.9986,
+          "within_two": 0.9909
+        },
+        "4x_at_20": {
+          "commits_until_found": [
+            4.0,
+            6.0
+          ],
+          "found": 0.9739,
+          "reported_size": [
+            3.28,
+            4.17,
+            5.58
+          ],
+          "right_commit": 0.9347,
+          "still_a_change_at_the_end": 0.9437,
+          "within_two": 0.9893
+        },
+        "6x_at_100": {
+          "commits_until_found": [
+            4.0,
+            5.0
+          ],
+          "found": 1.0,
+          "reported_size": [
+            5.39,
+            6.04,
+            6.8
+          ],
+          "right_commit": 0.994,
+          "still_a_change_at_the_end": 1.0,
+          "within_two": 0.9994
+        },
+        "6x_at_20": {
+          "commits_until_found": [
+            3.0,
+            5.0
+          ],
+          "found": 0.9982,
+          "reported_size": [
+            4.85,
+            6.18,
+            8.23
+          ],
+          "right_commit": 0.9925,
+          "still_a_change_at_the_end": 0.9982,
+          "within_two": 0.9992
+        }
+      },
+      "unchanged_called_changed": {
+        "drifting": [
+          0.1813,
+          0.0502
+        ],
+        "hidden-replays": [
+          0.187,
+          0.0575
+        ],
+        "normal": [
+          0.0127,
+          0.0017
+        ],
+        "real": [
+          0.0234,
+          0.0032
+        ],
+        "skewed": [
+          0.0268,
+          0.0017
+        ],
+        "spiky": [
+          0.0437,
+          0.0007
+        ],
+        "two-levels": [
+          0.0,
+          0.0
+        ]
+      }
+    },
+    "1e-4": {
+      "shifts": {
+        "3x_at_100": {
+          "commits_until_found": [
+            5.0,
+            17.0
+          ],
+          "found": 0.8224,
+          "reported_size": [
+            2.78,
+            3.1,
+            3.49
+          ],
+          "right_commit": 0.8566,
+          "still_a_change_at_the_end": 0.5328,
+          "within_two": 0.9705
+        },
+        "3x_at_20": {
+          "commits_until_found": [
+            5.0,
+            12.0
+          ],
+          "found": 0.7394,
+          "reported_size": [
+            2.79,
+            3.36,
+            4.41
+          ],
+          "right_commit": 0.848,
+          "still_a_change_at_the_end": 0.5646,
+          "within_two": 0.9702
+        },
+        "4x_at_100": {
+          "commits_until_found": [
+            4.0,
+            6.0
+          ],
+          "found": 0.9998,
+          "reported_size": [
+            3.57,
+            4.04,
+            4.56
+          ],
+          "right_commit": 0.9461,
+          "still_a_change_at_the_end": 0.999,
+          "within_two": 0.9909
+        },
+        "4x_at_20": {
+          "commits_until_found": [
+            4.0,
+            7.0
+          ],
+          "found": 0.974,
+          "reported_size": [
+            3.28,
+            4.16,
+            5.57
+          ],
+          "right_commit": 0.9378,
+          "still_a_change_at_the_end": 0.9465,
+          "within_two": 0.9909
+        },
+        "6x_at_100": {
+          "commits_until_found": [
+            4.0,
+            5.0
+          ],
+          "found": 1.0,
+          "reported_size": [
+            5.39,
+            6.05,
+            6.8
+          ],
+          "right_commit": 0.994,
+          "still_a_change_at_the_end": 1.0,
+          "within_two": 0.9994
+        },
+        "6x_at_20": {
+          "commits_until_found": [
+            4.0,
+            5.0
+          ],
+          "found": 0.9998,
+          "reported_size": [
+            4.85,
+            6.18,
+            8.22
+          ],
+          "right_commit": 0.993,
+          "still_a_change_at_the_end": 0.9998,
+          "within_two": 0.9996
+        }
+      },
+      "unchanged_called_changed": {
+        "drifting": [
+          0.1276,
+          0.0348
+        ],
+        "hidden-replays": [
+          0.1467,
+          0.0446
+        ],
+        "normal": [
+          0.0034,
+          0.0005
+        ],
+        "real": [
+          0.0141,
+          0.0018
+        ],
+        "skewed": [
+          0.0152,
+          0.0006
+        ],
+        "spiky": [
+          0.0434,
+          0.0007
+        ],
+        "two-levels": [
+          0.0,
+          0.0
+        ]
+      }
+    },
+    "1e-5": {
+      "shifts": {
+        "3x_at_100": {
+          "commits_until_found": [
+            5.0,
+            17.0
+          ],
+          "found": 0.8225,
+          "reported_size": [
+            2.78,
+            3.1,
+            3.49
+          ],
+          "right_commit": 0.8567,
+          "still_a_change_at_the_end": 0.5332,
+          "within_two": 0.9705
+        },
+        "3x_at_20": {
+          "commits_until_found": [
+            6.0,
+            16.0
+          ],
+          "found": 0.7208,
+          "reported_size": [
+            2.83,
+            3.38,
+            4.41
+          ],
+          "right_commit": 0.8468,
+          "still_a_change_at_the_end": 0.5645,
+          "within_two": 0.9713
+        },
+        "4x_at_100": {
+          "commits_until_found": [
+            4.0,
+            6.0
+          ],
+          "found": 0.9998,
+          "reported_size": [
+            3.57,
+            4.04,
+            4.56
+          ],
+          "right_commit": 0.9461,
+          "still_a_change_at_the_end": 0.9993,
+          "within_two": 0.9909
+        },
+        "4x_at_20": {
+          "commits_until_found": [
+            5.0,
+            8.0
+          ],
+          "found": 0.9716,
+          "reported_size": [
+            3.29,
+            4.15,
+            5.55
+          ],
+          "right_commit": 0.9425,
+          "still_a_change_at_the_end": 0.9471,
+          "within_two": 0.9921
+        },
+        "6x_at_100": {
+          "commits_until_found": [
+            4.0,
+            5.0
+          ],
+          "found": 1.0,
+          "reported_size": [
+            5.39,
+            6.05,
+            6.79
+          ],
+          "right_commit": 0.994,
+          "still_a_change_at_the_end": 1.0,
+          "within_two": 0.9994
+        },
+        "6x_at_20": {
+          "commits_until_found": [
+            4.0,
+            5.0
+          ],
+          "found": 1.0,
+          "reported_size": [
+            4.85,
+            6.18,
+            8.21
+          ],
+          "right_commit": 0.9943,
+          "still_a_change_at_the_end": 1.0,
+          "within_two": 0.9997
+        }
+      },
+      "unchanged_called_changed": {
+        "drifting": [
+          0.0818,
+          0.021
+        ],
+        "hidden-replays": [
+          0.1063,
+          0.0302
+        ],
+        "normal": [
+          0.0008,
+          0.0002
+        ],
+        "real": [
+          0.0084,
+          0.0007
+        ],
+        "skewed": [
+          0.0093,
+          0.0002
+        ],
+        "spiky": [
+          0.0425,
+          0.0007
+        ],
+        "two-levels": [
+          0.0,
+          0.0
+        ]
+      }
+    },
+    "1e-6": {
+      "shifts": {
+        "3x_at_100": {
+          "commits_until_found": [
+            5.0,
+            18.0
+          ],
+          "found": 0.8136,
+          "reported_size": [
+            2.79,
+            3.1,
+            3.49
+          ],
+          "right_commit": 0.8551,
+          "still_a_change_at_the_end": 0.5334,
+          "within_two": 0.97
+        },
+        "3x_at_20": {
+          "commits_until_found": [
+            9.0,
+            20.0
+          ],
+          "found": 0.7016,
+          "reported_size": [
+            2.87,
+            3.4,
+            4.42
+          ],
+          "right_commit": 0.8468,
+          "still_a_change_at_the_end": 0.5647,
+          "within_two": 0.9718
+        },
+        "4x_at_100": {
+          "commits_until_found": [
+            4.0,
+            6.0
+          ],
+          "found": 0.9999,
+          "reported_size": [
+            3.57,
+            4.04,
+            4.56
+          ],
+          "right_commit": 0.9468,
+          "still_a_change_at_the_end": 0.9994,
+          "within_two": 0.9911
+        },
+        "4x_at_20": {
+          "commits_until_found": [
+            6.0,
+            11.0
+          ],
+          "found": 0.9692,
+          "reported_size": [
+            3.3,
+            4.16,
+            5.54
+          ],
+          "right_commit": 0.9433,
+          "still_a_change_at_the_end": 0.9467,
+          "within_two": 0.9928
+        },
+        "6x_at_100": {
+          "commits_until_found": [
+            4.0,
+            5.0
+          ],
+          "found": 1.0,
+          "reported_size": [
+            5.39,
+            6.05,
+            6.79
+          ],
+          "right_commit": 0.9943,
+          "still_a_change_at_the_end": 1.0,
+          "within_two": 0.9996
+        },
+        "6x_at_20": {
+          "commits_until_found": [
+            4.0,
+            6.0
+          ],
+          "found": 1.0,
+          "reported_size": [
+            4.85,
+            6.17,
+            8.21
+          ],
+          "right_commit": 0.9954,
+          "still_a_change_at_the_end": 1.0,
+          "within_two": 0.9997
+        }
+      },
+      "unchanged_called_changed": {
+        "drifting": [
+          0.0454,
+          0.0114
+        ],
+        "hidden-replays": [
+          0.0694,
+          0.0198
+        ],
+        "normal": [
+          0.0001,
+          0.0001
+        ],
+        "real": [
+          0.0048,
+          0.0004
+        ],
+        "skewed": [
+          0.0054,
+          0.0001
+        ],
+        "spiky": [
+          0.039,
+          0.0006
+        ],
+        "two-levels": [
+          0.0,
+          0.0
+        ]
+      }
+    },
+    "1e-7": {
+      "shifts": {
+        "3x_at_100": {
+          "commits_until_found": [
+            6.0,
+            19.0
+          ],
+          "found": 0.8053,
+          "reported_size": [
+            2.8,
+            3.1,
+            3.49
+          ],
+          "right_commit": 0.8556,
+          "still_a_change_at_the_end": 0.5333,
+          "within_two": 0.9701
+        },
+        "3x_at_20": {
+          "commits_until_found": [
+            13.0,
+            26.0
+          ],
+          "found": 0.6849,
+          "reported_size": [
+            2.91,
+            3.41,
+            4.43
+          ],
+          "right_commit": 0.8517,
+          "still_a_change_at_the_end": 0.5662,
+          "within_two": 0.9733
+        },
+        "4x_at_100": {
+          "commits_until_found": [
+            4.0,
+            6.0
+          ],
+          "found": 0.9999,
+          "reported_size": [
+            3.57,
+            4.04,
+            4.56
+          ],
+          "right_commit": 0.9481,
+          "still_a_change_at_the_end": 0.9994,
+          "within_two": 0.9918
+        },
+        "4x_at_20": {
+          "commits_until_found": [
+            9.0,
+            15.0
+          ],
+          "found": 0.967,
+          "reported_size": [
+            3.3,
+            4.16,
+            5.54
+          ],
+          "right_commit": 0.9452,
+          "still_a_change_at_the_end": 0.9469,
+          "within_two": 0.9934
+        },
+        "6x_at_100": {
+          "commits_until_found": [
+            4.0,
+            5.0
+          ],
+          "found": 1.0,
+          "reported_size": [
+            5.39,
+            6.05,
+            6.79
+          ],
+          "right_commit": 0.9944,
+          "still_a_change_at_the_end": 1.0,
+          "within_two": 0.9996
+        },
+        "6x_at_20": {
+          "commits_until_found": [
+            4.0,
+            8.0
+          ],
+          "found": 1.0,
+          "reported_size": [
+            4.85,
+            6.17,
+            8.21
+          ],
+          "right_commit": 0.9958,
+          "still_a_change_at_the_end": 1.0,
+          "within_two": 0.9997
+        }
+      },
+      "unchanged_called_changed": {
+        "drifting": [
+          0.0206,
+          0.0049
+        ],
+        "hidden-replays": [
+          0.0388,
+          0.0127
+        ],
+        "normal": [
+          0.0001,
+          0.0001
+        ],
+        "real": [
+          0.0026,
+          0.0001
+        ],
+        "skewed": [
+          0.0022,
+          0.0001
+        ],
+        "spiky": [
+          0.03,
+          0.0005
+        ],
+        "two-levels": [
+          0.0,
+          0.0
+        ]
+      }
+    }
+  },
+  "generated": {
+    "one_result_outside_expected_range": {
+      "drifting": {
+        "after_100": 0.0033,
+        "after_20": 0.0048,
+        "after_5": 0.0027
+      },
+      "hidden-replays": {
+        "after_100": 0.0036,
+        "after_20": 0.0064,
+        "after_5": 0.0149
+      },
+      "normal": {
+        "after_100": 0.0035,
+        "after_20": 0.0027,
+        "after_5": 0.0026
+      },
+      "real": {
+        "after_100": 0.0084,
+        "after_20": 0.0113,
+        "after_5": 0.0116
+      },
+      "skewed": {
+        "after_100": 0.0141,
+        "after_20": 0.0129,
+        "after_5": 0.0065
+      },
+      "spiky": {
+        "after_100": 0.058,
+        "after_20": 0.0412,
+        "after_5": 0.0524
+      },
+      "two-levels": {
+        "after_100": 0.0,
+        "after_20": 0.0,
+        "after_5": 0.0
+      }
+    },
+    "run": {
+      "shift_at_100_drifting": {
+        "2": {
+          "commits_until_found": [
+            6.0,
+            19.0
+          ],
+          "found": 0.1014,
+          "reported_size": [
+            1.68,
+            2.2,
+            2.78
+          ],
+          "right_commit": 0.3333,
+          "still_a_change_at_the_end": 0.0064,
+          "within_two": 0.5187
+        },
+        "3": {
+          "commits_until_found": [
+            5.0,
+            12.0
+          ],
+          "found": 0.4296,
+          "reported_size": [
+            2.51,
+            3.14,
+            3.8
+          ],
+          "right_commit": 0.5615,
+          "still_a_change_at_the_end": 0.2652,
+          "within_two": 0.6993
+        },
+        "4": {
+          "commits_until_found": [
+            4.0,
+            8.0
+          ],
+          "found": 0.8372,
+          "reported_size": [
+            3.31,
+            4.12,
+            4.89
+          ],
+          "right_commit": 0.7699,
+          "still_a_change_at_the_end": 0.798,
+          "within_two": 0.849
+        },
+        "6": {
+          "commits_until_found": [
+            4.0,
+            5.0
+          ],
+          "found": 0.9992,
+          "reported_size": [
+            5.31,
+            6.18,
+            7.21
+          ],
+          "right_commit": 0.9914,
+          "still_a_change_at_the_end": 0.9988,
+          "within_two": 0.9954
+        }
+      },
+      "shift_at_100_hidden-replays": {
+        "2": {
+          "commits_until_found": [
+            8.0,
+            29.0
+          ],
+          "found": 0.15,
+          "reported_size": [
+            1.54,
+            2.11,
+            2.96
+          ],
+          "right_commit": 0.252,
+          "still_a_change_at_the_end": 0.0138,
+          "within_two": 0.3947
+        },
+        "3": {
+          "commits_until_found": [
+            5.0,
+            13.0
+          ],
+          "found": 0.4566,
+          "reported_size": [
+            2.37,
+            3.12,
+            3.87
+          ],
+          "right_commit": 0.5059,
+          "still_a_change_at_the_end": 0.2658,
+          "within_two": 0.6579
+        },
+        "4": {
+          "commits_until_found": [
+            4.0,
+            8.0
+          ],
+          "found": 0.8246,
+          "reported_size": [
+            3.26,
+            4.08,
+            4.91
+          ],
+          "right_commit": 0.757,
+          "still_a_change_at_the_end": 0.7768,
+          "within_two": 0.8455
+        },
+        "6": {
+          "commits_until_found": [
+            4.0,
+            5.0
+          ],
+          "found": 0.9916,
+          "reported_size": [
+            5.19,
+            6.13,
+            7.25
+          ],
+          "right_commit": 0.9911,
+          "still_a_change_at_the_end": 0.9914,
+          "within_two": 0.995
+        }
+      },
+      "shift_at_100_normal": {
+        "2": {
+          "commits_until_found": [
+            5.0,
+            9.0
+          ],
+          "found": 0.0128,
+          "reported_size": [
+            1.93,
+            2.22,
+            2.65
+          ],
+          "right_commit": 0.375,
+          "still_a_change_at_the_end": 0.0,
+          "within_two": 0.7031
+        },
+        "3": {
+          "commits_until_found": [
+            5.0,
+            9.0
+          ],
+          "found": 0.2186,
+          "reported_size": [
+            2.63,
+            3.09,
+            3.55
+          ],
+          "right_commit": 0.5435,
+          "still_a_change_at_the_end": 0.1328,
+          "within_two": 0.7539
+        },
+        "4": {
+          "commits_until_found": [
+            4.0,
+            8.0
+          ],
+          "found": 0.7358,
+          "reported_size": [
+            3.38,
+            4.02,
+            4.57
+          ],
+          "right_commit": 0.7385,
+          "still_a_change_at_the_end": 0.7136,
+          "within_two": 0.8622
+        },
+        "6": {
+          "commits_until_found": [
+            4.0,
+            5.0
+          ],
+          "found": 0.999,
+          "reported_size": [
+            5.39,
+            6.05,
+            6.77
+          ],
+          "right_commit": 0.9938,
+          "still_a_change_at_the_end": 0.999,
+          "within_two": 0.9958
+        }
+      },
+      "shift_at_100_real": {
+        "2": {
+          "commits_until_found": [
+            4.0,
+            9.0
+          ],
+          "found": 0.0834,
+          "reported_size": [
+            2.05,
+            3.78,
+            6.66
+          ],
+          "right_commit": 0.6595,
+          "still_a_change_at_the_end": 0.0582,
+          "within_two": 0.7818
+        },
+        "3": {
+          "commits_until_found": [
+            4.0,
+            8.0
+          ],
+          "found": 0.3116,
+          "reported_size": [
+            2.77,
+            3.7,
+            6.31
+          ],
+          "right_commit": 0.7388,
+          "still_a_change_at_the_end": 0.2464,
+          "within_two": 0.862
+        },
+        "4": {
+          "commits_until_found": [
+            4.0,
+            7.0
+          ],
+          "found": 0.7132,
+          "reported_size": [
+            3.45,
+            4.24,
+            6.98
+          ],
+          "right_commit": 0.827,
+          "still_a_change_at_the_end": 0.6946,
+          "within_two": 0.9089
+        },
+        "6": {
+          "commits_until_found": [
+            4.0,
+            5.0
+          ],
+          "found": 0.9902,
+          "reported_size": [
+            5.06,
+            6.13,
+            9.63
+          ],
+          "right_commit": 0.9913,
+          "still_a_change_at_the_end": 0.9902,
+          "within_two": 0.9976
+        }
+      },
+      "shift_at_100_skewed": {
+        "2": {
+          "commits_until_found": [
+            6.0,
+            13.0
+          ],
+          "found": 0.0214,
+          "reported_size": [
+            1.87,
+            2.38,
+            2.83
+          ],
+          "right_commit": 0.2617,
+          "still_a_change_at_the_end": 0.0014,
+          "within_two": 0.5701
+        },
+        "3": {
+          "commits_until_found": [
+            4.0,
+            9.0
+          ],
+          "found": 0.1972,
+          "reported_size": [
+            2.75,
+            3.38,
+            4.04
+          ],
+          "right_commit": 0.5558,
+          "still_a_change_at_the_end": 0.1526,
+          "within_two": 0.7738
+        },
+        "4": {
+          "commits_until_found": [
+            4.0,
+            6.0
+          ],
+          "found": 0.7038,
+          "reported_size": [
+            3.54,
+            4.29,
+            5.06
+          ],
+          "right_commit": 0.842,
+          "still_a_change_at_the_end": 0.6908,
+          "within_two": 0.9292
+        },
+        "6": {
+          "commits_until_found": [
+            4.0,
+            5.0
+          ],
+          "found": 0.9998,
+          "reported_size": [
+            5.13,
+            6.17,
+            7.32
+          ],
+          "right_commit": 0.9874,
+          "still_a_change_at_the_end": 0.9998,
+          "within_two": 0.9988
+        }
+      },
+      "shift_at_100_spiky": {
+        "2": {
+          "commits_until_found": [
+            5.0,
+            70.0
+          ],
+          "found": 0.0584,
+          "reported_size": [
+            1.18,
+            3.56,
+            5.39
+          ],
+          "right_commit": 0.5205,
+          "still_a_change_at_the_end": 0.0326,
+          "within_two": 0.5822
+        },
+        "3": {
+          "commits_until_found": [
+            3.0,
+            6.0
+          ],
+          "found": 0.303,
+          "reported_size": [
+            3.47,
+            4.03,
+            5.39
+          ],
+          "right_commit": 0.8884,
+          "still_a_change_at_the_end": 0.2924,
+          "within_two": 0.9571
+        },
+        "4": {
+          "commits_until_found": [
+            3.0,
+            5.0
+          ],
+          "found": 0.7964,
+          "reported_size": [
+            3.57,
+            4.29,
+            6.02
+          ],
+          "right_commit": 0.9377,
+          "still_a_change_at_the_end": 0.7952,
+          "within_two": 0.9922
+        },
+        "6": {
+          "commits_until_found": [
+            3.0,
+            5.0
+          ],
+          "found": 0.9936,
+          "reported_size": [
+            4.75,
+            6.1,
+            8.39
+          ],
+          "right_commit": 0.9515,
+          "still_a_change_at_the_end": 0.9936,
+          "within_two": 0.995
+        }
+      },
+      "shift_at_100_two-levels": {
+        "2": {
+          "commits_until_found": [
+            null,
+            null
+          ],
+          "found": 0.0,
+          "reported_size": [
+            null,
+            null,
+            null
+          ],
+          "right_commit": 0.0,
+          "still_a_change_at_the_end": 0.0,
+          "within_two": 0.0
+        },
+        "3": {
+          "commits_until_found": [
+            4.0,
+            7.0
+          ],
+          "found": 0.0136,
+          "reported_size": [
+            2.88,
+            3.09,
+            3.33
+          ],
+          "right_commit": 0.6176,
+          "still_a_change_at_the_end": 0.0104,
+          "within_two": 0.8971
+        },
+        "4": {
+          "commits_until_found": [
+            4.0,
+            6.0
+          ],
+          "found": 0.4726,
+          "reported_size": [
+            3.67,
+            4.02,
+            4.33
+          ],
+          "right_commit": 0.7808,
+          "still_a_change_at_the_end": 0.471,
+          "within_two": 0.9522
+        },
+        "6": {
+          "commits_until_found": [
+            4.0,
+            5.0
+          ],
+          "found": 1.0,
+          "reported_size": [
+            5.59,
+            5.97,
+            6.4
+          ],
+          "right_commit": 1.0,
+          "still_a_change_at_the_end": 1.0,
+          "within_two": 1.0
+        }
+      },
+      "shift_at_20_normal": {
+        "2": {
+          "commits_until_found": [
+            4.0,
+            6.0
+          ],
+          "found": 0.0104,
+          "reported_size": [
+            2.47,
+            3.36,
+            4.64
+          ],
+          "right_commit": 0.8077,
+          "still_a_change_at_the_end": 0.0076,
+          "within_two": 1.0
+        },
+        "3": {
+          "commits_until_found": [
+            4.0,
+            5.0
+          ],
+          "found": 0.0828,
+          "reported_size": [
+            3.33,
+            4.16,
+            5.55
+          ],
+          "right_commit": 0.8913,
+          "still_a_change_at_the_end": 0.08,
+          "within_two": 0.9952
+        },
+        "4": {
+          "commits_until_found": [
+            4.0,
+            5.0
+          ],
+          "found": 0.3362,
+          "reported_size": [
+            3.92,
+            4.76,
+            6.23
+          ],
+          "right_commit": 0.9542,
+          "still_a_change_at_the_end": 0.335,
+          "within_two": 0.997
+        },
+        "6": {
+          "commits_until_found": [
+            4.0,
+            5.0
+          ],
+          "found": 0.9184,
+          "reported_size": [
+            5.02,
+            6.28,
+            8.26
+          ],
+          "right_commit": 0.9935,
+          "still_a_change_at_the_end": 0.9184,
+          "within_two": 0.9993
+        }
+      },
+      "unchanged_called_changed": {
+        "drifting": [
+          0.0094,
+          0.0014
+        ],
+        "hidden-replays": [
+          0.0647,
+          0.0139
+        ],
+        "normal": [
+          0.0001,
+          0.0001
+        ],
+        "real": [
+          0.004,
+          0.0009
+        ],
+        "skewed": [
+          0.001,
+          0.0003
+        ],
+        "spiky": [
+          0.0378,
+          0.0006
+        ],
+        "two-levels": [
+          0.0,
+          0.0
+        ]
+      }
+    },
+    "split": {
+      "shift_at_100_drifting": {
+        "2": {
+          "commits_until_found": [
+            6.0,
+            19.0
+          ],
+          "found": 0.2584,
+          "reported_size": [
+            1.9,
+            2.39,
+            2.98
+          ],
+          "right_commit": 0.6014,
+          "still_a_change_at_the_end": 0.0242,
+          "within_two": 0.7593
+        },
+        "3": {
+          "commits_until_found": [
+            5.0,
+            22.0
+          ],
+          "found": 0.8358,
+          "reported_size": [
+            2.75,
+            3.2,
+            3.79
+          ],
+          "right_commit": 0.8433,
+          "still_a_change_at_the_end": 0.587,
+          "within_two": 0.9232
+        },
+        "4": {
+          "commits_until_found": [
+            4.0,
+            7.0
+          ],
+          "found": 0.9964,
+          "reported_size": [
+            3.47,
+            4.13,
+            4.89
+          ],
+          "right_commit": 0.9528,
+          "still_a_change_at_the_end": 0.984,
+          "within_two": 0.9807
+        },
+        "6": {
+          "commits_until_found": [
+            4.0,
+            5.0
+          ],
+          "found": 0.9992,
+          "reported_size": [
+            5.3,
+            6.18,
+            7.22
+          ],
+          "right_commit": 0.996,
+          "still_a_change_at_the_end": 0.9988,
+          "within_two": 0.9978
+        }
+      },
+      "shift_at_100_hidden-replays": {
+        "2": {
+          "commits_until_found": [
+            6.0,
+            17.0
+          ],
+          "found": 0.2186,
+          "reported_size": [
+            1.93,
+            2.39,
+            2.96
+          ],
+          "right_commit": 0.6203,
+          "still_a_change_at_the_end": 0.02,
+          "within_two": 0.7786
+        },
+        "3": {
+          "commits_until_found": [
+            5.0,
+            20.0
+          ],
+          "found": 0.8142,
+          "reported_size": [
+            2.74,
+            3.18,
+            3.78
+          ],
+          "right_commit": 0.8467,
+          "still_a_change_at_the_end": 0.5678,
+          "within_two": 0.941
+        },
+        "4": {
+          "commits_until_found": [
+            4.0,
+            7.0
+          ],
+          "found": 0.9906,
+          "reported_size": [
+            3.45,
+            4.1,
+            4.89
+          ],
+          "right_commit": 0.9388,
+          "still_a_change_at_the_end": 0.9766,
+          "within_two": 0.9778
+        },
+        "6": {
+          "commits_until_found": [
+            4.0,
+            5.0
+          ],
+          "found": 0.9968,
+          "reported_size": [
+            5.19,
+            6.14,
+            7.26
+          ],
+          "right_commit": 0.9896,
+          "still_a_change_at_the_end": 0.996,
+          "within_two": 0.9954
+        }
+      },
+      "shift_at_100_normal": {
+        "2": {
+          "commits_until_found": [
+            5.0,
+            11.0
+          ],
+          "found": 0.0958,
+          "reported_size": [
+            1.95,
+            2.26,
+            2.6
+          ],
+          "right_commit": 0.6138,
+          "still_a_change_at_the_end": 0.0002,
+          "within_two": 0.8476
+        },
+        "3": {
+          "commits_until_found": [
+            5.0,
+            18.0
+          ],
+          "found": 0.817,
+          "reported_size": [
+            2.8,
+            3.1,
+            3.49
+          ],
+          "right_commit": 0.8497,
+          "still_a_change_at_the_end": 0.5348,
+          "within_two": 0.9677
+        },
+        "4": {
+          "commits_until_found": [
+            4.0,
+            6.0
+          ],
+          "found": 0.9998,
+          "reported_size": [
+            3.58,
+            4.04,
+            4.55
+          ],
+          "right_commit": 0.946,
+          "still_a_change_at_the_end": 0.9994,
+          "within_two": 0.9906
+        },
+        "6": {
+          "commits_until_found": [
+            4.0,
+            5.0
+          ],
+          "found": 1.0,
+          "reported_size": [
+            5.4,
+            6.05,
+            6.77
+          ],
+          "right_commit": 0.9944,
+          "still_a_change_at_the_end": 1.0,
+          "within_two": 0.9996
+        }
+      },
+      "shift_at_100_real": {
+        "2": {
+          "commits_until_found": [
+            5.0,
+            14.0
+          ],
+          "found": 0.229,
+          "reported_size": [
+            2.15,
+            3.18,
+            5.02
+          ],
+          "right_commit": 0.7581,
+          "still_a_change_at_the_end": 0.1322,
+          "within_two": 0.9083
+        },
+        "3": {
+          "commits_until_found": [
+            4.0,
+            16.0
+          ],
+          "found": 0.7718,
+          "reported_size": [
+            2.82,
+            3.22,
+            5.24
+          ],
+          "right_commit": 0.8891,
+          "still_a_change_at_the_end": 0.57,
+          "within_two": 0.9731
+        },
+        "4": {
+          "commits_until_found": [
+            4.0,
+            6.0
+          ],
+          "found": 0.9656,
+          "reported_size": [
+            3.47,
+            4.12,
+            6.56
+          ],
+          "right_commit": 0.9497,
+          "still_a_change_at_the_end": 0.9524,
+          "within_two": 0.9874
+        },
+        "6": {
+          "commits_until_found": [
+            4.0,
+            5.0
+          ],
+          "found": 0.9982,
+          "reported_size": [
+            5.05,
+            6.13,
+            9.64
+          ],
+          "right_commit": 0.9868,
+          "still_a_change_at_the_end": 0.9972,
+          "within_two": 0.996
+        }
+      },
+      "shift_at_100_skewed": {
+        "2": {
+          "commits_until_found": [
+            6.0,
+            15.0
+          ],
+          "found": 0.1564,
+          "reported_size": [
+            2.02,
+            2.47,
+            2.98
+          ],
+          "right_commit": 0.5908,
+          "still_a_change_at_the_end": 0.0144,
+          "within_two": 0.8453
+        },
+        "3": {
+          "commits_until_found": [
+            5.0,
+            16.0
+          ],
+          "found": 0.77,
+          "reported_size": [
+            2.81,
+            3.24,
+            3.83
+          ],
+          "right_commit": 0.8712,
+          "still_a_change_at_the_end": 0.5772,
+          "within_two": 0.9668
+        },
+        "4": {
+          "commits_until_found": [
+            4.0,
+            6.0
+          ],
+          "found": 0.9918,
+          "reported_size": [
+            3.4,
+            4.13,
+            4.95
+          ],
+          "right_commit": 0.9355,
+          "still_a_change_at_the_end": 0.9782,
+          "within_two": 0.9853
+        },
+        "6": {
+          "commits_until_found": [
+            4.0,
+            5.0
+          ],
+          "found": 1.0,
+          "reported_size": [
+            5.13,
+            6.17,
+            7.32
+          ],
+          "right_commit": 0.979,
+          "still_a_change_at_the_end": 1.0,
+          "within_two": 0.9956
+        }
+      },
+      "shift_at_100_spiky": {
+        "2": {
+          "commits_until_found": [
+            5.0,
+            23.0
+          ],
+          "found": 0.237,
+          "reported_size": [
+            2.31,
+            2.95,
+            4.66
+          ],
+          "right_commit": 0.7705,
+          "still_a_change_at_the_end": 0.1098,
+          "within_two": 0.881
+        },
+        "3": {
+          "commits_until_found": [
+            4.0,
+            19.0
+          ],
+          "found": 0.6894,
+          "reported_size": [
+            2.78,
+            3.4,
+            4.89
+          ],
+          "right_commit": 0.8677,
+          "still_a_change_at_the_end": 0.5348,
+          "within_two": 0.953
+        },
+        "4": {
+          "commits_until_found": [
+            4.0,
+            6.0
+          ],
+          "found": 0.962,
+          "reported_size": [
+            3.24,
+            4.11,
+            5.74
+          ],
+          "right_commit": 0.9081,
+          "still_a_change_at_the_end": 0.9334,
+          "within_two": 0.9769
+        },
+        "6": {
+          "commits_until_found": [
+            3.0,
+            5.0
+          ],
+          "found": 0.998,
+          "reported_size": [
+            4.77,
+            6.09,
+            8.38
+          ],
+          "right_commit": 0.9267,
+          "still_a_change_at_the_end": 0.9978,
+          "within_two": 0.992
+        }
+      },
+      "shift_at_100_two-levels": {
+        "2": {
+          "commits_until_found": [
+            5.0,
+            7.0
+          ],
+          "found": 0.0016,
+          "reported_size": [
+            2.12,
+            2.2,
+            2.39
+          ],
+          "right_commit": 0.5,
+          "still_a_change_at_the_end": 0.0,
+          "within_two": 0.875
+        },
+        "3": {
+          "commits_until_found": [
+            5.0,
+            13.0
+          ],
+          "found": 0.786,
+          "reported_size": [
+            2.86,
+            3.03,
+            3.24
+          ],
+          "right_commit": 0.9092,
+          "still_a_change_at_the_end": 0.4564,
+          "within_two": 0.9898
+        },
+        "4": {
+          "commits_until_found": [
+            4.0,
+            5.0
+          ],
+          "found": 1.0,
+          "reported_size": [
+            3.72,
+            3.98,
+            4.28
+          ],
+          "right_commit": 0.9868,
+          "still_a_change_at_the_end": 1.0,
+          "within_two": 0.9988
+        },
+        "6": {
+          "commits_until_found": [
+            4.0,
+            5.0
+          ],
+          "found": 1.0,
+          "reported_size": [
+            5.59,
+            5.97,
+            6.4
+          ],
+          "right_commit": 1.0,
+          "still_a_change_at_the_end": 1.0,
+          "within_two": 1.0
+        }
+      },
+      "shift_at_20_normal": {
+        "2": {
+          "commits_until_found": [
+            14.0,
+            44.0
+          ],
+          "found": 0.1718,
+          "reported_size": [
+            2.48,
+            3.0,
+            3.83
+          ],
+          "right_commit": 0.6414,
+          "still_a_change_at_the_end": 0.0874,
+          "within_two": 0.8766
+        },
+        "3": {
+          "commits_until_found": [
+            9.0,
+            20.0
+          ],
+          "found": 0.6964,
+          "reported_size": [
+            2.87,
+            3.4,
+            4.41
+          ],
+          "right_commit": 0.8484,
+          "still_a_change_at_the_end": 0.5604,
+          "within_two": 0.971
+        },
+        "4": {
+          "commits_until_found": [
+            6.0,
+            11.0
+          ],
+          "found": 0.9704,
+          "reported_size": [
+            3.29,
+            4.14,
+            5.52
+          ],
+          "right_commit": 0.9435,
+          "still_a_change_at_the_end": 0.9472,
+          "within_two": 0.9926
+        },
+        "6": {
+          "commits_until_found": [
+            4.0,
+            6.0
+          ],
+          "found": 1.0,
+          "reported_size": [
+            4.85,
+            6.17,
+            8.18
+          ],
+          "right_commit": 0.9958,
+          "still_a_change_at_the_end": 1.0,
+          "within_two": 0.9998
+        }
+      },
+      "unchanged_called_changed": {
+        "drifting": [
+          0.0454,
+          0.0114
+        ],
+        "hidden-replays": [
+          0.0694,
+          0.0198
+        ],
+        "normal": [
+          0.0001,
+          0.0001
+        ],
+        "real": [
+          0.0048,
+          0.0004
+        ],
+        "skewed": [
+          0.0054,
+          0.0001
+        ],
+        "spiky": [
+          0.039,
+          0.0006
+        ],
+        "two-levels": [
+          0.0,
+          0.0
+        ]
+      }
+    },
+    "window": {
+      "shift_at_100_drifting": {
+        "2": {
+          "commits_until_found": [
+            6.0,
+            23.0
+          ],
+          "found": 0.3558,
+          "reported_size": [
+            1.66,
+            2.26,
+            3.15
+          ],
+          "right_commit": 0.3131,
+          "still_a_change_at_the_end": 0.0508,
+          "within_two": 0.5104
+        },
+        "3": {
+          "commits_until_found": [
+            4.0,
+            11.0
+          ],
+          "found": 0.7804,
+          "reported_size": [
+            2.52,
+            3.17,
+            3.82
+          ],
+          "right_commit": 0.4987,
+          "still_a_change_at_the_end": 0.4978,
+          "within_two": 0.746
+        },
+        "4": {
+          "commits_until_found": [
+            3.0,
+            6.0
+          ],
+          "found": 0.9702,
+          "reported_size": [
+            3.37,
+            4.09,
+            4.85
+          ],
+          "right_commit": 0.5226,
+          "still_a_change_at_the_end": 0.9418,
+          "within_two": 0.8914
+        },
+        "6": {
+          "commits_until_found": [
+            2.0,
+            4.0
+          ],
+          "found": 0.9984,
+          "reported_size": [
+            5.16,
+            6.09,
+            7.14
+          ],
+          "right_commit": 0.1154,
+          "still_a_change_at_the_end": 0.9984,
+          "within_two": 0.8552
+        }
+      },
+      "shift_at_100_hidden-replays": {
+        "2": {
+          "commits_until_found": [
+            6.0,
+            21.0
+          ],
+          "found": 0.3158,
+          "reported_size": [
+            1.69,
+            2.26,
+            3.17
+          ],
+          "right_commit": 0.3331,
+          "still_a_change_at_the_end": 0.0498,
+          "within_two": 0.5035
+        },
+        "3": {
+          "commits_until_found": [
+            4.0,
+            10.0
+          ],
+          "found": 0.7638,
+          "reported_size": [
+            2.54,
+            3.15,
+            3.81
+          ],
+          "right_commit": 0.5556,
+          "still_a_change_at_the_end": 0.4804,
+          "within_two": 0.7701
+        },
+        "4": {
+          "commits_until_found": [
+            3.0,
+            6.0
+          ],
+          "found": 0.9682,
+          "reported_size": [
+            3.35,
+            4.06,
+            4.83
+          ],
+          "right_commit": 0.5627,
+          "still_a_change_at_the_end": 0.9392,
+          "within_two": 0.9103
+        },
+        "6": {
+          "commits_until_found": [
+            2.0,
+            4.0
+          ],
+          "found": 0.9954,
+          "reported_size": [
+            5.09,
+            6.03,
+            7.13
+          ],
+          "right_commit": 0.0874,
+          "still_a_change_at_the_end": 0.995,
+          "within_two": 0.875
+        }
+      },
+      "shift_at_100_normal": {
+        "2": {
+          "commits_until_found": [
+            6.0,
+            13.0
+          ],
+          "found": 0.1572,
+          "reported_size": [
+            1.79,
+            2.14,
+            2.52
+          ],
+          "right_commit": 0.3486,
+          "still_a_change_at_the_end": 0.0036,
+          "within_two": 0.5903
+        },
+        "3": {
+          "commits_until_found": [
+            4.0,
+            9.0
+          ],
+          "found": 0.7552,
+          "reported_size": [
+            2.57,
+            3.04,
+            3.48
+          ],
+          "right_commit": 0.5903,
+          "still_a_change_at_the_end": 0.4128,
+          "within_two": 0.8008
+        },
+        "4": {
+          "commits_until_found": [
+            3.0,
+            5.0
+          ],
+          "found": 0.9934,
+          "reported_size": [
+            3.54,
+            4.02,
+            4.52
+          ],
+          "right_commit": 0.6392,
+          "still_a_change_at_the_end": 0.9866,
+          "within_two": 0.9456
+        },
+        "6": {
+          "commits_until_found": [
+            2.0,
+            4.0
+          ],
+          "found": 1.0,
+          "reported_size": [
+            5.32,
+            5.96,
+            6.69
+          ],
+          "right_commit": 0.0582,
+          "still_a_change_at_the_end": 1.0,
+          "within_two": 0.884
+        }
+      },
+      "shift_at_100_real": {
+        "2": {
+          "commits_until_found": [
+            5.0,
+            18.0
+          ],
+          "found": 0.2922,
+          "reported_size": [
+            1.67,
+            2.4,
+            4.2
+          ],
+          "right_commit": 0.3792,
+          "still_a_change_at_the_end": 0.1012,
+          "within_two": 0.64
+        },
+        "3": {
+          "commits_until_found": [
+            4.0,
+            9.0
+          ],
+          "found": 0.7132,
+          "reported_size": [
+            2.53,
+            3.15,
+            5.05
+          ],
+          "right_commit": 0.5154,
+          "still_a_change_at_the_end": 0.4466,
+          "within_two": 0.8026
+        },
+        "4": {
+          "commits_until_found": [
+            3.0,
+            5.0
+          ],
+          "found": 0.909,
+          "reported_size": [
+            3.42,
+            4.09,
+            6.33
+          ],
+          "right_commit": 0.5388,
+          "still_a_change_at_the_end": 0.8846,
+          "within_two": 0.9193
+        },
+        "6": {
+          "commits_until_found": [
+            2.0,
+            4.0
+          ],
+          "found": 0.9646,
+          "reported_size": [
+            4.95,
+            6.03,
+            9.34
+          ],
+          "right_commit": 0.1016,
+          "still_a_change_at_the_end": 0.9604,
+          "within_two": 0.8567
+        }
+      },
+      "shift_at_100_skewed": {
+        "2": {
+          "commits_until_found": [
+            6.0,
+            24.0
+          ],
+          "found": 0.281,
+          "reported_size": [
+            1.58,
+            2.14,
+            2.7
+          ],
+          "right_commit": 0.2747,
+          "still_a_change_at_the_end": 0.009,
+          "within_two": 0.4875
+        },
+        "3": {
+          "commits_until_found": [
+            4.0,
+            9.0
+          ],
+          "found": 0.711,
+          "reported_size": [
+            2.49,
+            3.15,
+            3.81
+          ],
+          "right_commit": 0.5702,
+          "still_a_change_at_the_end": 0.4364,
+          "within_two": 0.7938
+        },
+        "4": {
+          "commits_until_found": [
+            3.0,
+            5.0
+          ],
+          "found": 0.9564,
+          "reported_size": [
+            3.33,
+            4.08,
+            4.89
+          ],
+          "right_commit": 0.628,
+          "still_a_change_at_the_end": 0.926,
+          "within_two": 0.9383
+        },
+        "6": {
+          "commits_until_found": [
+            2.0,
+            4.0
+          ],
+          "found": 0.9956,
+          "reported_size": [
+            4.97,
+            6.06,
+            7.21
+          ],
+          "right_commit": 0.0848,
+          "still_a_change_at_the_end": 0.995,
+          "within_two": 0.8738
+        }
+      },
+      "shift_at_100_spiky": {
+        "2": {
+          "commits_until_found": [
+            7.0,
+            35.0
+          ],
+          "found": 0.2796,
+          "reported_size": [
+            1.4,
+            2.07,
+            3.03
+          ],
+          "right_commit": 0.2675,
+          "still_a_change_at_the_end": 0.029,
+          "within_two": 0.4435
+        },
+        "3": {
+          "commits_until_found": [
+            4.0,
+            12.0
+          ],
+          "found": 0.526,
+          "reported_size": [
+            2.19,
+            2.98,
+            4.05
+          ],
+          "right_commit": 0.5106,
+          "still_a_change_at_the_end": 0.2576,
+          "within_two": 0.7578
+        },
+        "4": {
+          "commits_until_found": [
+            3.0,
+            5.0
+          ],
+          "found": 0.8366,
+          "reported_size": [
+            3.03,
+            3.67,
+            5.11
+          ],
+          "right_commit": 0.6629,
+          "still_a_change_at_the_end": 0.7644,
+          "within_two": 0.9288
+        },
+        "6": {
+          "commits_until_found": [
+            2.0,
+            4.0
+          ],
+          "found": 0.9924,
+          "reported_size": [
+            4.26,
+            5.43,
+            7.39
+          ],
+          "right_commit": 0.2126,
+          "still_a_change_at_the_end": 0.9918,
+          "within_two": 0.8886
+        }
+      },
+      "shift_at_100_two-levels": {
+        "2": {
+          "commits_until_found": [
+            4.0,
+            9.0
+          ],
+          "found": 0.0072,
+          "reported_size": [
+            2.02,
+            2.19,
+            2.33
+          ],
+          "right_commit": 0.5,
+          "still_a_change_at_the_end": 0.0,
+          "within_two": 0.8611
+        },
+        "3": {
+          "commits_until_found": [
+            4.0,
+            7.0
+          ],
+          "found": 0.815,
+          "reported_size": [
+            2.76,
+            2.98,
+            3.21
+          ],
+          "right_commit": 0.586,
+          "still_a_change_at_the_end": 0.364,
+          "within_two": 0.9283
+        },
+        "4": {
+          "commits_until_found": [
+            3.0,
+            5.0
+          ],
+          "found": 0.9998,
+          "reported_size": [
+            3.72,
+            3.98,
+            4.26
+          ],
+          "right_commit": 0.7656,
+          "still_a_change_at_the_end": 0.9996,
+          "within_two": 0.9776
+        },
+        "6": {
+          "commits_until_found": [
+            2.0,
+            3.0
+          ],
+          "found": 1.0,
+          "reported_size": [
+            5.52,
+            5.89,
+            6.31
+          ],
+          "right_commit": 0.0054,
+          "still_a_change_at_the_end": 1.0,
+          "within_two": 0.9006
+        }
+      },
+      "shift_at_20_normal": {
+        "2": {
+          "commits_until_found": [
+            4.0,
+            6.0
+          ],
+          "found": 0.1884,
+          "reported_size": [
+            2.06,
+            2.69,
+            3.77
+          ],
+          "right_commit": 0.5902,
+          "still_a_change_at_the_end": 0.0626,
+          "within_two": 0.8928
+        },
+        "3": {
+          "commits_until_found": [
+            3.0,
+            5.0
+          ],
+          "found": 0.5824,
+          "reported_size": [
+            2.76,
+            3.46,
+            4.58
+          ],
+          "right_commit": 0.6755,
+          "still_a_change_at_the_end": 0.455,
+          "within_two": 0.9502
+        },
+        "4": {
+          "commits_until_found": [
+            3.0,
+            5.0
+          ],
+          "found": 0.9054,
+          "reported_size": [
+            3.36,
+            4.24,
+            5.68
+          ],
+          "right_commit": 0.5507,
+          "still_a_change_at_the_end": 0.8828,
+          "within_two": 0.9446
+        },
+        "6": {
+          "commits_until_found": [
+            2.0,
+            4.0
+          ],
+          "found": 0.9978,
+          "reported_size": [
+            4.79,
+            6.16,
+            8.37
+          ],
+          "right_commit": 0.1169,
+          "still_a_change_at_the_end": 0.9976,
+          "within_two": 0.8637
+        }
+      },
+      "unchanged_called_changed": {
+        "drifting": [
+          0.2177,
+          0.0447
+        ],
+        "hidden-replays": [
+          0.2364,
+          0.0627
+        ],
+        "normal": [
+          0.0334,
+          0.0029
+        ],
+        "real": [
+          0.2294,
+          0.0138
+        ],
+        "skewed": [
+          0.1166,
+          0.0052
+        ],
+        "spiky": [
+          0.7009,
+          0.0032
+        ],
+        "two-levels": [
+          0.0001,
+          0.0
+        ]
+      }
+    }
+  },
+  "real": {
+    "baselines_at_exactly_zero": [
+      "dag-ui-human-items-requests-per-minute",
+      "github-asset-requests-per-unchanged-asset",
+      "github-cache-points-not-above-uncached",
+      "github-concurrent-copies-refused",
+      "linear-asset-requests-per-unchanged-asset",
+      "linear-concurrent-copies-refused",
+      "linear-live-documents-created-per-ordinary-pass"
+    ],
+    "begun_later": {
+      "newest_100": {
+        "budgets": 27,
+        "current_step_starts_elsewhere": [
+          "onepipeline-cache-headroom"
+        ]
+      },
+      "newest_20": {
+        "budgets": 99,
+        "current_step_starts_elsewhere": [
+          "onetaskgraph-cache-headroom"
+        ]
+      },
+      "newest_50": {
+        "budgets": 80,
+        "current_step_starts_elsewhere": [
+          "onepipeline-cache-headroom",
+          "stop-guard-unpublished-latency-host",
+          "unpublished-acknowledge-latency",
+          "unpublished-host-latency",
+          "onetaskgraph-cache-headroom",
+          "linear-asset-copy-seconds",
+          "linear-requests-per-plan-copy"
+        ]
+      }
+    },
+    "budgets": 106,
+    "budgets_with_such_replays": [
+      "dag-ui-drawer-open-thread-ms"
+    ],
+    "changes": [
+      {
+        "amount": 6.642,
+        "around": [
+          [
+            1.067,
+            1.066,
+            1.066,
+            1.032
+          ],
+          [
+            7.601,
+            7.601,
+            7.568,
+            7.567,
+            7.534
+          ]
+        ],
+        "budget": "onepipeline-ui-cache-headroom",
+        "noise_ratio": 469.9,
+        "repository": "onepipeline-ui",
+        "seen_after_commits": 3,
+        "state": "better",
+        "still_a_change": true,
+        "suspects": [
+          "20d92c14 fix(deps): link the engine that copies reference-style links to Linear inline (#689)"
+        ],
+        "suspects_total": 1,
+        "unit": "gigabytes"
+      },
+      {
+        "amount": -84.0,
+        "around": [
+          [
+            153.0,
+            153.0,
+            153.0,
+            153.0
+          ],
+          [
+            69.0,
+            69.0,
+            69.0,
+            69.0,
+            69.0
+          ]
+        ],
+        "budget": "linear-cache-cost-not-above-uncached",
+        "noise_ratio": 54.9,
+        "repository": "onetaskgraph",
+        "seen_after_commits": 4,
+        "state": "worse",
+        "still_a_change": true,
+        "suspects": [
+          "9b88652c feat: batch searches, copies, comments and held updates, and send fewer Linear and GitHub requests (#3977)"
+        ],
+        "suspects_total": 1,
+        "unit": "requests"
+      },
+      {
+        "amount": -2.0,
+        "around": [
+          [
+            13.0,
+            13.0,
+            13.0,
+            13.0
+          ],
+          [
+            11.0,
+            11.0,
+            11.0,
+            11.0,
+            11.0
+          ]
+        ],
+        "budget": "github-approval-calls-points",
+        "noise_ratio": 15.38,
+        "repository": "onetaskgraph",
+        "seen_after_commits": 5,
+        "state": "better",
+        "still_a_change": true,
+        "suspects": [
+          "235ac21f fix(projection): copy one new human task to a board in the requests a plan copy spends on it (#4205)"
+        ],
+        "suspects_total": 1,
+        "unit": "points"
+      },
+      {
+        "amount": -1.079,
+        "around": [
+          [
+            7.23,
+            7.3,
+            7.22,
+            7.24
+          ],
+          [
+            6.2,
+            6.2,
+            6.2,
+            6.2,
+            6.2
+          ]
+        ],
+        "budget": "human-task-projection-points",
+        "noise_ratio": 14.83,
+        "repository": "onetaskgraph",
+        "seen_after_commits": 5,
+        "state": "better",
+        "still_a_change": true,
+        "suspects": [
+          "235ac21f fix(projection): copy one new human task to a board in the requests a plan copy spends on it (#4205)"
+        ],
+        "suspects_total": 1,
+        "unit": "points"
+      },
+      {
+        "amount": -2.0,
+        "around": [
+          [
+            34.0,
+            34.0,
+            34.0,
+            34.0
+          ],
+          [
+            32.0,
+            32.0,
+            32.0,
+            32.0,
+            32.0
+          ]
+        ],
+        "budget": "github-points-per-follow-up-cycle",
+        "noise_ratio": 5.882,
+        "repository": "onetaskgraph",
+        "seen_after_commits": 5,
+        "state": "better",
+        "still_a_change": true,
+        "suspects": [
+          "0e8666fd feat(github-projects): price a batched find by the hits its caller keeps and report each read's own cost (#4109)",
+          "7424b8bb chore: release v0.17.2 (#4104)"
+        ],
+        "suspects_total": 2,
+        "unit": "points"
+      },
+      {
+        "amount": -0.5031,
+        "around": [
+          [
+            5.439,
+            5.422,
+            5.416,
+            5.417
+          ],
+          [
+            5.342,
+            5.324,
+            5.266,
+            5.257,
+            5.238
+          ]
+        ],
+        "budget": "onepipeline-cache-headroom",
+        "noise_ratio": 5.824,
+        "repository": "onepipeline",
+        "seen_after_commits": 9,
+        "state": "worse",
+        "still_a_change": true,
+        "suspects": [
+          "cd76854c chore: release v0.110.2 (#1548)"
+        ],
+        "suspects_total": 1,
+        "unit": "gigabytes"
+      },
+      {
+        "amount": -1.699,
+        "around": [
+          [
+            5.878,
+            5.743,
+            5.743,
+            5.64
+          ],
+          [
+            5.243,
+            5.169,
+            5.061,
+            4.876,
+            4.768
+          ]
+        ],
+        "budget": "onetaskgraph-cache-headroom",
+        "noise_ratio": 5.49,
+        "repository": "onetaskgraph",
+        "seen_after_commits": 12,
+        "state": "worse",
+        "still_a_change": true,
+        "suspects": [
+          "fa58067f ci: cache each crate's coverage run and keep Rust cache saves on main (#3956)"
+        ],
+        "suspects_total": 1,
+        "unit": "gigabytes"
+      },
+      {
+        "amount": -0.9356,
+        "around": [
+          [
+            6.124,
+            6.008,
+            5.915,
+            5.703
+          ],
+          [
+            5.34,
+            5.238,
+            5.13,
+            5.084,
+            4.942
+          ]
+        ],
+        "budget": "onetaskgraph-cache-headroom",
+        "noise_ratio": 5.27,
+        "repository": "onetaskgraph",
+        "seen_after_commits": 3,
+        "state": "worse",
+        "still_a_change": true,
+        "suspects": [
+          "f9be2434 chore: release v0.17.6 (#4123)"
+        ],
+        "suspects_total": 1,
+        "unit": "gigabytes"
+      },
+      {
+        "amount": 1.0,
+        "around": [
+          [
+            20.0,
+            20.0,
+            20.0,
+            20.0
+          ],
+          [
+            21.0,
+            21.0,
+            21.0,
+            21.0,
+            21.0
+          ]
+        ],
+        "budget": "live-janitor-requests-per-run",
+        "noise_ratio": 5.0,
+        "repository": "onetaskgraph",
+        "seen_after_commits": 11,
+        "state": "worse",
+        "still_a_change": true,
+        "suspects": [
+          "b2a6b232 fix(live): let the live janitor follow GitHub's canonical repository-id pagination (#4094)"
+        ],
+        "suspects_total": 1,
+        "unit": "requests"
+      },
+      {
+        "amount": 2.231,
+        "around": [
+          [
+            3.698,
+            3.583,
+            3.492,
+            3.377
+          ],
+          [
+            6.205,
+            6.208,
+            6.754,
+            6.589,
+            6.651
+          ]
+        ],
+        "budget": "onetaskgraph-cache-headroom",
+        "noise_ratio": 3.908,
+        "repository": "onetaskgraph",
+        "seen_after_commits": 4,
+        "state": "better",
+        "still_a_change": true,
+        "suspects": [
+          "56542b98 feat: name each task's location in the project graph's JSON form (#4056)"
+        ],
+        "suspects_total": 1,
+        "unit": "gigabytes"
+      },
+      {
+        "amount": -0.1277,
+        "around": [
+          [
+            0.2387,
+            0.3035,
+            0.3043,
+            0.2324
+          ],
+          [
+            0.1095,
+            0.1124,
+            0.15,
+            0.1093,
+            0.107
+          ]
+        ],
+        "budget": "unpublished-acknowledge-latency",
+        "noise_ratio": 3.308,
+        "repository": "onepipeline",
+        "seen_after_commits": 4,
+        "state": "better",
+        "still_a_change": true,
+        "suspects": [
+          "1c88b92e fix(deps): link the onevcs whose warm host-wide read answers in under a second (#1629)"
+        ],
+        "suspects_total": 1,
+        "unit": "seconds"
+      },
+      {
+        "amount": -0.1032,
+        "around": [
+          [
+            0.2015,
+            0.2565,
+            0.2545,
+            0.1985
+          ],
+          [
+            0.1019,
+            0.1146,
+            0.1293,
+            0.0982,
+            0.09709
+          ]
+        ],
+        "budget": "unpublished-host-latency",
+        "noise_ratio": 3.151,
+        "repository": "onepipeline",
+        "seen_after_commits": 4,
+        "state": "better",
+        "still_a_change": true,
+        "suspects": [
+          "1c88b92e fix(deps): link the onevcs whose warm host-wide read answers in under a second (#1629)"
+        ],
+        "suspects_total": 1,
+        "unit": "seconds"
+      },
+      {
+        "amount": -1.0,
+        "around": [
+          [
+            32.0,
+            32.0,
+            32.0,
+            32.0
+          ],
+          [
+            31.0,
+            31.0,
+            31.0,
+            31.0,
+            31.0
+          ]
+        ],
+        "budget": "github-points-per-follow-up-cycle",
+        "noise_ratio": 3.125,
+        "repository": "onetaskgraph",
+        "seen_after_commits": 4,
+        "state": "better",
+        "still_a_change": true,
+        "suspects": [
+          "772ca56c feat(comments)!: narrow listings by a projected board field and answer each commented task with its field values (#4133)"
+        ],
+        "suspects_total": 1,
+        "unit": "points"
+      },
+      {
+        "amount": -0.06655,
+        "around": [
+          [
+            0.1459,
+            0.1872,
+            0.1906,
+            0.1478
+          ],
+          [
+            0.07842,
+            0.08581,
+            0.1064,
+            0.07833,
+            0.07686
+          ]
+        ],
+        "budget": "stop-guard-unpublished-latency-host",
+        "noise_ratio": 2.771,
+        "repository": "onepipeline",
+        "seen_after_commits": 7,
+        "state": "better",
+        "still_a_change": false,
+        "suspects": [
+          "1c88b92e fix(deps): link the onevcs whose warm host-wide read answers in under a second (#1629)"
+        ],
+        "suspects_total": 1,
+        "unit": "seconds"
+      },
+      {
+        "amount": -0.514,
+        "around": [
+          [
+            6.604,
+            6.489,
+            6.393,
+            6.277
+          ],
+          [
+            6.18,
+            5.961,
+            5.997,
+            5.852,
+            5.749
+          ]
+        ],
+        "budget": "onetaskgraph-cache-headroom",
+        "noise_ratio": 2.764,
+        "repository": "onetaskgraph",
+        "seen_after_commits": 24,
+        "state": "worse",
+        "still_a_change": false,
+        "suspects": [
+          "36bcb5b1 feat: tell the request gate when every admitted request ends, answered, failed or dropped (#4080)"
+        ],
+        "suspects_total": 1,
+        "unit": "gigabytes"
+      },
+      {
+        "amount": -0.3455,
+        "around": [
+          [
+            5.74,
+            5.735,
+            5.698,
+            5.685
+          ],
+          [
+            5.646,
+            5.633,
+            5.626,
+            5.612,
+            5.587
+          ]
+        ],
+        "budget": "onepipeline-cache-headroom",
+        "noise_ratio": 2.603,
+        "repository": "onepipeline",
+        "seen_after_commits": 22,
+        "state": "worse",
+        "still_a_change": false,
+        "suspects": [
+          "c37a1340 chore: release v0.106.4 (#1520)"
+        ],
+        "suspects_total": 1,
+        "unit": "gigabytes"
+      },
+      {
+        "amount": 0.2343,
+        "around": [
+          [
+            7.687,
+            7.686,
+            7.727,
+            7.722
+          ],
+          [
+            8.074,
+            8.066,
+            8.065,
+            8.067,
+            8.065
+          ]
+        ],
+        "budget": "onepipeline-ui-cache-headroom",
+        "noise_ratio": 2.552,
+        "repository": "onepipeline-ui",
+        "seen_after_commits": 3,
+        "state": "better",
+        "still_a_change": false,
+        "suspects": [
+          "1d413f59 fix(deps)!: link the engine whose task criteria name their verifier (#905)"
+        ],
+        "suspects_total": 1,
+        "unit": "gigabytes"
+      },
+      {
+        "amount": 28.33,
+        "around": [
+          [
+            53.37,
+            82.31,
+            53.47,
+            64.16
+          ],
+          [
+            122.3,
+            114.3,
+            116.1,
+            94.38,
+            116.7
+          ]
+        ],
+        "budget": "stop-guard-unpublished-journey-time",
+        "noise_ratio": 2.068,
+        "repository": "onepipeline",
+        "seen_after_commits": 3,
+        "state": "worse",
+        "still_a_change": false,
+        "suspects": [
+          "15cc286c fix(deps): answer every unpublished read in a second, and acknowledge any branch (#1511)"
+        ],
+        "suspects_total": 1,
+        "unit": "seconds"
+      }
+    ],
+    "changes_by_method": {
+      "run": [
+        "onepipeline-ui-cache-headroom 20d92c14 x469.9",
+        "linear-cache-cost-not-above-uncached 9b88652c x54.9",
+        "github-approval-calls-points 235ac21f x15.4",
+        "human-task-projection-points 235ac21f x14.8",
+        "github-points-per-follow-up-cycle 0e8666fd x8.2",
+        "live-janitor-requests-per-run b2a6b232 x5.0"
+      ],
+      "split": [
+        "onepipeline-ui-cache-headroom 20d92c14 x469.9",
+        "linear-cache-cost-not-above-uncached 9b88652c x54.9",
+        "github-approval-calls-points 235ac21f x15.4",
+        "human-task-projection-points 235ac21f x14.8",
+        "github-points-per-follow-up-cycle 0e8666fd x5.9",
+        "onepipeline-cache-headroom cd76854c x5.8",
+        "onetaskgraph-cache-headroom fa58067f x5.5",
+        "onetaskgraph-cache-headroom f9be2434 x5.3",
+        "live-janitor-requests-per-run b2a6b232 x5.0",
+        "onetaskgraph-cache-headroom 56542b98 x3.9",
+        "unpublished-acknowledge-latency 1c88b92e x3.3",
+        "unpublished-host-latency 1c88b92e x3.2",
+        "github-points-per-follow-up-cycle 772ca56c x3.1"
+      ],
+      "window": [
+        "onepipeline-ui-cache-headroom 06fe2609 x622.8",
+        "linear-cache-cost-not-above-uncached c989e3fc x52.5",
+        "github-approval-calls-points bdac2804 x12.0",
+        "human-task-projection-points bdac2804 x11.7",
+        "github-points-per-follow-up-cycle 89bc3b46 x7.9",
+        "live-janitor-requests-per-run bc27b7ac x4.8",
+        "unpublished-acknowledge-latency 1c88b92e x3.3",
+        "unpublished-host-latency 1c88b92e x3.2"
+      ]
+    },
+    "each_measurement_follows_the_last": {
+      "check-visibility-github-quota": 0.6642,
+      "github-live-session-points": 0.4366,
+      "host-view-time": 0.4313,
+      "human-items-read-seconds": 0.1133,
+      "onepipeline-budget-report-command-seconds": -0.005534,
+      "onepipeline-cache-headroom": 0.9581,
+      "onepipeline-ci-check-time": 0.07068,
+      "onepipeline-run-results-read-seconds": 0.1088,
+      "onepipeline-status-read-seconds": 0.02688,
+      "onepipeline-transcript-read-seconds": 0.1258,
+      "onepipeline-ui-budget-report-command-seconds": 0.1063,
+      "onepipeline-ui-cache-headroom": 0.837,
+      "onepipeline-ui-ci-check-time": 0.05467,
+      "onepipeline-ui-pool-maintenance-seconds": 0.07104,
+      "onetaskgraph-budget-report-command-seconds": -0.008935,
+      "onetaskgraph-cache-headroom": 0.8723,
+      "onetaskgraph-ci-check-time": 0.07372,
+      "onetaskgraph-pool-maintenance-seconds": -0.1475,
+      "settlement-readability-latency": 0.0814,
+      "stacked-spikes-stage-time": 0.6418,
+      "stop-guard-unpublished-journey-time": 0.1802,
+      "stop-guard-unpublished-latency": 0.0303,
+      "stop-guard-unpublished-latency-10x": -0.003489,
+      "stop-guard-unpublished-latency-cold": -0.01961,
+      "stop-guard-unpublished-latency-host": 0.6984,
+      "unpublished-acknowledge-latency": 0.7621,
+      "unpublished-host-latency": 0.7359
+    },
+    "fractional_budgets_repeating_a_value_under_new_times": {
+      "onepipeline-cache-headroom": "6 of 210",
+      "onepipeline-ui-cache-headroom": "13 of 138",
+      "onetaskgraph-cache-headroom": "4 of 110",
+      "stacked-spikes-stage-time": "69 of 224"
+    },
+    "largest_ratio_reported": 1000000.0,
+    "noise_resampled_from": [
+      "onepipeline-ui-budget-report-command-seconds",
+      "onepipeline-ui-ci-check-time",
+      "onepipeline-budget-report-command-seconds",
+      "check-visibility-github-quota",
+      "host-view-time",
+      "onepipeline-ci-check-time",
+      "settlement-readability-latency",
+      "stacked-spikes-stage-time",
+      "stop-guard-unpublished-latency",
+      "stop-guard-unpublished-latency-10x",
+      "stop-guard-unpublished-latency-cold",
+      "human-items-read-seconds",
+      "onepipeline-run-results-read-seconds",
+      "onepipeline-status-read-seconds",
+      "onepipeline-transcript-read-seconds",
+      "onetaskgraph-budget-report-command-seconds",
+      "onetaskgraph-ci-check-time",
+      "github-live-session-points",
+      "onetaskgraph-pool-maintenance-seconds"
+    ],
+    "one_result": {
+      "never_or_rarely_varying": {
+        "flagged_adverse": 7,
+        "flagged_by_todays_one_deviation": 33,
+        "outside_expected_range": 15,
+        "results_judged": 4756
+      },
+      "timings_and_other_varying": {
+        "flagged_adverse": 37,
+        "flagged_by_todays_one_deviation": 733,
+        "outside_expected_range": 46,
+        "results_judged": 3700
+      }
+    },
+    "points": 9000,
+    "replays_with_the_same_times": 5,
+    "settings": {
+      "confidence=0.95": {
+        "changes": 13,
+        "lost": [],
+        "of_those_out_of_default_order": 0,
+        "of_those_with_another_size": 0,
+        "only_here": [],
+        "same_as_default": 13
+      },
+      "confidence=0.999": {
+        "changes": 13,
+        "lost": [],
+        "of_those_out_of_default_order": 0,
+        "of_those_with_another_size": 0,
+        "only_here": [],
+        "same_as_default": 13
+      },
+      "min_measurements=10": {
+        "changes": 10,
+        "lost": [
+          "onepipeline-ui-cache-headroom",
+          "onetaskgraph-cache-headroom",
+          "github-points-per-follow-up-cycle",
+          "linear-cache-cost-not-above-uncached"
+        ],
+        "of_those_out_of_default_order": 1,
+        "of_those_with_another_size": 2,
+        "only_here": [
+          "onetaskgraph-cache-headroom 3.47"
+        ],
+        "same_as_default": 9
+      },
+      "min_measurements=3": {
+        "changes": 18,
+        "lost": [],
+        "of_those_out_of_default_order": 0,
+        "of_those_with_another_size": 0,
+        "only_here": [
+          "linear-requests-per-plan-copy 35.00",
+          "linear-requests-per-plan-copy 33.33",
+          "human-item-add-github-requests 20.00",
+          "linear-asset-copy-seconds 8.90",
+          "linear-asset-copy-seconds 8.15"
+        ],
+        "same_as_default": 13
+      },
+      "min_measurements_after=2": {
+        "changes": 13,
+        "lost": [],
+        "of_those_out_of_default_order": 0,
+        "of_those_with_another_size": 0,
+        "only_here": [],
+        "same_as_default": 13
+      },
+      "min_measurements_after=5": {
+        "changes": 13,
+        "lost": [],
+        "of_those_out_of_default_order": 0,
+        "of_those_with_another_size": 0,
+        "only_here": [],
+        "same_as_default": 13
+      },
+      "min_noise_ratio=2": {
+        "changes": 30,
+        "lost": [],
+        "of_those_out_of_default_order": 1,
+        "of_those_with_another_size": 1,
+        "only_here": [
+          "onepipeline-cache-headroom 8.15",
+          "onepipeline-cache-headroom 4.85",
+          "onepipeline-cache-headroom 4.29",
+          "onepipeline-cache-headroom 4.24",
+          "onepipeline-cache-headroom 3.35",
+          "onepipeline-cache-headroom 3.25",
+          "onepipeline-ui-cache-headroom 3.17",
+          "onepipeline-cache-headroom 2.90",
+          "stop-guard-unpublished-latency-host 2.77",
+          "onetaskgraph-cache-headroom 2.76",
+          "onepipeline-ui-cache-headroom 2.51",
+          "onepipeline-cache-headroom 2.42",
+          "onepipeline-cache-headroom 2.29",
+          "onepipeline-cache-headroom 2.26",
+          "check-visibility-github-quota 2.17",
+          "stacked-spikes-stage-time 2.14",
+          "stop-guard-unpublished-journey-time 2.07"
+        ],
+        "same_as_default": 13
+      },
+      "min_noise_ratio=4": {
+        "changes": 6,
+        "lost": [
+          "onepipeline-cache-headroom",
+          "unpublished-acknowledge-latency",
+          "unpublished-host-latency",
+          "onetaskgraph-cache-headroom",
+          "onetaskgraph-cache-headroom",
+          "onetaskgraph-cache-headroom",
+          "github-points-per-follow-up-cycle"
+        ],
+        "of_those_out_of_default_order": 0,
+        "of_those_with_another_size": 2,
+        "only_here": [],
+        "same_as_default": 6
+      },
+      "noise_floor_percent=0.5": {
+        "changes": 19,
+        "lost": [],
+        "of_those_out_of_default_order": 1,
+        "of_those_with_another_size": 7,
+        "only_here": [
+          "onepipeline-ui-cache-headroom 7.70",
+          "onepipeline-ui-cache-headroom 5.49",
+          "onepipeline-ui-cache-headroom 4.29",
+          "onepipeline-ui-cache-headroom 4.24",
+          "onepipeline-ui-cache-headroom 3.69",
+          "onepipeline-ui-cache-headroom 3.34"
+        ],
+        "same_as_default": 13
+      },
+      "noise_floor_percent=3": {
+        "changes": 10,
+        "lost": [
+          "onepipeline-cache-headroom",
+          "github-points-per-follow-up-cycle",
+          "github-points-per-follow-up-cycle",
+          "live-janitor-requests-per-run"
+        ],
+        "of_those_out_of_default_order": 1,
+        "of_those_with_another_size": 5,
+        "only_here": [
+          "onepipeline-cache-headroom 4.41"
+        ],
+        "same_as_default": 9
+      }
+    },
+    "varying": 27
+  },
+  "settings": {
+    "confidence=0.95": {
+      "one_result_outside": {
+        "normal_after_100": 0.0504,
+        "normal_after_5": 0.0482,
+        "real_after_100": 0.0398,
+        "real_after_5": 0.0568
+      },
+      "shifts": {
+        "2x_at_100": {
+          "commits_until_found": [
+            5.0,
+            11.0
+          ],
+          "found": 0.0943,
+          "reported_size": [
+            1.96,
+            2.28,
+            2.62
+          ],
+          "right_commit": 0.6182,
+          "still_a_change_at_the_end": 0.0003,
+          "within_two": 0.8621
+        },
+        "3x_at_100": {
+          "commits_until_found": [
+            5.0,
+            18.0
+          ],
+          "found": 0.8136,
+          "reported_size": [
+            2.79,
+            3.1,
+            3.49
+          ],
+          "right_commit": 0.8551,
+          "still_a_change_at_the_end": 0.5334,
+          "within_two": 0.97
+        },
+        "4x_at_100": {
+          "commits_until_found": [
+            4.0,
+            6.0
+          ],
+          "found": 0.9999,
+          "reported_size": [
+            3.57,
+            4.04,
+            4.56
+          ],
+          "right_commit": 0.9468,
+          "still_a_change_at_the_end": 0.9994,
+          "within_two": 0.9911
+        },
+        "4x_at_20": {
+          "commits_until_found": [
+            6.0,
+            11.0
+          ],
+          "found": 0.9692,
+          "reported_size": [
+            3.3,
+            4.16,
+            5.54
+          ],
+          "right_commit": 0.9433,
+          "still_a_change_at_the_end": 0.9467,
+          "within_two": 0.9928
+        },
+        "6x_at_100": {
+          "commits_until_found": [
+            4.0,
+            5.0
+          ],
+          "found": 1.0,
+          "reported_size": [
+            5.39,
+            6.05,
+            6.79
+          ],
+          "right_commit": 0.9943,
+          "still_a_change_at_the_end": 1.0,
+          "within_two": 0.9996
+        }
+      },
+      "unchanged_called_changed": {
+        "drifting": [
+          0.0454,
+          0.0114
+        ],
+        "hidden-replays": [
+          0.0694,
+          0.0198
+        ],
+        "normal": [
+          0.0001,
+          0.0001
+        ],
+        "real": [
+          0.0048,
+          0.0004
+        ],
+        "skewed": [
+          0.0054,
+          0.0001
+        ],
+        "spiky": [
+          0.039,
+          0.0006
+        ],
+        "two-levels": [
+          0.0,
+          0.0
+        ]
+      }
+    },
+    "confidence=0.999": {
+      "one_result_outside": {
+        "normal_after_100": 0.0008,
+        "normal_after_5": 0.0006,
+        "real_after_100": 0.0055,
+        "real_after_5": 0.0069
+      },
+      "shifts": {
+        "2x_at_100": {
+          "commits_until_found": [
+            5.0,
+            11.0
+          ],
+          "found": 0.0943,
+          "reported_size": [
+            1.96,
+            2.28,
+            2.62
+          ],
+          "right_commit": 0.6182,
+          "still_a_change_at_the_end": 0.0003,
+          "within_two": 0.8621
+        },
+        "3x_at_100": {
+          "commits_until_found": [
+            5.0,
+            18.0
+          ],
+          "found": 0.8136,
+          "reported_size": [
+            2.79,
+            3.1,
+            3.49
+          ],
+          "right_commit": 0.8551,
+          "still_a_change_at_the_end": 0.5334,
+          "within_two": 0.97
+        },
+        "4x_at_100": {
+          "commits_until_found": [
+            4.0,
+            6.0
+          ],
+          "found": 0.9999,
+          "reported_size": [
+            3.57,
+            4.04,
+            4.56
+          ],
+          "right_commit": 0.9468,
+          "still_a_change_at_the_end": 0.9994,
+          "within_two": 0.9911
+        },
+        "4x_at_20": {
+          "commits_until_found": [
+            6.0,
+            11.0
+          ],
+          "found": 0.9692,
+          "reported_size": [
+            3.3,
+            4.16,
+            5.54
+          ],
+          "right_commit": 0.9433,
+          "still_a_change_at_the_end": 0.9467,
+          "within_two": 0.9928
+        },
+        "6x_at_100": {
+          "commits_until_found": [
+            4.0,
+            5.0
+          ],
+          "found": 1.0,
+          "reported_size": [
+            5.39,
+            6.05,
+            6.79
+          ],
+          "right_commit": 0.9943,
+          "still_a_change_at_the_end": 1.0,
+          "within_two": 0.9996
+        }
+      },
+      "unchanged_called_changed": {
+        "drifting": [
+          0.0454,
+          0.0114
+        ],
+        "hidden-replays": [
+          0.0694,
+          0.0198
+        ],
+        "normal": [
+          0.0001,
+          0.0001
+        ],
+        "real": [
+          0.0048,
+          0.0004
+        ],
+        "skewed": [
+          0.0054,
+          0.0001
+        ],
+        "spiky": [
+          0.039,
+          0.0006
+        ],
+        "two-levels": [
+          0.0,
+          0.0
+        ]
+      }
+    },
+    "defaults": {
+      "one_result_outside": {
+        "normal_after_100": 0.0035,
+        "normal_after_5": 0.0026,
+        "real_after_100": 0.0084,
+        "real_after_5": 0.0116
+      },
+      "shifts": {
+        "2x_at_100": {
+          "commits_until_found": [
+            5.0,
+            11.0
+          ],
+          "found": 0.0943,
+          "reported_size": [
+            1.96,
+            2.28,
+            2.62
+          ],
+          "right_commit": 0.6182,
+          "still_a_change_at_the_end": 0.0003,
+          "within_two": 0.8621
+        },
+        "3x_at_100": {
+          "commits_until_found": [
+            5.0,
+            18.0
+          ],
+          "found": 0.8136,
+          "reported_size": [
+            2.79,
+            3.1,
+            3.49
+          ],
+          "right_commit": 0.8551,
+          "still_a_change_at_the_end": 0.5334,
+          "within_two": 0.97
+        },
+        "4x_at_100": {
+          "commits_until_found": [
+            4.0,
+            6.0
+          ],
+          "found": 0.9999,
+          "reported_size": [
+            3.57,
+            4.04,
+            4.56
+          ],
+          "right_commit": 0.9468,
+          "still_a_change_at_the_end": 0.9994,
+          "within_two": 0.9911
+        },
+        "4x_at_20": {
+          "commits_until_found": [
+            6.0,
+            11.0
+          ],
+          "found": 0.9692,
+          "reported_size": [
+            3.3,
+            4.16,
+            5.54
+          ],
+          "right_commit": 0.9433,
+          "still_a_change_at_the_end": 0.9467,
+          "within_two": 0.9928
+        },
+        "6x_at_100": {
+          "commits_until_found": [
+            4.0,
+            5.0
+          ],
+          "found": 1.0,
+          "reported_size": [
+            5.39,
+            6.05,
+            6.79
+          ],
+          "right_commit": 0.9943,
+          "still_a_change_at_the_end": 1.0,
+          "within_two": 0.9996
+        }
+      },
+      "unchanged_called_changed": {
+        "drifting": [
+          0.0454,
+          0.0114
+        ],
+        "hidden-replays": [
+          0.0694,
+          0.0198
+        ],
+        "normal": [
+          0.0001,
+          0.0001
+        ],
+        "real": [
+          0.0048,
+          0.0004
+        ],
+        "skewed": [
+          0.0054,
+          0.0001
+        ],
+        "spiky": [
+          0.039,
+          0.0006
+        ],
+        "two-levels": [
+          0.0,
+          0.0
+        ]
+      }
+    },
+    "min_measurements=10": {
+      "one_result_outside": {
+        "normal_after_100": 0.0035,
+        "normal_after_5": 0.0026,
+        "real_after_100": 0.0084,
+        "real_after_5": 0.0116
+      },
+      "shifts": {
+        "2x_at_100": {
+          "commits_until_found": [
+            5.0,
+            11.0
+          ],
+          "found": 0.0943,
+          "reported_size": [
+            1.96,
+            2.28,
+            2.62
+          ],
+          "right_commit": 0.6182,
+          "still_a_change_at_the_end": 0.0003,
+          "within_two": 0.8621
+        },
+        "3x_at_100": {
+          "commits_until_found": [
+            5.0,
+            18.0
+          ],
+          "found": 0.8136,
+          "reported_size": [
+            2.79,
+            3.1,
+            3.49
+          ],
+          "right_commit": 0.8551,
+          "still_a_change_at_the_end": 0.5334,
+          "within_two": 0.97
+        },
+        "4x_at_100": {
+          "commits_until_found": [
+            4.0,
+            6.0
+          ],
+          "found": 0.9999,
+          "reported_size": [
+            3.57,
+            4.04,
+            4.56
+          ],
+          "right_commit": 0.9468,
+          "still_a_change_at_the_end": 0.9996,
+          "within_two": 0.9911
+        },
+        "4x_at_20": {
+          "commits_until_found": [
+            6.0,
+            11.0
+          ],
+          "found": 0.9604,
+          "reported_size": [
+            3.29,
+            4.15,
+            5.53
+          ],
+          "right_commit": 0.9422,
+          "still_a_change_at_the_end": 0.9375,
+          "within_two": 0.9931
+        },
+        "6x_at_100": {
+          "commits_until_found": [
+            4.0,
+            5.0
+          ],
+          "found": 1.0,
+          "reported_size": [
+            5.39,
+            6.05,
+            6.79
+          ],
+          "right_commit": 0.9943,
+          "still_a_change_at_the_end": 1.0,
+          "within_two": 0.9996
+        }
+      },
+      "unchanged_called_changed": {
+        "drifting": [
+          0.039,
+          0.0019
+        ],
+        "hidden-replays": [
+          0.0583,
+          0.0021
+        ],
+        "normal": [
+          0.0001,
+          0.0
+        ],
+        "real": [
+          0.0043,
+          0.0001
+        ],
+        "skewed": [
+          0.0053,
+          0.0
+        ],
+        "spiky": [
+          0.0377,
+          0.0004
+        ],
+        "two-levels": [
+          0.0,
+          0.0
+        ]
+      }
+    },
+    "min_measurements=3": {
+      "one_result_outside": {
+        "normal_after_100": 0.0035,
+        "normal_after_5": 0.0026,
+        "real_after_100": 0.0084,
+        "real_after_5": 0.0116
+      },
+      "shifts": {
+        "2x_at_100": {
+          "commits_until_found": [
+            5.0,
+            11.0
+          ],
+          "found": 0.0943,
+          "reported_size": [
+            1.96,
+            2.28,
+            2.62
+          ],
+          "right_commit": 0.6182,
+          "still_a_change_at_the_end": 0.0003,
+          "within_two": 0.8621
+        },
+        "3x_at_100": {
+          "commits_until_found": [
+            5.0,
+            18.0
+          ],
+          "found": 0.8136,
+          "reported_size": [
+            2.79,
+            3.1,
+            3.49
+          ],
+          "right_commit": 0.8551,
+          "still_a_change_at_the_end": 0.5334,
+          "within_two": 0.97
+        },
+        "4x_at_100": {
+          "commits_until_found": [
+            4.0,
+            6.0
+          ],
+          "found": 0.9999,
+          "reported_size": [
+            3.57,
+            4.04,
+            4.56
+          ],
+          "right_commit": 0.9468,
+          "still_a_change_at_the_end": 0.9994,
+          "within_two": 0.9911
+        },
+        "4x_at_20": {
+          "commits_until_found": [
+            6.0,
+            11.0
+          ],
+          "found": 0.9692,
+          "reported_size": [
+            3.3,
+            4.16,
+            5.54
+          ],
+          "right_commit": 0.9433,
+          "still_a_change_at_the_end": 0.9467,
+          "within_two": 0.9928
+        },
+        "6x_at_100": {
+          "commits_until_found": [
+            4.0,
+            5.0
+          ],
+          "found": 1.0,
+          "reported_size": [
+            5.39,
+            6.05,
+            6.79
+          ],
+          "right_commit": 0.9943,
+          "still_a_change_at_the_end": 1.0,
+          "within_two": 0.9996
+        }
+      },
+      "unchanged_called_changed": {
+        "drifting": [
+          0.0466,
+          0.0165
+        ],
+        "hidden-replays": [
+          0.0806,
+          0.0493
+        ],
+        "normal": [
+          0.0001,
+          0.0001
+        ],
+        "real": [
+          0.0053,
+          0.0026
+        ],
+        "skewed": [
+          0.0055,
+          0.0013
+        ],
+        "spiky": [
+          0.0397,
+          0.0319
+        ],
+        "two-levels": [
+          0.0,
+          0.0
+        ]
+      }
+    },
+    "min_measurements_after=2": {
+      "one_result_outside": {
+        "normal_after_100": 0.0035,
+        "normal_after_5": 0.0026,
+        "real_after_100": 0.0084,
+        "real_after_5": 0.0116
+      },
+      "shifts": {
+        "2x_at_100": {
+          "commits_until_found": [
+            5.0,
+            11.0
+          ],
+          "found": 0.1004,
+          "reported_size": [
+            1.96,
+            2.27,
+            2.61
+          ],
+          "right_commit": 0.6066,
+          "still_a_change_at_the_end": 0.0003,
+          "within_two": 0.8536
+        },
+        "3x_at_100": {
+          "commits_until_found": [
+            5.0,
+            17.0
+          ],
+          "found": 0.8166,
+          "reported_size": [
+            2.79,
+            3.1,
+            3.49
+          ],
+          "right_commit": 0.8528,
+          "still_a_change_at_the_end": 0.533,
+          "within_two": 0.9693
+        },
+        "4x_at_100": {
+          "commits_until_found": [
+            3.0,
+            5.0
+          ],
+          "found": 0.9999,
+          "reported_size": [
+            3.57,
+            4.04,
+            4.56
+          ],
+          "right_commit": 0.947,
+          "still_a_change_at_the_end": 0.9994,
+          "within_two": 0.9905
+        },
+        "4x_at_20": {
+          "commits_until_found": [
+            6.0,
+            11.0
+          ],
+          "found": 0.9692,
+          "reported_size": [
+            3.3,
+            4.16,
+            5.54
+          ],
+          "right_commit": 0.9434,
+          "still_a_change_at_the_end": 0.9467,
+          "within_two": 0.9928
+        },
+        "6x_at_100": {
+          "commits_until_found": [
+            2.0,
+            3.0
+          ],
+          "found": 1.0,
+          "reported_size": [
+            5.39,
+            6.05,
+            6.79
+          ],
+          "right_commit": 0.9927,
+          "still_a_change_at_the_end": 1.0,
+          "within_two": 0.9993
+        }
+      },
+      "unchanged_called_changed": {
+        "drifting": [
+          0.047,
+          0.0115
+        ],
+        "hidden-replays": [
+          0.0804,
+          0.0209
+        ],
+        "normal": [
+          0.0004,
+          0.0001
+        ],
+        "real": [
+          0.0225,
+          0.0007
+        ],
+        "skewed": [
+          0.0263,
+          0.0003
+        ],
+        "spiky": [
+          0.2509,
+          0.0029
+        ],
+        "two-levels": [
+          0.0,
+          0.0
+        ]
+      }
+    },
+    "min_measurements_after=5": {
+      "one_result_outside": {
+        "normal_after_100": 0.0035,
+        "normal_after_5": 0.0026,
+        "real_after_100": 0.0084,
+        "real_after_5": 0.0116
+      },
+      "shifts": {
+        "2x_at_100": {
+          "commits_until_found": [
+            8.0,
+            14.0
+          ],
+          "found": 0.0509,
+          "reported_size": [
+            2.08,
+            2.37,
+            2.68
+          ],
+          "right_commit": 0.6424,
+          "still_a_change_at_the_end": 0.0003,
+          "within_two": 0.8841
+        },
+        "3x_at_100": {
+          "commits_until_found": [
+            8.0,
+            22.0
+          ],
+          "found": 0.7894,
+          "reported_size": [
+            2.82,
+            3.11,
+            3.5
+          ],
+          "right_commit": 0.857,
+          "still_a_change_at_the_end": 0.5337,
+          "within_two": 0.971
+        },
+        "4x_at_100": {
+          "commits_until_found": [
+            7.0,
+            10.0
+          ],
+          "found": 0.9999,
+          "reported_size": [
+            3.57,
+            4.04,
+            4.56
+          ],
+          "right_commit": 0.9478,
+          "still_a_change_at_the_end": 0.9994,
+          "within_two": 0.9917
+        },
+        "4x_at_20": {
+          "commits_until_found": [
+            7.0,
+            12.0
+          ],
+          "found": 0.9691,
+          "reported_size": [
+            3.3,
+            4.16,
+            5.54
+          ],
+          "right_commit": 0.9433,
+          "still_a_change_at_the_end": 0.9467,
+          "within_two": 0.9931
+        },
+        "6x_at_100": {
+          "commits_until_found": [
+            6.0,
+            9.0
+          ],
+          "found": 1.0,
+          "reported_size": [
+            5.39,
+            6.05,
+            6.79
+          ],
+          "right_commit": 0.9965,
+          "still_a_change_at_the_end": 1.0,
+          "within_two": 0.9999
+        }
+      },
+      "unchanged_called_changed": {
+        "drifting": [
+          0.0247,
+          0.009
+        ],
+        "hidden-replays": [
+          0.0274,
+          0.0165
+        ],
+        "normal": [
+          0.0001,
+          0.0001
+        ],
+        "real": [
+          0.0006,
+          0.0001
+        ],
+        "skewed": [
+          0.0003,
+          0.0001
+        ],
+        "spiky": [
+          0.0002,
+          0.0002
+        ],
+        "two-levels": [
+          0.0,
+          0.0
+        ]
+      }
+    },
+    "min_noise_ratio=2": {
+      "one_result_outside": {
+        "normal_after_100": 0.0035,
+        "normal_after_5": 0.0026,
+        "real_after_100": 0.0084,
+        "real_after_5": 0.0116
+      },
+      "shifts": {
+        "2x_at_100": {
+          "commits_until_found": [
+            10.0,
+            28.0
+          ],
+          "found": 0.8175,
+          "reported_size": [
+            1.84,
+            2.08,
+            2.39
+          ],
+          "right_commit": 0.6302,
+          "still_a_change_at_the_end": 0.5392,
+          "within_two": 0.8654
+        },
+        "3x_at_100": {
+          "commits_until_found": [
+            5.0,
+            9.0
+          ],
+          "found": 1.0,
+          "reported_size": [
+            2.66,
+            3.03,
+            3.46
+          ],
+          "right_commit": 0.8414,
+          "still_a_change_at_the_end": 0.9997,
+          "within_two": 0.9601
+        },
+        "4x_at_100": {
+          "commits_until_found": [
+            4.0,
+            6.0
+          ],
+          "found": 1.0,
+          "reported_size": [
+            3.57,
+            4.04,
+            4.56
+          ],
+          "right_commit": 0.9447,
+          "still_a_change_at_the_end": 0.9996,
+          "within_two": 0.9901
+        },
+        "4x_at_20": {
+          "commits_until_found": [
+            6.0,
+            12.0
+          ],
+          "found": 1.0,
+          "reported_size": [
+            3.21,
+            4.12,
+            5.52
+          ],
+          "right_commit": 0.9419,
+          "still_a_change_at_the_end": 1.0,
+          "within_two": 0.9925
+        },
+        "6x_at_100": {
+          "commits_until_found": [
+            4.0,
+            5.0
+          ],
+          "found": 1.0,
+          "reported_size": [
+            5.39,
+            6.05,
+            6.79
+          ],
+          "right_commit": 0.9943,
+          "still_a_change_at_the_end": 1.0,
+          "within_two": 0.9996
+        }
+      },
+      "unchanged_called_changed": {
+        "drifting": [
+          0.1577,
+          0.0706
+        ],
+        "hidden-replays": [
+          0.1385,
+          0.0644
+        ],
+        "normal": [
+          0.0004,
+          0.0001
+        ],
+        "real": [
+          0.0069,
+          0.0011
+        ],
+        "skewed": [
+          0.0078,
+          0.0005
+        ],
+        "spiky": [
+          0.0405,
+          0.003
+        ],
+        "two-levels": [
+          0.0,
+          0.0
+        ]
+      }
+    },
+    "min_noise_ratio=4": {
+      "one_result_outside": {
+        "normal_after_100": 0.0035,
+        "normal_after_5": 0.0026,
+        "real_after_100": 0.0084,
+        "real_after_5": 0.0116
+      },
+      "shifts": {
+        "2x_at_100": {
+          "commits_until_found": [
+            5.0,
+            8.0
+          ],
+          "found": 0.0033,
+          "reported_size": [
+            2.08,
+            2.42,
+            2.74
+          ],
+          "right_commit": 0.5455,
+          "still_a_change_at_the_end": 0.0,
+          "within_two": 0.7879
+        },
+        "3x_at_100": {
+          "commits_until_found": [
+            4.0,
+            10.0
+          ],
+          "found": 0.1155,
+          "reported_size": [
+            3.0,
+            3.39,
+            3.8
+          ],
+          "right_commit": 0.8571,
+          "still_a_change_at_the_end": 0.0037,
+          "within_two": 0.9749
+        },
+        "4x_at_100": {
+          "commits_until_found": [
+            4.0,
+            15.0
+          ],
+          "found": 0.791,
+          "reported_size": [
+            3.76,
+            4.14,
+            4.62
+          ],
+          "right_commit": 0.9568,
+          "still_a_change_at_the_end": 0.5307,
+          "within_two": 0.9952
+        },
+        "4x_at_20": {
+          "commits_until_found": [
+            5.0,
+            13.0
+          ],
+          "found": 0.6883,
+          "reported_size": [
+            3.83,
+            4.49,
+            5.8
+          ],
+          "right_commit": 0.9486,
+          "still_a_change_at_the_end": 0.5556,
+          "within_two": 0.9936
+        },
+        "6x_at_100": {
+          "commits_until_found": [
+            4.0,
+            5.0
+          ],
+          "found": 1.0,
+          "reported_size": [
+            5.39,
+            6.05,
+            6.79
+          ],
+          "right_commit": 0.9948,
+          "still_a_change_at_the_end": 1.0,
+          "within_two": 0.9997
+        }
+      },
+      "unchanged_called_changed": {
+        "drifting": [
+          0.0089,
+          0.0018
+        ],
+        "hidden-replays": [
+          0.0228,
+          0.0077
+        ],
+        "normal": [
+          0.0001,
+          0.0001
+        ],
+        "real": [
+          0.0024,
+          0.0001
+        ],
+        "skewed": [
+          0.0008,
+          0.0001
+        ],
+        "spiky": [
+          0.0166,
+          0.0001
+        ],
+        "two-levels": [
+          0.0,
+          0.0
+        ]
+      }
+    },
+    "noise_floor_percent=0.5": {
+      "one_result_outside": {
+        "normal_after_100": 0.0035,
+        "normal_after_5": 0.0029,
+        "real_after_100": 0.0084,
+        "real_after_5": 0.0141
+      },
+      "shifts": {
+        "2x_at_100": {
+          "commits_until_found": [
+            5.0,
+            11.0
+          ],
+          "found": 0.0943,
+          "reported_size": [
+            1.96,
+            2.28,
+            2.62
+          ],
+          "right_commit": 0.6182,
+          "still_a_change_at_the_end": 0.0003,
+          "within_two": 0.8621
+        },
+        "3x_at_100": {
+          "commits_until_found": [
+            5.0,
+            18.0
+          ],
+          "found": 0.8136,
+          "reported_size": [
+            2.79,
+            3.1,
+            3.49
+          ],
+          "right_commit": 0.8551,
+          "still_a_change_at_the_end": 0.5334,
+          "within_two": 0.97
+        },
+        "4x_at_100": {
+          "commits_until_found": [
+            4.0,
+            6.0
+          ],
+          "found": 0.9999,
+          "reported_size": [
+            3.57,
+            4.04,
+            4.56
+          ],
+          "right_commit": 0.9468,
+          "still_a_change_at_the_end": 0.9994,
+          "within_two": 0.9911
+        },
+        "4x_at_20": {
+          "commits_until_found": [
+            6.0,
+            11.0
+          ],
+          "found": 0.9692,
+          "reported_size": [
+            3.3,
+            4.16,
+            5.54
+          ],
+          "right_commit": 0.9433,
+          "still_a_change_at_the_end": 0.9467,
+          "within_two": 0.9928
+        },
+        "6x_at_100": {
+          "commits_until_found": [
+            4.0,
+            5.0
+          ],
+          "found": 1.0,
+          "reported_size": [
+            5.39,
+            6.05,
+            6.79
+          ],
+          "right_commit": 0.9943,
+          "still_a_change_at_the_end": 1.0,
+          "within_two": 0.9996
+        }
+      },
+      "unchanged_called_changed": {
+        "drifting": [
+          0.0454,
+          0.0114
+        ],
+        "hidden-replays": [
+          0.0723,
+          0.0227
+        ],
+        "normal": [
+          0.0001,
+          0.0001
+        ],
+        "real": [
+          0.005,
+          0.0006
+        ],
+        "skewed": [
+          0.0054,
+          0.0001
+        ],
+        "spiky": [
+          0.039,
+          0.0036
+        ],
+        "two-levels": [
+          0.0,
+          0.0
+        ]
+      }
+    },
+    "noise_floor_percent=3": {
+      "one_result_outside": {
+        "normal_after_100": 0.0035,
+        "normal_after_5": 0.0,
+        "real_after_100": 0.0078,
+        "real_after_5": 0.0019
+      },
+      "shifts": {
+        "2x_at_100": {
+          "commits_until_found": [
+            5.0,
+            11.0
+          ],
+          "found": 0.0943,
+          "reported_size": [
+            1.96,
+            2.28,
+            2.62
+          ],
+          "right_commit": 0.6182,
+          "still_a_change_at_the_end": 0.0003,
+          "within_two": 0.8621
+        },
+        "3x_at_100": {
+          "commits_until_found": [
+            5.0,
+            18.0
+          ],
+          "found": 0.8136,
+          "reported_size": [
+            2.79,
+            3.1,
+            3.49
+          ],
+          "right_commit": 0.8551,
+          "still_a_change_at_the_end": 0.5334,
+          "within_two": 0.97
+        },
+        "4x_at_100": {
+          "commits_until_found": [
+            4.0,
+            6.0
+          ],
+          "found": 0.9999,
+          "reported_size": [
+            3.57,
+            4.04,
+            4.56
+          ],
+          "right_commit": 0.9468,
+          "still_a_change_at_the_end": 0.9994,
+          "within_two": 0.9911
+        },
+        "4x_at_20": {
+          "commits_until_found": [
+            6.0,
+            11.0
+          ],
+          "found": 0.9692,
+          "reported_size": [
+            3.3,
+            4.16,
+            5.54
+          ],
+          "right_commit": 0.9433,
+          "still_a_change_at_the_end": 0.9467,
+          "within_two": 0.9928
+        },
+        "6x_at_100": {
+          "commits_until_found": [
+            4.0,
+            5.0
+          ],
+          "found": 1.0,
+          "reported_size": [
+            5.39,
+            6.05,
+            6.79
+          ],
+          "right_commit": 0.9943,
+          "still_a_change_at_the_end": 1.0,
+          "within_two": 0.9996
+        }
+      },
+      "unchanged_called_changed": {
+        "drifting": [
+          0.0377,
+          0.0078
+        ],
+        "hidden-replays": [
+          0.0521,
+          0.0107
+        ],
+        "normal": [
+          0.0,
+          0.0
+        ],
+        "real": [
+          0.0033,
+          0.0
+        ],
+        "skewed": [
+          0.0053,
+          0.0001
+        ],
+        "spiky": [
+          0.0376,
+          0.0004
+        ],
+        "two-levels": [
+          0.0,
+          0.0
+        ]
+      }
+    }
+  }
+}
