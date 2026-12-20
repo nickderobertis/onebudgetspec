@@ -525,12 +525,13 @@ def check_subjects(
         raise TypeError(
             f"recursive and over_only must be True or False, not {recursive!r}, {over_only!r}"
         )
-    if isinstance(subjects, Subjects):
-        document = subjects.model_dump_json(exclude_none=True).encode()
-    elif isinstance(subjects, Mapping):
-        document = json.dumps(subjects).encode()
-    else:
-        raise TypeError(f"subjects must be a Subjects or a mapping, not {subjects!r}")
+    match subjects:
+        case Subjects():
+            document = subjects.model_dump_json(exclude_none=True).encode()
+        case Mapping():
+            document = json.dumps(subjects).encode()
+        case _:
+            raise TypeError(f"subjects must be a Subjects or a mapping, not {subjects!r}")
     args = [
         "check",
         "--json",

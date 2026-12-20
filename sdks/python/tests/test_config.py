@@ -7,6 +7,7 @@ and a value out of range are refused naming the key and the layer.
 """
 
 import json
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
@@ -19,25 +20,28 @@ from onebudgetspec_sdk import ConfigShow, OnebudgetspecError, check, config_show
 Layer = Literal["flag", "environment", "project", "user", "default"]
 
 
-def _stated(
-    flag: float, environment: float, project: float, user: float, default: float
-) -> dict[Layer, float]:
-    return {
-        "flag": flag,
-        "environment": environment,
-        "project": project,
-        "user": user,
-        "default": default,
-    }
+@dataclass(frozen=True)
+class Stated:
+    """What each layer states for one key; the default's is the one in force alone."""
+
+    flag: float
+    environment: float
+    project: float
+    user: float
+    default: float
+
+    def at(self, layer: Layer) -> float:
+        """The value ``layer`` states."""
+        return getattr(self, layer)
 
 
-#: Each key, and what each layer states for it; the default's is the one in force alone.
-KEYS: dict[str, dict[Layer, float]] = {
-    "min_noise_ratio": _stated(flag=6, environment=5.5, project=4.5, user=3.5, default=3),
-    "confidence": _stated(flag=0.9, environment=0.95, project=0.98, user=0.99, default=0.997),
-    "min_measurements": _stated(flag=9, environment=8, project=7, user=6, default=5),
-    "min_measurements_after": _stated(flag=8, environment=7, project=6, user=4, default=3),
-    "noise_floor_percent": _stated(flag=5, environment=4, project=3, user=2, default=1),
+#: Each key, and what each layer states for it.
+KEYS: dict[str, Stated] = {
+    "min_noise_ratio": Stated(flag=6, environment=5.5, project=4.5, user=3.5, default=3),
+    "confidence": Stated(flag=0.9, environment=0.95, project=0.98, user=0.99, default=0.997),
+    "min_measurements": Stated(flag=9, environment=8, project=7, user=6, default=5),
+    "min_measurements_after": Stated(flag=8, environment=7, project=6, user=4, default=3),
+    "noise_floor_percent": Stated(flag=5, environment=4, project=3, user=2, default=1),
 }
 
 
@@ -66,7 +70,7 @@ def _write(path: Path, text: str) -> Path:
 def _file(path: Path, layer: Layer) -> Path:
     return _write(
         path,
-        "analysis:\n" + "".join(f"  {key}: {values[layer]}\n" for key, values in KEYS.items()),
+        "analysis:\n" + "".join(f"  {key}: {values.at(layer)}\n" for key, values in KEYS.items()),
     )
 
 
@@ -99,19 +103,19 @@ def _assert_from(shown: ConfigShow, layer: Layer) -> None:
     for key, values in KEYS.items():
         setting = getattr(shown.analysis, key)
         assert (setting.value, setting.layer, setting.name) == (
-            values[layer],
+            values.at(layer),
             layer,
             names[layer](key),
         ), key
 
 
 def _flags() -> dict[str, float]:
-    return {f"analysis.{key}": values["flag"] for key, values in KEYS.items()}
+    return {f"analysis.{key}": values.flag for key, values in KEYS.items()}
 
 
 def _environment(monkeypatch: pytest.MonkeyPatch) -> None:
     for key, values in KEYS.items():
-        monkeypatch.setenv(_variable(key), str(values["environment"]))
+        monkeypatch.setenv(_variable(key), str(values.environment))
 
 
 def test_each_layer_alone_is_the_one_in_force(
