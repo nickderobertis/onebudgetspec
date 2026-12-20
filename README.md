@@ -10,7 +10,8 @@ Python and TypeScript SDKs released beside them at the same version (see [SDKs](
 ## Principles
 
 - **Measure once.** Each selected budget's command runs exactly once per check. There is
-  no retry, repeat or sampling.
+  no retry or repeat. A measurement that takes several samples itself hands them over beside
+  its one judged value (see [Samples, times and links](#samples-times-and-links)).
 - **Report actual, budget and headroom.** Every result carries all three, so even a result
   within budget shows how close it came.
 - **Record host conditions beside each result.** The load average, CPU count, available
@@ -51,9 +52,22 @@ budgets:
     direction: max     # max: within when actual <= threshold; min: within when actual >= threshold
     threshold: 1800    # finite and non-negative
     timeout_seconds: 3600  # optional; past it the measurement is an error
+    link: {url: "https://ci.example.test/gate", label: Gate runs}  # optional; http or https
+  - id: free-cache-gib
+    measure: reported
+    command: ["node", "scripts/free-cache.mjs"]
+    unit: gib
+    direction: min
+    threshold: 20
+    commit_related: false  # optional, default true: no commit causes this figure
 ```
 
-Unknown keys are refused at every level, naming the key and the file.
+Unknown keys are refused at every level, naming the key and the file. A budget's `link`
+opens something other than its commit and time, such as a dashboard or a report: an http or
+https `url` of at most 2,048 characters and a `label` of at most 40. Any other address is
+refused, naming the budget and the scheme. `commit_related: false` marks a figure that no
+commit causes, such as the free cache space of the host it runs on. Earlier releases refuse both
+keys.
 
 A `command` is an argv run with no shell, from the directory holding its file; a program
 named by a relative path with more than one component is found from that directory too. On
@@ -73,10 +87,13 @@ sets `ONEBUDGETSPEC_RESULT` to the path of a fresh, empty file, and the command 
 JSON object there and exits 0:
 
 ```json
-{"value": 1395.0, "detail": "optional text", "conditions": {"runner": "large"}}
+{"value": 1395.0, "detail": "optional text", "conditions": {"runner": "large"},
+ "samples": [1410.0, 1380.0, 1395.0], "measured_at": "2026-03-04T05:06:07Z",
+ "link": {"url": "https://dashboards.example.test/p95", "label": "Dashboard"}}
 ```
 
-`detail` and `conditions` are optional. A `reported` command that exits 0 having written
+`detail`, `conditions`, `samples`, `measured_at` and `link` are optional (see
+[Samples, times and links](#samples-times-and-links)). A `reported` command that exits 0 having written
 nothing, only whitespace, text that is not JSON, or an object without a numeric `value` gets
 verdict `error`, and that result's `id` names the budget, so a measurement need not check
 that it wrote its result. Returned conditions are recorded in that result's
@@ -115,16 +132,18 @@ Each SDK writes a `reported` result for a measurement written in its language:
 
 | SDK | Reporter |
 | --- | --- |
-| Rust | `onebudgetspec_core::report(value: f64, detail: Option<&str>) -> std::io::Result<bool>` |
-| Python | `onebudgetspec_sdk.report(value: float, detail: str \| None = None) -> bool` |
-| TypeScript | `report(value: number, detail?: string): boolean` from `@onebudgetspec/sdk`, synchronous |
+| Rust | `onebudgetspec_core::report(value: f64, detail: Option<&str>) -> std::io::Result<bool>`, or `Report::new(value).detail(..).samples(..).measured_at(..).link(url, label).send()` |
+| Python | `onebudgetspec_sdk.report(value: float, detail: str \| None = None, *, samples=None, measured_at=None, link=None) -> bool` |
+| TypeScript | `report(value: number, detail?: string, {samples?, measuredAt?, link?}): boolean` from `@onebudgetspec/sdk`, synchronous |
 
 When `ONEBUDGETSPEC_RESULT` is set and non-empty, each replaces the contents of the file it
 names with one JSON object, `{"value": value}` plus `"detail": detail` when a detail is
-given, and returns true. When it is unset or empty, each writes nothing and returns false,
+given and each of `samples`, `measured_at` and `link` that is given, and returns true. Called
+with a value and a detail alone, each writes exactly what earlier releases wrote. When it is unset or empty, each writes nothing and returns false,
 so a test that measures behaves the same outside a check. A non-finite value is refused
-without writing anything: Rust returns an `Err` of kind `InvalidInput`, Python raises
-`ValueError` and TypeScript throws `RangeError`. A failed write is Rust's `Err`, Python's
+without writing anything, and so are a non-finite sample, a time without a timezone and a
+link that is not http or https, named by its scheme: Rust returns an `Err` of kind
+`InvalidInput`, Python raises `ValueError` and TypeScript throws `RangeError`. A failed write is Rust's `Err`, Python's
 `OSError` or a thrown error in TypeScript. No reporter reads a budgets file or compares the
 value with a threshold: `onebudgetspec check` is the only judge. A command that returns
 `conditions` writes its result itself, as above.
@@ -135,21 +154,67 @@ from onebudgetspec_sdk import report
 report(len(recorded_requests), detail="one sync of the recorded fixture")
 ```
 
+### Samples, times and links
+
+A `reported` result may carry `samples`, every sample the measurement took, in its order,
+such as the repeated runs a benchmark already makes. `value` stays the one figure judged,
+whatever the samples say; it is the command's to choose, as a median or a best run. Every
+sample is kept in the report, so another summary of them can be drawn later without
+measuring again. onebudgetspec itself still runs each command once. A measurement's *sample
+range* is its smallest to its largest sample; it says nothing about how the samples are
+distributed.
+
+A command that reads recorded telemetry, such as an analysis of what a test wrote, starts and
+ends when it reads, and a build cache that replays the test replays the telemetry too, so its
+`started_at` and `ended_at` cannot show when the figure was really taken. Such a command
+states `measured_at`, the RFC 3339 time the figure was taken.
+
+`link` is `{"url", "label"}`, an http or https address of this measurement's own, such as
+the run of a tool that measured it; it wins over the budget's `link`. Where neither gives
+one, there is none. A result without any of them is written exactly as earlier releases
+wrote it. Earlier releases refuse a result that has them; in this one, the Rust SDK's
+`CheckReport` reads it and leaves them out, and `onebudgetspec_core::measured` keeps them.
+
+### Figures measured elsewhere
+
+`onebudgetspec record [PATH]... --figures FILE|- [--save-results OUT]` turns figures taken
+by another tool into the ordinary check report against the budgets file, running no command,
+so a custom measurement enters a saved report the same way a checked one does:
+
+```json
+{"figures": [{"id": "lighthouse-score", "value": 91, "samples": [90, 93, 91],
+  "measured_at": "2026-03-04T05:06:07Z",
+  "link": {"url": "https://lighthouse.example.test/run/1", "label": "Lighthouse"},
+  "detail": "median of 3"}]}
+```
+
+Each figure is judged against the budget with its `id` exactly as `check` judges a measured
+value, and printed and saved as `check`'s report is, in file order, with its exit status. A
+figure naming no budget, a second figure for one budget, a value or sample that is not a
+finite number, a time that is not RFC 3339 and a link that is not http or https are each
+refused with `2`, naming the figure, and nothing is recorded. The Rust SDK records the same
+with `SelectedBudgets::record_measured`, the SDKs with `record`. The document is the
+`figures` root of `onebudgetspec schema`.
 ## The command line
 
 ```sh
 onebudgetspec check [PATH]... [--id ID]... [--label LABEL]... [--exclude-label LABEL]... [--recursive] [--save-results FILE] [--stream-output | --still-measuring-every SECONDS]
 onebudgetspec check --subjects FILE|- [--id ID]... [--label LABEL]... [--exclude-label LABEL]... [--recursive] [--over-only] [--stream-output | --still-measuring-every SECONDS]
 onebudgetspec report --input FILE [--reporter PROGRAM --destination D --key K]
+onebudgetspec record [PATH]... [--recursive] --figures FILE|- [--save-results FILE]
 onebudgetspec validate [PATH]... [--recursive]
 onebudgetspec list [PATH]... [--id ID]... [--label LABEL]... [--exclude-label LABEL]... [--recursive]
+onebudgetspec config show
 onebudgetspec schema
 ```
+
+Every verb also takes `--set PATH=VALUE` (repeatable) and `--config FILE` (see
+[Settings](#settings)).
 
 With no PATH, `./budgets.yaml` is read. `--recursive` searches a directory for files named
 `budgets.yaml`, honouring `.gitignore`. Every verb takes `--output text|json` (`--json` for
 short). `schema` prints the JSON Schema bundle for the budgets file, the reports, the
-subjects document and its answer.
+subjects document and its answer, the figures document and `config show`'s answer.
 
 Text output opens with the verdict, then every `over` and `error` budget with its value, its
 limit with direction and how far over it is, or its error, before anything else. One block
@@ -250,7 +315,10 @@ document. An unanswered subject holds no result, so it changes none of them.
 
 A saved `BudgetRun` may carry `result_notes`, a list of `{file, id, note}` with at most one
 note per catalog budget. A note naming no catalog budget or holding only whitespace makes
-the run invalid.
+the run invalid. It may also carry `analysis`, the [settings](#settings) its project file
+stated when it measured (the file `--config` names, where one is given); a flag, a variable
+and the user file are never saved in it. Its catalog's budgets carry their `commit_related`
+and `link`, and its results their `samples`, `measured_at` and `link`, each only where given.
 
 `onebudgetspec report --input FILE` prints a saved comparison as plain text for a log, with
 no Markdown, HTML or terminal escapes (`onebudgetspec_core::render_text` gives the same
@@ -307,6 +375,60 @@ The npm launcher adds three of its own, each with the reason on stderr: `64` on 
 no carrier is published for (Intel macOS among them, said so by name), `69` when the carrier package is missing or its binary
 cannot run, and `70` when the binary was ended by a signal.
 
+## Settings
+
+Each setting takes its value from the first layer that states it:
+
+1. **A flag**: `--set PATH=VALUE`, repeatable, as `--set analysis.min_noise_ratio=4`; the
+   later of two for one path wins.
+2. **The environment**: `ONEBUDGETSPEC_` and the path in capitals, its segments joined by two
+   underscores, as `ONEBUDGETSPEC_ANALYSIS__MIN_NOISE_RATIO=4`. An empty variable counts as
+   unset.
+3. **The project file**: the nearest `onebudgetspec.yaml` from the working directory up.
+4. **The user file**: `onebudgetspec/config.yaml` in the user's configuration directory:
+   `$XDG_CONFIG_HOME` where it is set to an absolute path, else `%APPDATA%` on Windows,
+   `~/Library/Application Support` on macOS and `~/.config` elsewhere.
+5. **The default.**
+
+```yaml title="onebudgetspec.yaml"
+analysis:
+  min_noise_ratio: 4
+  min_measurements: 8
+```
+
+Mappings merge key by key; a list or single value is replaced whole. A flag's or variable's
+value is read as YAML, so `--set 'analysis={confidence: 0.99, min_measurements: 8}'` sets
+two keys. `--config FILE`, else `ONEBUDGETSPEC_CONFIG`, names one file read in place of both
+files, as the project layer. Every verb resolves the settings before it does anything else,
+and an unknown key, a wrong type or a value out of range is refused with `2`, naming the key
+and the flag, variable or file that set it. `ONEBUDGETSPEC_RESULT`, `_BUDGET_ID`, `_BIN`,
+`_PYTHON` and `ONEBUDGETSPEC_CACHE_DIR` are not settings and keep their own meaning, and an
+`ONEBUDGETSPEC_` variable whose name holds no `__` and names no section is not read as one.
+
+`onebudgetspec config show` prints every key, its value and where it came from (`--json`:
+the `config-show` root, each key `{value, layer, name?}`, `layer` one of `flag`,
+`environment`, `project`, `user` and `default`, and `name` the flag's path, the variable or
+the file's name):
+
+```text
+analysis.min_noise_ratio = 4 (project: onebudgetspec.yaml)
+analysis.confidence = 0.997 (default)
+analysis.min_measurements = 8 (flag: analysis.min_measurements)
+analysis.min_measurements_after = 3 (default)
+analysis.noise_floor_percent = 1 (default)
+```
+
+The `analysis` section holds the numbers a repository's budget history is judged by. They
+apply to every budget of the repository; no budget overrides them.
+
+| Key | Default | Meaning | Can it move a rank? |
+| --- | --- | --- | --- |
+| `min_noise_ratio` | 3 | smallest shift, in multiples of noise; above 0 | yes, by where a step is found |
+| `confidence` | 0.997 | of the expected range; between 0 and 1 | no |
+| `min_measurements` | 5 | distinct measurements before a budget has a baseline; at least 2 | yes, by where a step is found |
+| `min_measurements_after` | 3 | distinct measurements on the new side of a shift; at least 2 | yes, by where a step is found |
+| `noise_floor_percent` | 1 | least noise, as a percentage of the mean; above 0 | yes, it divides the change of a budget at the floor |
+
 ## SDKs
 
 Three SDKs, released at the binary's version. The Rust SDK is the engine itself; the Python
@@ -318,9 +440,9 @@ from it.
 | --- | --- | --- | --- |
 | Package | `onebudgetspec-core` (crates.io) | `onebudgetspec-sdk` (PyPI), imported as `onebudgetspec_sdk` | `@onebudgetspec/sdk` (npm) |
 | Install | `cargo add onebudgetspec-core` | `pip install onebudgetspec-sdk`, which installs `onebudgetspec-cli` at the same version | `npm install @onebudgetspec/sdk`, which installs its optional dependency `@onebudgetspec/cli` at the same version |
-| Calls | `load(paths, recursive)`, then `.select(&Selection)` and `.check()` or `.list_report()`, or `.all().list_report()` to validate; `Subjects::from_json(bytes)`, then `check_subjects(&subjects, &Selection, recursive) -> SubjectsReport`; `.check_with(CommandOutput)` and `check_subjects_with(..., CommandOutput)` to capture commands' output as the CLI does, returning the tails kept beside the report (`.check()` and `check_subjects` stream it); `compare`, `render_text` and `render_markdown` over saved comparisons; `schema_bundle()`; `report(value, detail)` | `check(paths=None, ids=None, labels=None, exclude_labels=None, recursive=False, cwd=None) -> CheckReport`, `check_subjects(subjects, ids=None, labels=None, exclude_labels=None, recursive=False, over_only=False, cwd=None) -> SubjectsReport`, `validate(paths=None, recursive=False, cwd=None) -> ListReport`, `list_budgets(...)` with `check`'s arguments `-> ListReport`, `schema() -> dict`; `report(value, detail=None) -> bool`, which runs no binary | `check({paths, ids, labels, excludeLabels, recursive, cwd})`, `checkSubjects({subjects, ids, labels, excludeLabels, recursive, overOnly, cwd})`, `validate({paths, recursive, cwd})`, `listBudgets({paths, ids, labels, excludeLabels, recursive, cwd})`, `schema()`, each a promise of the generated type; `report(value, detail)`, synchronous, which runs no binary |
+| Calls | `load(paths, recursive)`, then `.select(&Selection)` and `.check()` or `.list_report()`, or `.all().list_report()` to validate; `Subjects::from_json(bytes)`, then `check_subjects(&subjects, &Selection, recursive) -> SubjectsReport`; `.check_with(CommandOutput)` and `check_subjects_with(..., CommandOutput)` to capture commands' output as the CLI does, returning the tails kept beside the report (`.check()` and `check_subjects` stream it); `.check_measured(CommandOutput)` and `.list_measured()`, which keep what results and budgets carry beyond today's types (`onebudgetspec_core::measured`: `MeasuredReport`, `MeasuredList`, `MeasuredRun`), and `.record_measured(&[Figure])`; `config::resolve(&Sources)`; `compare`, `render_text` and `render_markdown` over saved comparisons; `schema_bundle()`; `report(value, detail)` and `Report` | `check(paths=None, ids=None, labels=None, exclude_labels=None, recursive=False, cwd=None) -> CheckReport`, `check_subjects(subjects, ids=None, labels=None, exclude_labels=None, recursive=False, over_only=False, cwd=None) -> SubjectsReport`, `validate(paths=None, recursive=False, cwd=None) -> ListReport`, `list_budgets(...)` with `check`'s arguments `-> ListReport`, `record(figures, paths=None, recursive=False, cwd=None, *, save_results=None) -> CheckReport`, `config_show(cwd=None) -> ConfigShow`, `schema() -> dict`, each also taking `config=` and `set=` (a mapping of dotted paths to values), and `check` `save_results=`; `report(value, detail=None, *, samples=None, measured_at=None, link=None) -> bool`, which runs no binary | `check({paths, ids, labels, excludeLabels, recursive, cwd})`, `checkSubjects({subjects, ids, labels, excludeLabels, recursive, overOnly, cwd})`, `validate({paths, recursive, cwd})`, `listBudgets({paths, ids, labels, excludeLabels, recursive, cwd})`, `record({figures, paths, recursive, cwd, saveResults})`, `configShow({cwd})`, `schema()`, each a promise of the generated type and each also taking `config` and `set`, and `check` `saveResults`; `report(value, detail, {samples, measuredAt, link})`, synchronous, which runs no binary |
 | Binary | none: it measures in process | the `binary=` argument, then `ONEBUDGETSPEC_BIN`, then the `onebudgetspec` the `onebudgetspec-cli` wheel installed (`Scripts\onebudgetspec.exe` on Windows), then `onebudgetspec` on `PATH` (`onebudgetspec.exe` on Windows) | the `binary` option, then `ONEBUDGETSPEC_BIN`, then the launcher of the resolved `@onebudgetspec/cli` package |
-| Tests and journeys it owes | `crates/onebudgetspec-core/tests/api.rs`, `crates/onebudgetspec-core/tests/schema.rs`, `crates/onebudgetspec-core/tests/subjects.rs` (`check_subjects`), `crates/onebudgetspec-core/tests/render_text.rs` (`render_text`), and every CLI journey and conformance case, which drive it through the binary; `crates/onebudgetspec-e2e/tests/journeys/rust_report.rs` (`report`) | `sdks/python/tests/test_conformance.py` (every conformance case through `check`, `list_budgets` and `validate`), `sdks/python/tests/test_binary.py` (resolution order and refusals), `sdks/python/tests/test_generate.py` (the model generator), `sdks/python/tests/test_report.py` (`report`), `sdks/python/tests/test_subjects.py` (`check_subjects`), and the packaging journey `crates/onebudgetspec-packaging-e2e/tests/packaging/sdk_python.rs` | `sdks/typescript/tests/conformance.test.ts`, `sdks/typescript/tests/binary.test.ts`, `sdks/typescript/tests/errors.test.ts`, `sdks/typescript/tests/generator.test.ts`, `sdks/typescript/tests/report.test.ts` and `sdks/typescript/tests/subjects.test.ts` (the same concerns), and the packaging journey `crates/onebudgetspec-packaging-e2e/tests/packaging/sdk_typescript.rs` |
+| Tests and journeys it owes | `crates/onebudgetspec-core/tests/api.rs`, `crates/onebudgetspec-core/tests/schema.rs`, `crates/onebudgetspec-core/tests/subjects.rs` (`check_subjects`), `crates/onebudgetspec-core/tests/render_text.rs` (`render_text`), `crates/onebudgetspec-core/tests/measured.rs` and `crates/onebudgetspec-core/tests/config.rs`, and every CLI journey and conformance case, which drive it through the binary; `crates/onebudgetspec-e2e/tests/journeys/rust_report.rs` (`report`), `sample_reporting.rs` (`Report`), `record.rs` (`record_measured`), `configuration.rs` (`config::resolve`) and `compatibility.rs` (a 0.3.0 program built against this tree) | `sdks/python/tests/test_conformance.py` (every conformance case through `check`, `list_budgets` and `validate`), `sdks/python/tests/test_binary.py` (resolution order and refusals), `sdks/python/tests/test_generate.py` (the model generator), `sdks/python/tests/test_report.py` (`report`), `sdks/python/tests/test_subjects.py` (`check_subjects`), `sdks/python/tests/test_record.py` (`record`), `sdks/python/tests/test_config.py` (`config_show`), and the packaging journey `crates/onebudgetspec-packaging-e2e/tests/packaging/sdk_python.rs` | `sdks/typescript/tests/conformance.test.ts`, `sdks/typescript/tests/binary.test.ts`, `sdks/typescript/tests/errors.test.ts`, `sdks/typescript/tests/generator.test.ts`, `sdks/typescript/tests/report.test.ts`, `sdks/typescript/tests/subjects.test.ts`, `sdks/typescript/tests/record.test.ts` and `sdks/typescript/tests/config.test.ts` (the same concerns), and the packaging journey `crates/onebudgetspec-packaging-e2e/tests/packaging/sdk_typescript.rs` |
 
 In Python and TypeScript, exit statuses `0`, `1` and `3` return the report, since the
 verdicts are in it; status `2` (an invalid invocation or budgets file) raises
