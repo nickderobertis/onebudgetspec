@@ -6,7 +6,8 @@
 //! a repeated budget, a sample that is not a number, a malformed time and a link that is not
 //! http or https are refused by name with 2, writing nothing; so is a non-finite value, which
 //! only the Rust program can hold. A figure without the optional members records the result
-//! 0.3.0 would have written.
+//! 0.3.0 would have written. A report that cannot be saved exits 3, naming the path, and is
+//! still printed.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -300,5 +301,35 @@ fn every_refused_figure_is_named_and_nothing_is_recorded() {
     );
     assert!(run.stderr.contains("not a finite number"), "{}", run.stderr);
     assert!(!save.exists());
+    assert_no_command_ran(&fixture);
+}
+
+#[test]
+fn a_report_that_cannot_be_saved_exits_3_naming_the_path_and_still_prints_it() {
+    let fixture = Fixture::new();
+    budgets(&fixture);
+    fixture.write("figures.json", &figures().to_string());
+    fixture.write("blocker", "a file where a directory is needed");
+    let run = fixture.run([
+        "record",
+        "--json",
+        "--figures",
+        "figures.json",
+        "--save-results",
+        "blocker/results.json",
+    ]);
+    run.expect_status(3);
+    assert!(
+        run.stderr.contains("cannot save the results to") && run.stderr.contains("blocker"),
+        "{}",
+        run.stderr
+    );
+    let printed = run.check_report();
+    assert_eq!(printed["results"].as_array().unwrap().len(), 4);
+    assert_eq!(printed["results"][0]["verdict"], "within");
+    assert_eq!(
+        fs::read_to_string(fixture.path().join("blocker")).unwrap(),
+        "a file where a directory is needed"
+    );
     assert_no_command_ran(&fixture);
 }
