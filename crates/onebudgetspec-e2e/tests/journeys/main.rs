@@ -7,6 +7,7 @@ mod common;
 mod budget_id;
 mod command_environment;
 mod command_stderr;
+mod compatibility;
 mod conditions;
 mod detail;
 mod discovery;
