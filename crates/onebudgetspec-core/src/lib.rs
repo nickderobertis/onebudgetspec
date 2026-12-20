@@ -25,14 +25,21 @@
 //! [`check_subjects`] checks one selection once per subject, each in its own directory and
 //! environment, and reports each subject's verdicts apart.
 //!
-//! A `reported` budget's command, when written in Rust, writes its result with [`report()`].
+//! A `reported` budget's command, when written in Rust, writes its result with [`report()`],
+//! or with [`Report`] to hand over the samples it took, when its figure was really taken
+//! and a link of its own. [`measured`] holds what a result, a budget and a run carry beyond
+//! today's types, and records a figure measured elsewhere as a result; [`config`] resolves
+//! the layered settings, whose defaults [`history`] declares.
 
 pub mod comparison;
+pub mod config;
 pub mod delivery;
 mod error;
+pub mod history;
 mod host;
 mod load;
 mod measure;
+pub mod measured;
 pub mod model;
 pub mod report;
 mod reporter;
@@ -48,7 +55,7 @@ pub use measure::{
 };
 pub use model::{Budget, BudgetsFile, Condition, Direction, Measure};
 pub use report::{CheckReport, CheckResult, Host, ListReport, ListedBudget, Verdict, exit};
-pub use reporter::report;
+pub use reporter::{Report, report};
 pub use schema::{SCHEMA_BUNDLE_VERSION, schema_bundle};
 pub use select::{Selected, SelectedBudgets, Selection};
 pub use subjects::{

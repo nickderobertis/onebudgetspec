@@ -59,7 +59,9 @@ pub struct Condition {
 }
 
 /// One budget: a command that measures a value, and the threshold it must stay within.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+// Its `Deserialize` (measured/wire.rs) reads a budget stating this release's optional keys
+// (`commit_related`, `link`) and leaves them out; `load` keeps them.
+#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Budget {
     /// Unique in the file, and across every file one discovery finds.

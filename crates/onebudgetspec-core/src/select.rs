@@ -2,6 +2,7 @@
 
 use crate::error::Error;
 use crate::load::{Budgets, LoadedFile};
+use crate::measured::BudgetExtras;
 use crate::model::{Budget, SCHEMA_VERSION};
 use crate::report::{ListReport, ListedBudget};
 
@@ -31,6 +32,8 @@ pub struct Selected<'a> {
 #[derive(Debug, Clone, PartialEq)]
 pub struct SelectedBudgets<'a> {
     pub(crate) entries: Vec<Selected<'a>>,
+    /// Each entry's extras, in the same order.
+    pub(crate) extras: Vec<&'a BudgetExtras>,
 }
 
 impl Budgets {
@@ -78,23 +81,25 @@ impl Budgets {
         let carries = |budget: &Budget, labels: &[String]| {
             budget.labels.iter().any(|label| labels.contains(label))
         };
-        let entries = self
+        let (entries, extras) = self
             .files()
             .iter()
-            .flat_map(|file| {
+            .zip(self.extras())
+            .flat_map(|(file, extras)| {
                 file.contents
                     .budgets
                     .iter()
-                    .map(move |budget| Selected { file, budget })
+                    .zip(extras)
+                    .map(move |(budget, extras)| (Selected { file, budget }, extras))
             })
-            .filter(|selected| {
+            .filter(|(selected, _)| {
                 let budget = selected.budget;
                 (selection.ids.is_empty() || selection.ids.contains(&budget.id))
                     && (selection.labels.is_empty() || carries(budget, &selection.labels))
                     && !carries(budget, &selection.exclude_labels)
             })
-            .collect();
-        SelectedBudgets { entries }
+            .unzip();
+        SelectedBudgets { entries, extras }
     }
 }
 
