@@ -237,11 +237,26 @@ impl Analysis {
 pub struct Configuration {
     /// Always `1`.
     #[schemars(schema_with = "crate::model::schema_version_schema")]
+    #[serde(deserialize_with = "supported_schema_version")]
     pub schema_version: u32,
     /// The numbers history is judged by.
     pub analysis: Analysis,
     #[serde(skip)]
     saved: SavedAnalysis,
+}
+
+/// A `schema_version` this release writes, refusing any other.
+fn supported_schema_version<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<u32, D::Error> {
+    let version = u32::deserialize(deserializer)?;
+    if version == SCHEMA_VERSION {
+        Ok(version)
+    } else {
+        Err(serde::de::Error::custom(format!(
+            "schema_version {version} is not supported; this release reads {SCHEMA_VERSION}"
+        )))
+    }
 }
 
 impl Configuration {

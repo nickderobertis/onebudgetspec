@@ -2241,9 +2241,10 @@ export const reportSchemas = {
             type: ["string", "null"],
           },
           samples: {
-            description: "Every sample taken, in order; `value` stays the figure judged.",
+            description:
+              "Every sample taken, in order; `value` stays the figure judged. `null` reads as none,\nas `read_figures` reads it.",
             items: { format: "double", type: "number" },
-            type: "array",
+            type: ["array", "null"],
           },
           value: {
             description: "The one figure judged against the budget's threshold.",

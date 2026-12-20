@@ -614,6 +614,7 @@ pub struct MeasuredChecked {
 }
 
 /// A figure measured elsewhere, to record as a budget's result.
+// llmlint: ignore-block[invalid_states_unrepresentable] `Figure { id: String, value: f64, detail, extras }` is the shape this release's contract states for `record_measured`, and a budget's id is a plain `String` throughout today's frozen types. An id is checked where it counts: `record_measured` refuses one no selected budget has, naming the figure.
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq)]
 pub struct Figure {
@@ -626,6 +627,7 @@ pub struct Figure {
     /// Its samples, when it was taken, and a link of its own.
     pub extras: Extras,
 }
+// llmlint: ignore-end[invalid_states_unrepresentable]
 
 impl Figure {
     /// A figure of `value` for budget `id`, with no detail or extras.
@@ -797,8 +799,10 @@ pub struct FigureDocument {
     pub id: String,
     /// The one figure judged against the budget's threshold.
     pub value: f64,
-    /// Every sample taken, in order; `value` stays the figure judged.
+    /// Every sample taken, in order; `value` stays the figure judged. `null` reads as none,
+    /// as `read_figures` reads it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(with = "Option<Vec<f64>>")]
     pub samples: Vec<f64>,
     /// When the figure was really taken (RFC 3339).
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -5,8 +5,8 @@ use std::path::PathBuf;
 
 use onebudgetspec_core::comparison::BudgetRun;
 use onebudgetspec_core::measured::{
-    BudgetExtras, Extras, Figure, Link, MeasuredList, MeasuredReport, MeasuredRun, SavedAnalysis,
-    read_figures,
+    BudgetExtras, Extras, Figure, FiguresDocument, Link, MeasuredList, MeasuredReport, MeasuredRun,
+    SavedAnalysis, read_figures,
 };
 use onebudgetspec_core::{CheckReport, ListReport, load};
 use serde_json::{Value, json};
@@ -370,4 +370,59 @@ fn an_addition_dumped_as_null_reads_as_absent() {
     }]});
     let read: MeasuredList = serde_json::from_value(list).unwrap();
     assert_eq!(read.budget_extras("budgets.yaml", "p95"), None);
+}
+
+/// The figures schema and `read_figures` state one contract: over every case here, the
+/// schema accepts a document exactly when `read_figures` reads it, `null` members included.
+#[test]
+fn the_figures_schema_accepts_exactly_what_read_figures_reads() {
+    let schema = serde_json::to_value(schemars::schema_for!(FiguresDocument)).unwrap();
+    let validator = jsonschema::options()
+        .should_validate_formats(true)
+        .build(&schema)
+        .unwrap();
+    let link = json!({"url": "https://x.test/r", "label": "R"});
+    let figure = |extra: Value| {
+        let mut figure = json!({"id": "p95", "value": 1.5});
+        figure
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        json!({ "figures": [figure] })
+    };
+    let documents = [
+        json!({"figures": []}),
+        figure(json!({})),
+        figure(
+            json!({"samples": [1, 2.5], "measured_at": "2026-02-03T04:05:06Z",
+                      "link": link, "detail": "median of 2"}),
+        ),
+        figure(json!({"samples": null, "measured_at": null, "link": null, "detail": null})),
+        figure(json!({"samples": []})),
+        figure(json!({"measured_at": "2026-02-03T04:05:06.250+01:00"})),
+        json!({"figures": [{"value": 1}]}),
+        json!({"figures": [{"id": 7, "value": 1}]}),
+        json!({"figures": [{"id": "p95"}]}),
+        figure(json!({"value": "1"})),
+        figure(json!({"samples": "1"})),
+        figure(json!({"samples": [1, "2"]})),
+        figure(json!({"samples": [null]})),
+        figure(json!({"measured_at": "soon"})),
+        figure(json!({"measured_at": 1_700_000_000})),
+        figure(json!({"link": {"url": "ftp://x.test/r", "label": "R"}})),
+        figure(json!({"link": {"url": "https://x.test/r"}})),
+        figure(json!({"link": "https://x.test/r"})),
+        figure(json!({"detail": 3})),
+        figure(json!({"unit": "ms"})),
+        json!({"figures": [], "extra": 1}),
+        json!({"figures": {}}),
+        json!({"figures": [3]}),
+        json!([]),
+        json!({}),
+    ];
+    for document in documents {
+        let by_reader = read_figures(document.to_string().as_bytes()).is_ok();
+        let by_schema = validator.is_valid(&document);
+        assert_eq!(by_reader, by_schema, "{document}");
+    }
 }

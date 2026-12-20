@@ -35,7 +35,8 @@ class FigureDocument(BaseModel):
     """
     samples: list[float] | None = None
     """
-    Every sample taken, in order; `value` stays the figure judged.
+    Every sample taken, in order; `value` stays the figure judged. `null` reads as none,
+    as `read_figures` reads it.
     """
     value: float
     """

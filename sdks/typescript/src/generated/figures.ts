@@ -31,9 +31,10 @@ export interface FigureDocument {
    */
   measured_at?: string | null;
   /**
-   * Every sample taken, in order; `value` stays the figure judged.
+   * Every sample taken, in order; `value` stays the figure judged. `null` reads as none,
+   * as `read_figures` reads it.
    */
-  samples?: number[];
+  samples?: number[] | null;
   /**
    * The one figure judged against the budget's threshold.
    */

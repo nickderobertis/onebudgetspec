@@ -224,6 +224,15 @@ fn a_shown_configuration_reads_back_only_with_agreeing_sources_and_values_in_ran
         serde_json::from_value::<config::Configuration>(shown.clone()).unwrap(),
         resolved
     );
+    let mut versioned = shown.clone();
+    versioned["schema_version"] = serde_json::json!(2);
+    let error = serde_json::from_value::<config::Configuration>(versioned).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("schema_version 2 is not supported"),
+        "{error}"
+    );
     for (key, setting, reason) in [
         (
             "confidence",

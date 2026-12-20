@@ -64,14 +64,10 @@ function measuredAtText(measuredAt: unknown): string {
   if (parts[7] === undefined) {
     throw new RangeError(`measuredAt ${measuredAt} has no timezone; give it one, such as Z`);
   }
-  const [year, month, day, hour, minute, second] = parts.slice(1, 7).map(Number) as [
-    number,
-    number,
-    number,
-    number,
-    number,
-    number,
-  ];
+  // Each of the six groups matched digits, so none of these defaults is ever taken.
+  const [year = 0, month = 0, day = 0, hour = 0, minute = 0, second = 0] = parts
+    .slice(1, 7)
+    .map(Number);
   // A day past its month's end, such as February 30th, is no date on the calendar.
   const lastDay = new Date(Date.UTC(year, month, 0)).getUTCDate();
   const offsetHours = Number(parts[8] ?? 0);
@@ -96,12 +92,14 @@ function checkedLink(link: unknown): Link {
   if (typeof link !== "object" || link === null || Array.isArray(link)) {
     throw new TypeError(`link must be an object of url and label, not ${JSON.stringify(link)}`);
   }
+  // Read before the schema's guard narrows a refused link to nothing; only a message uses it.
+  const given = "url" in link ? link.url : undefined;
   if (!linkRules(link)) {
-    const url = (link as { url?: unknown }).url;
-    const scheme = typeof url === "string" && url.includes("://") ? url.split("://")[0] : undefined;
+    const scheme =
+      typeof given === "string" && given.includes("://") ? given.split("://")[0] : undefined;
     if (scheme !== undefined && !["http", "https"].includes(scheme.toLowerCase())) {
       throw new RangeError(
-        `the link ${JSON.stringify(url)} has the scheme ${scheme}; a link must be http or https`,
+        `the link ${JSON.stringify(given)} has the scheme ${scheme}; a link must be http or https`,
       );
     }
     const problems = (linkRules.errors ?? []).map((error) => error.message).join("; ");
