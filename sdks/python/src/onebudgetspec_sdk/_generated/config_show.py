@@ -64,7 +64,8 @@ class CountSetting(BaseModel):
 
 class Analysis(BaseModel):
     """
-    The `analysis` section, resolved: the numbers history is judged by.
+    The `analysis` section, resolved: the numbers history is judged by. Read back only with
+    every value in its key's range.
     """
 
     model_config = ConfigDict(

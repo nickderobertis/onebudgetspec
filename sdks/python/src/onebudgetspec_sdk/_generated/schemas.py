@@ -165,7 +165,7 @@ REPORT_SCHEMAS: dict[str, dict[str, object]] = {
                     "url": {
                         "description": "An http or https address, at most 2,048 characters.",
                         "maxLength": 2048,
-                        "pattern": "^[Hh][Tt][Tt][Pp][Ss]?://[^/?#@:\\s\\u0000-\\u001F\\u007F-\\u009F][^\\s\\u0000-\\u001F\\u007F-\\u009F]*$",
+                        "pattern": "^[Hh][Tt][Tt][Pp][Ss]?://(?:[^/?#@\\s\\u0000-\\u001F\\u007F-\\u009F]*@)?(?:\\[[^\\]/?#@\\s\\u0000-\\u001F\\u007F-\\u009F]+\\]|[^\\[\\]/?#@:\\s\\u0000-\\u001F\\u007F-\\u009F]+)(?::[0-9]*)?(?:[/?#][^\\s\\u0000-\\u001F\\u007F-\\u009F]*)?$",
                         "type": "string",
                     },
                 },
@@ -238,7 +238,7 @@ REPORT_SCHEMAS: dict[str, dict[str, object]] = {
                     "url": {
                         "description": "An http or https address, at most 2,048 characters.",
                         "maxLength": 2048,
-                        "pattern": "^[Hh][Tt][Tt][Pp][Ss]?://[^/?#@:\\s\\u0000-\\u001F\\u007F-\\u009F][^\\s\\u0000-\\u001F\\u007F-\\u009F]*$",
+                        "pattern": "^[Hh][Tt][Tt][Pp][Ss]?://(?:[^/?#@\\s\\u0000-\\u001F\\u007F-\\u009F]*@)?(?:\\[[^\\]/?#@\\s\\u0000-\\u001F\\u007F-\\u009F]+\\]|[^\\[\\]/?#@:\\s\\u0000-\\u001F\\u007F-\\u009F]+)(?::[0-9]*)?(?:[/?#][^\\s\\u0000-\\u001F\\u007F-\\u009F]*)?$",
                         "type": "string",
                     },
                 },
@@ -516,7 +516,7 @@ REPORT_SCHEMAS: dict[str, dict[str, object]] = {
                     "url": {
                         "description": "An http or https address, at most 2,048 characters.",
                         "maxLength": 2048,
-                        "pattern": "^[Hh][Tt][Tt][Pp][Ss]?://[^/?#@:\\s\\u0000-\\u001F\\u007F-\\u009F][^\\s\\u0000-\\u001F\\u007F-\\u009F]*$",
+                        "pattern": "^[Hh][Tt][Tt][Pp][Ss]?://(?:[^/?#@\\s\\u0000-\\u001F\\u007F-\\u009F]*@)?(?:\\[[^\\]/?#@\\s\\u0000-\\u001F\\u007F-\\u009F]+\\]|[^\\[\\]/?#@:\\s\\u0000-\\u001F\\u007F-\\u009F]+)(?::[0-9]*)?(?:[/?#][^\\s\\u0000-\\u001F\\u007F-\\u009F]*)?$",
                         "type": "string",
                     },
                 },
@@ -2436,7 +2436,7 @@ REPORT_SCHEMAS: dict[str, dict[str, object]] = {
                     "url": {
                         "description": "An http or https address, at most 2,048 characters.",
                         "maxLength": 2048,
-                        "pattern": "^[Hh][Tt][Tt][Pp][Ss]?://[^/?#@:\\s\\u0000-\\u001F\\u007F-\\u009F][^\\s\\u0000-\\u001F\\u007F-\\u009F]*$",
+                        "pattern": "^[Hh][Tt][Tt][Pp][Ss]?://(?:[^/?#@\\s\\u0000-\\u001F\\u007F-\\u009F]*@)?(?:\\[[^\\]/?#@\\s\\u0000-\\u001F\\u007F-\\u009F]+\\]|[^\\[\\]/?#@:\\s\\u0000-\\u001F\\u007F-\\u009F]+)(?::[0-9]*)?(?:[/?#][^\\s\\u0000-\\u001F\\u007F-\\u009F]*)?$",
                         "type": "string",
                     },
                 },
@@ -2462,7 +2462,7 @@ REPORT_SCHEMAS: dict[str, dict[str, object]] = {
         "$defs": {
             "Analysis": {
                 "additionalProperties": False,
-                "description": "The `analysis` section, resolved: the numbers history is judged by.",
+                "description": "The `analysis` section, resolved: the numbers history is judged by. Read back only with\nevery value in its key's range.",
                 "properties": {
                     "confidence": {
                         "$ref": "#/$defs/Setting",

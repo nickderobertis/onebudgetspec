@@ -214,7 +214,7 @@ fn every_malformed_input_is_refused_naming_what_stated_it() {
 }
 
 #[test]
-fn a_shown_configuration_reads_back_only_when_each_layer_and_name_agree() {
+fn a_shown_configuration_reads_back_only_with_agreeing_sources_and_values_in_range() {
     let dir = tempfile::tempdir().unwrap();
     let mut sources = sources(dir.path(), &[]);
     sources.sets = vec!["analysis.min_measurements=7".to_owned()];
@@ -239,6 +239,21 @@ fn a_shown_configuration_reads_back_only_when_each_layer_and_name_agree() {
             "noise_floor_percent",
             serde_json::json!({"value": 2.0, "layer": "project", "name": ""}),
             "from the project layer must name",
+        ),
+        (
+            "confidence",
+            serde_json::json!({"value": 1.5, "layer": "flag", "name": "analysis.confidence"}),
+            "analysis.confidence 1.5 is not between 0 and 1",
+        ),
+        (
+            "min_measurements_after",
+            serde_json::json!({"value": 1, "layer": "default"}),
+            "analysis.min_measurements_after 1 is under 2",
+        ),
+        (
+            "min_noise_ratio",
+            serde_json::json!({"value": 0, "layer": "default"}),
+            "analysis.min_noise_ratio 0 is not above 0",
         ),
     ] {
         let mut stated = shown.clone();

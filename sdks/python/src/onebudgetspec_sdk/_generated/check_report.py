@@ -61,7 +61,7 @@ class Link(BaseModel):
     url: str = Field(
         ...,
         max_length=2048,
-        pattern="^[Hh][Tt][Tt][Pp][Ss]?://[^/?#@:\\s\\u0000-\\u001F\\u007F-\\u009F][^\\s\\u0000-\\u001F\\u007F-\\u009F]*$",
+        pattern="^[Hh][Tt][Tt][Pp][Ss]?://(?:[^/?#@\\s\\u0000-\\u001F\\u007F-\\u009F]*@)?(?:\\[[^\\]/?#@\\s\\u0000-\\u001F\\u007F-\\u009F]+\\]|[^\\[\\]/?#@:\\s\\u0000-\\u001F\\u007F-\\u009F]+)(?::[0-9]*)?(?:[/?#][^\\s\\u0000-\\u001F\\u007F-\\u009F]*)?$",
     )
     """
     An http or https address, at most 2,048 characters.

@@ -36,6 +36,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{Map, Value};
 
 use crate::comparison::BudgetRun;
+use crate::config;
 use crate::error::Error;
 use crate::host;
 use crate::measure::{CapturedOutput, CommandOutput, Measuring, judge};
@@ -52,7 +53,16 @@ pub const LINK_URL_MAX_CHARS: usize = 2048;
 pub const LINK_LABEL_MAX_CHARS: usize = 40;
 /// [`Link::new`]'s address rules as the schema states them: http or https, a host, and no
 /// whitespace or control character.
-const URL_PATTERN: &str = r"^[Hh][Tt][Tt][Pp][Ss]?://[^/?#@:\s\u0000-\u001F\u007F-\u009F][^\s\u0000-\u001F\u007F-\u009F]*$";
+const URL_PATTERN: &str = concat!(
+    r"^[Hh][Tt][Tt][Pp][Ss]?://",
+    // User information, ending at its one `@`.
+    r"(?:[^/?#@\s\u0000-\u001F\u007F-\u009F]*@)?",
+    // A bracketed host, or one without brackets or a colon, then an optional port.
+    r"(?:\[[^\]/?#@\s\u0000-\u001F\u007F-\u009F]+\]|[^\[\]/?#@:\s\u0000-\u001F\u007F-\u009F]+)",
+    r"(?::[0-9]*)?",
+    // The path, query or fragment.
+    r"(?:[/?#][^\s\u0000-\u001F\u007F-\u009F]*)?$",
+);
 /// [`Link::new`]'s label rules as the schema states them: not blank, no control character.
 const LABEL_PATTERN: &str = r"^[^\u0000-\u001F\u007F-\u009F]*[^\s\u0000-\u001F\u007F-\u009F][^\u0000-\u001F\u007F-\u009F]*$";
 
@@ -84,6 +94,40 @@ impl fmt::Display for LinkError {
 
 impl std::error::Error for LinkError {}
 
+/// Why the authority opening `rest`, what follows a link's `://`, is malformed: it ends at
+/// the first `/`, `?` or `#`, holds at most one `@` ending its user information, then a
+/// host, bracketed or not, and an optional `:` and port of digits.
+fn authority_problem(rest: &str) -> Option<&'static str> {
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let host_and_port = match authority.split_once('@') {
+        Some((_, after)) if after.contains('@') => {
+            return Some("holds more than one @ before its path");
+        }
+        Some((_, after)) => after,
+        None => authority,
+    };
+    let (host, port) = if let Some(literal) = host_and_port.strip_prefix('[') {
+        let Some((address, after)) = literal.split_once(']') else {
+            return Some("opens a bracketed host it never closes");
+        };
+        (address, after)
+    } else {
+        let end = host_and_port.find(':').unwrap_or(host_and_port.len());
+        host_and_port.split_at(end)
+    };
+    if host.is_empty() {
+        return Some("names no host");
+    }
+    if host.contains(['[', ']']) {
+        return Some("holds a bracket outside a bracketed host");
+    }
+    match port.strip_prefix(':') {
+        None if port.is_empty() => None,
+        Some(digits) if digits.chars().all(|c| c.is_ascii_digit()) => None,
+        _ => Some("has a port that is not a number"),
+    }
+}
+
 impl Link {
     /// A link to `url`, shown as `label`.
     ///
@@ -105,13 +149,8 @@ impl Link {
                 "the link \"{url}\" has the scheme {scheme}; a link must be http or https"
             ));
         }
-        // The host opens the authority, or follows its user information: a path, query,
-        // fragment, port or empty user information there leaves none.
-        if matches!(
-            rest.chars().next(),
-            None | Some('/' | '?' | '#' | '@' | ':')
-        ) {
-            return refuse(format!("the link \"{url}\" names no host"));
+        if let Some(reason) = authority_problem(rest) {
+            return refuse(format!("the link \"{url}\" {reason}"));
         }
         if url.chars().count() > LINK_URL_MAX_CHARS {
             return refuse(format!(
@@ -287,32 +326,20 @@ struct SavedAnalysisDocument {
 impl<'de> Deserialize<'de> for SavedAnalysis {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let document = SavedAnalysisDocument::deserialize(deserializer)?;
-        let refuse = |key: &str, reason: String| {
-            serde::de::Error::custom(format!("analysis.{key} {reason}"))
-        };
-        for (key, value) in [
+        let numbers = [
             ("min_noise_ratio", document.min_noise_ratio),
+            ("confidence", document.confidence),
+            ("min_measurements", document.min_measurements.map(f64::from)),
+            (
+                "min_measurements_after",
+                document.min_measurements_after.map(f64::from),
+            ),
             ("noise_floor_percent", document.noise_floor_percent),
-        ] {
-            if let Some(value) = value.filter(|value| !(value.is_finite() && *value > 0.0)) {
-                return Err(refuse(key, format!("{value} is not above 0")));
-            }
-        }
-        if let Some(value) = document
-            .confidence
-            .filter(|value| !(*value > 0.0 && *value < 1.0))
-        {
-            return Err(refuse(
-                "confidence",
-                format!("{value} is not between 0 and 1"),
-            ));
-        }
-        for (key, value) in [
-            ("min_measurements", document.min_measurements),
-            ("min_measurements_after", document.min_measurements_after),
-        ] {
-            if let Some(value) = value.filter(|value| *value < 2) {
-                return Err(refuse(key, format!("{value} is under 2")));
+        ];
+        for (key, value) in numbers {
+            if let Some(reason) = value.and_then(|value| config::analysis_range_problem(key, value))
+            {
+                return Err(serde::de::Error::custom(format!("analysis.{key} {reason}")));
             }
         }
         Ok(Self {

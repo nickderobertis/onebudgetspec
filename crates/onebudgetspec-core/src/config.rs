@@ -150,9 +150,10 @@ impl<'de> Deserialize<'de> for CountSetting {
     }
 }
 
-/// The `analysis` section, resolved: the numbers history is judged by.
+/// The `analysis` section, resolved: the numbers history is judged by. Read back only with
+/// every value in its key's range.
 #[non_exhaustive]
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Analysis {
     /// The smallest shift, in multiples of noise; above 0. Can move a rank, by where a step
@@ -169,6 +170,49 @@ pub struct Analysis {
     /// The least noise, as a percentage of the mean; above 0. Can move a rank: it divides
     /// the change of a budget at the floor.
     pub noise_floor_percent: Setting,
+}
+
+/// A resolved `analysis` section as written, before its values are held to their ranges.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AnalysisDocument {
+    min_noise_ratio: Setting,
+    confidence: Setting,
+    min_measurements: CountSetting,
+    min_measurements_after: CountSetting,
+    noise_floor_percent: Setting,
+}
+
+impl<'de> Deserialize<'de> for Analysis {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let document = AnalysisDocument::deserialize(deserializer)?;
+        let analysis = Self {
+            min_noise_ratio: document.min_noise_ratio,
+            confidence: document.confidence,
+            min_measurements: document.min_measurements,
+            min_measurements_after: document.min_measurements_after,
+            noise_floor_percent: document.noise_floor_percent,
+        };
+        let values = analysis.values();
+        for (key, value) in [
+            (Key::MinNoiseRatio, values.min_noise_ratio),
+            (Key::Confidence, values.confidence),
+            (Key::MinMeasurements, f64::from(values.min_measurements)),
+            (
+                Key::MinMeasurementsAfter,
+                f64::from(values.min_measurements_after),
+            ),
+            (Key::NoiseFloorPercent, values.noise_floor_percent),
+        ] {
+            if let Some(reason) = out_of_range(key.kind(), value) {
+                return Err(serde::de::Error::custom(format!(
+                    "{SECTION}.{} {reason}",
+                    key.name()
+                )));
+            }
+        }
+        Ok(analysis)
+    }
 }
 
 impl Analysis {
@@ -363,14 +407,72 @@ enum Kind {
 
 /// The section every key below lives in.
 const SECTION: &str = "analysis";
-/// Every key of the section, and what its value must be.
-const KEYS: [(&str, Kind); 5] = [
-    ("min_noise_ratio", Kind::Positive),
-    ("confidence", Kind::Probability),
-    ("min_measurements", Kind::Count),
-    ("min_measurements_after", Kind::Count),
-    ("noise_floor_percent", Kind::Positive),
-];
+
+/// A key of the section.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Key {
+    MinNoiseRatio,
+    Confidence,
+    MinMeasurements,
+    MinMeasurementsAfter,
+    NoiseFloorPercent,
+}
+
+impl Key {
+    /// Every key, in the order `config show` prints them.
+    const ALL: [Self; 5] = [
+        Self::MinNoiseRatio,
+        Self::Confidence,
+        Self::MinMeasurements,
+        Self::MinMeasurementsAfter,
+        Self::NoiseFloorPercent,
+    ];
+
+    fn named(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|key| key.name() == name)
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::MinNoiseRatio => "min_noise_ratio",
+            Self::Confidence => "confidence",
+            Self::MinMeasurements => "min_measurements",
+            Self::MinMeasurementsAfter => "min_measurements_after",
+            Self::NoiseFloorPercent => "noise_floor_percent",
+        }
+    }
+
+    /// What its value must be.
+    fn kind(self) -> Kind {
+        match self {
+            Self::MinNoiseRatio | Self::NoiseFloorPercent => Kind::Positive,
+            Self::Confidence => Kind::Probability,
+            Self::MinMeasurements | Self::MinMeasurementsAfter => Kind::Count,
+        }
+    }
+}
+
+/// Why `value` is outside what `kind` accepts, or `None` when it is inside.
+fn out_of_range(kind: Kind, value: f64) -> Option<String> {
+    match kind {
+        Kind::Count => {
+            (value < 2.0).then(|| format!("{value} is under 2; a count must be at least 2"))
+        }
+        Kind::Positive => {
+            (!(value.is_finite() && value > 0.0)).then(|| format!("{value} is not above 0"))
+        }
+        Kind::Probability => {
+            (!(value > 0.0 && value < 1.0)).then(|| format!("{value} is not between 0 and 1"))
+        }
+    }
+}
+
+/// Why `value` is outside the range the `analysis` key `key` accepts, or `None` when it is
+/// inside or `key` is no setting: how a saved or shown document is held to the ranges a
+/// layer is.
+pub(crate) fn analysis_range_problem(key: &str, value: f64) -> Option<String> {
+    Key::named(key).and_then(|key| out_of_range(key.kind(), value))
+}
 
 /// One layer's source: what `config show` names it, and how an error describes it.
 #[derive(Clone)]
@@ -403,8 +505,8 @@ pub fn resolve(sources: &Sources) -> Result<Configuration, ConfigError> {
     stated_by_flags(sources, &mut stated)?;
     stated_by_environment(sources, &mut stated)?;
     let saved = stated_by_files(sources, &mut stated)?;
-    let pick = |key: &str| stated.iter().find(|(stated, _, _)| stated == key);
-    let number = |key: &str, default: f64| match pick(key) {
+    let pick = |key: Key| stated.iter().find(|(stated, _, _)| *stated == key);
+    let number = |key: Key, default: f64| match pick(key) {
         Some((_, Stated::Number(value), origin)) => setting(*value, origin),
         _ => Setting {
             value: default,
@@ -412,7 +514,7 @@ pub fn resolve(sources: &Sources) -> Result<Configuration, ConfigError> {
             name: None,
         },
     };
-    let count = |key: &str, default: u32| match pick(key) {
+    let count = |key: Key, default: u32| match pick(key) {
         Some((_, Stated::Count(value), origin)) => CountSetting {
             value: *value,
             layer: origin.layer,
@@ -428,21 +530,21 @@ pub fn resolve(sources: &Sources) -> Result<Configuration, ConfigError> {
     Ok(Configuration {
         schema_version: SCHEMA_VERSION,
         analysis: Analysis {
-            min_noise_ratio: number("min_noise_ratio", defaults.min_noise_ratio),
-            confidence: number("confidence", defaults.confidence),
-            min_measurements: count("min_measurements", defaults.min_measurements),
+            min_noise_ratio: number(Key::MinNoiseRatio, defaults.min_noise_ratio),
+            confidence: number(Key::Confidence, defaults.confidence),
+            min_measurements: count(Key::MinMeasurements, defaults.min_measurements),
             min_measurements_after: count(
-                "min_measurements_after",
+                Key::MinMeasurementsAfter,
                 defaults.min_measurements_after,
             ),
-            noise_floor_percent: number("noise_floor_percent", defaults.noise_floor_percent),
+            noise_floor_percent: number(Key::NoiseFloorPercent, defaults.noise_floor_percent),
         },
         saved,
     })
 }
 
 /// What a layer stated: each key, its checked value, and where it came from.
-type StatedKeys = Vec<(String, Stated, Origin)>;
+type StatedKeys = Vec<(Key, Stated, Origin)>;
 
 fn stated_by_flags(sources: &Sources, stated: &mut StatedKeys) -> Result<(), ConfigError> {
     // The last --set of a path wins, so the flags are read from the last.
@@ -564,7 +666,7 @@ fn stated_by_files(
         }
         for (key, value, origin) in own {
             if layer == Layer::Project {
-                save(&mut saved, &key, value);
+                save(&mut saved, key, value);
             }
             if !stated.iter().any(|(stated, _, _)| *stated == key) {
                 stated.push((key, value, origin));
@@ -583,7 +685,7 @@ fn setting(value: f64, origin: &Origin) -> Setting {
     }
 }
 
-fn save(saved: &mut SavedAnalysis, key: &str, value: Stated) {
+fn save(saved: &mut SavedAnalysis, key: Key, value: Stated) {
     let number = match value {
         Stated::Number(number) => Some(number),
         Stated::Count(_) => None,
@@ -593,12 +695,11 @@ fn save(saved: &mut SavedAnalysis, key: &str, value: Stated) {
         Stated::Number(_) => None,
     };
     match key {
-        "min_noise_ratio" => saved.min_noise_ratio = number,
-        "confidence" => saved.confidence = number,
-        "min_measurements" => saved.min_measurements = count,
-        "min_measurements_after" => saved.min_measurements_after = count,
-        "noise_floor_percent" => saved.noise_floor_percent = number,
-        _ => {}
+        Key::MinNoiseRatio => saved.min_noise_ratio = number,
+        Key::Confidence => saved.confidence = number,
+        Key::MinMeasurements => saved.min_measurements = count,
+        Key::MinMeasurementsAfter => saved.min_measurements_after = count,
+        Key::NoiseFloorPercent => saved.noise_floor_percent = number,
     }
 }
 
@@ -658,7 +759,7 @@ fn collect(
     path: &[String],
     value: Value,
     origin: &Origin,
-    stated: &mut Vec<(String, Stated, Origin)>,
+    stated: &mut StatedKeys,
 ) -> Result<(), ConfigError> {
     let shown = path.join(".");
     let refuse = |reason: String| ConfigError {
@@ -695,12 +796,12 @@ fn collect(
                 .try_for_each(|(key, inner)| collect(&nested(key), inner, origin, stated))
         }
         [section, key] if section == SECTION => {
-            let Some((_, rule)) = KEYS.iter().find(|(name, _)| name == key) else {
+            let Some(key) = Key::named(key) else {
                 return Err(unknown(&shown, origin));
             };
-            let checked = check(&value, *rule).map_err(refuse)?;
-            if !stated.iter().any(|(stated, _, _)| stated == key) {
-                stated.push((key.clone(), checked, origin.clone()));
+            let checked = check(&value, key.kind()).map_err(refuse)?;
+            if !stated.iter().any(|(stated, _, _)| *stated == key) {
+                stated.push((key, checked, origin.clone()));
             }
             Ok(())
         }
@@ -709,9 +810,9 @@ fn collect(
 }
 
 fn unknown(path: &str, origin: &Origin) -> ConfigError {
-    let keys: Vec<String> = KEYS
+    let keys: Vec<String> = Key::ALL
         .iter()
-        .map(|(key, _)| format!("{SECTION}.{key}"))
+        .map(|key| format!("{SECTION}.{}", key.name()))
         .collect();
     ConfigError {
         key: path.to_owned(),
@@ -737,25 +838,12 @@ fn check(value: &Value, rule: Kind) -> Result<Stated, String> {
                 .as_u64()
                 .ok_or_else(|| format!("is {number} rather than a whole number"))?;
             let count = u32::try_from(count).map_err(|_| format!("{count} is too large"))?;
-            if count < 2 {
-                return Err(format!("{count} is under 2; a count must be at least 2"));
-            }
-            Ok(Stated::Count(count))
+            out_of_range(rule, f64::from(count)).map_or(Ok(Stated::Count(count)), Err)
         }
         // The YAML reader refuses a non-finite number, so every one here is finite.
-        Kind::Positive => {
+        Kind::Positive | Kind::Probability => {
             let value = number.as_f64().unwrap_or(f64::NAN);
-            if value.is_nan() || value <= 0.0 {
-                return Err(format!("{number} is not above 0"));
-            }
-            Ok(Stated::Number(value))
-        }
-        Kind::Probability => {
-            let value = number.as_f64().unwrap_or(f64::NAN);
-            if value.is_nan() || value <= 0.0 || value >= 1.0 {
-                return Err(format!("{number} is not between 0 and 1"));
-            }
-            Ok(Stated::Number(value))
+            out_of_range(rule, value).map_or(Ok(Stated::Number(value)), Err)
         }
     }
 }

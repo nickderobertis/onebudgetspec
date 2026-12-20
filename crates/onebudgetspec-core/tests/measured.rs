@@ -17,6 +17,14 @@ fn a_link_is_an_http_or_https_address_with_a_host_and_a_short_label() {
     assert_eq!(link.url(), "HTTPS://dashboards.example.test/a?b=c");
     assert_eq!(link.label(), "Dashboard");
     assert!(Link::new("http://x.test", "x").is_ok());
+    for url in [
+        "https://user:secret@x.test:8080/a?b=c#d",
+        "https://[::1]:8080/",
+        "https://x.test:/a",
+        "https://x.test?a@b:c",
+    ] {
+        assert!(Link::new(url, "x").is_ok(), "{url}");
+    }
     let long_url = format!("https://x.test/{}", "a".repeat(2048));
     for (url, label, reason) in [
         ("dashboards.example.test", "x", "has no scheme"),
@@ -27,7 +35,13 @@ fn a_link_is_an_http_or_https_address_with_a_host_and_a_short_label() {
         ("https://?query", "x", "names no host"),
         ("https://#fragment", "x", "names no host"),
         ("https://:8080/a", "x", "names no host"),
-        ("https://@x.test", "x", "names no host"),
+        ("https://user@/path", "x", "names no host"),
+        ("https://user@:80", "x", "names no host"),
+        ("https://a@b@x.test", "x", "more than one @"),
+        ("https://[::1/a", "x", "never closes"),
+        ("https://x]y.test", "x", "bracket outside"),
+        ("https://x.test:80a", "x", "port that is not a number"),
+        ("https://x.test:80:81", "x", "port that is not a number"),
         (long_url.as_str(), "x", "longer than 2048"),
         ("https://x.test/a b", "x", "whitespace"),
         ("https://x.test", " ", "empty label"),
@@ -77,6 +91,15 @@ fn the_link_schema_accepts_exactly_what_link_new_accepts() {
         ("https://:80", "x"),
         ("https://@x.test", "x"),
         ("https://user@x.test:8080/a", "x"),
+        ("https://user@/path", "x"),
+        ("https://a@b@x.test", "x"),
+        ("https://[::1]:8080/a", "x"),
+        ("https://[::1/a", "x"),
+        ("https://[]/a", "x"),
+        ("https://x]y.test", "x"),
+        ("https://x.test:80a", "x"),
+        ("https://x.test:/a", "x"),
+        ("https://x.test?a@b", "x"),
         ("https:// x.test", "x"),
         ("https://x.test/a b", "x"),
         ("https://x.test/a\u{7}", "x"),

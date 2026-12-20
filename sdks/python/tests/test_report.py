@@ -3,6 +3,7 @@
 import json
 import math
 import sys
+from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -189,6 +190,12 @@ def test_today_s_call_writes_the_result_and_report_earlier_releases_wrote(
         ({"samples": "12"}, TypeError, "sequence of numbers"),
         ({"measured_at": "yesterday"}, ValueError, "not an RFC 3339 time"),
         ({"measured_at": "2026-03-04T05:06:07"}, ValueError, "no timezone"),
+        ({"measured_at": "2026-03-04T05:06:07+00:00:01"}, ValueError, "in whole minutes"),
+        (
+            {"measured_at": datetime(2026, 3, 4, tzinfo=timezone(timedelta(seconds=-30)))},
+            ValueError,
+            "in whole minutes",
+        ),
         ({"measured_at": 1700000000}, TypeError, "must be a datetime"),
     ],
 )
@@ -213,8 +220,6 @@ def test_a_measured_time_as_a_datetime_is_written_as_rfc_3339(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """An aware datetime is written with its offset."""
-    from datetime import UTC, datetime
-
     result_file = tmp_path / "result.json"
     monkeypatch.setenv(RESULT_ENV, str(result_file))
     report(1, measured_at=datetime(2026, 3, 4, 5, 6, 7, tzinfo=UTC))

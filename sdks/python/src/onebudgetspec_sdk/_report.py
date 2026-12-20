@@ -8,7 +8,7 @@ import json
 import math
 import os
 from collections.abc import Mapping, Sequence
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import NotRequired, TypedDict
 
@@ -78,8 +78,14 @@ def _measured_at(measured_at: datetime | str) -> str:
             raise ValueError(f"measured_at {measured_at!r} is not an RFC 3339 time") from error
     if not isinstance(measured_at, datetime):
         raise TypeError(f"measured_at must be a datetime, not {type(measured_at).__name__}")
-    if measured_at.utcoffset() is None:
+    offset = measured_at.utcoffset()
+    if offset is None:
         raise ValueError(f"measured_at {measured_at} has no timezone; give it one, such as UTC")
+    if offset % timedelta(minutes=1):
+        raise ValueError(
+            f"measured_at {measured_at} has an offset of {offset}; RFC 3339 states an offset "
+            "in whole minutes"
+        )
     return measured_at.isoformat()
 
 

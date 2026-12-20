@@ -5,7 +5,7 @@ use std::io;
 use chrono::{DateTime, SecondsFormat, Utc};
 use serde_json::{Map, Value};
 
-use crate::measured::Link;
+use crate::measured::{Link, LinkError};
 use crate::model::RESULT_ENV;
 
 /// Report `value`, and `detail` when given, as the result of the `reported` budget whose
@@ -58,7 +58,8 @@ pub struct Report {
     detail: Option<String>,
     samples: Vec<f64>,
     measured_at: Option<DateTime<Utc>>,
-    link: Option<(String, String)>,
+    /// The link, checked as it was given, its refusal kept for `send` to return.
+    link: Option<Result<Link, LinkError>>,
 }
 
 impl Report {
@@ -95,7 +96,7 @@ impl Report {
     /// A link of this measurement's own, which wins over the budget's: an http or https
     /// `url`, shown as `label`.
     pub fn link(mut self, url: impl Into<String>, label: impl Into<String>) -> Self {
-        self.link = Some((url.into(), label.into()));
+        self.link = Some(Link::new(url, label));
         self
     }
 
@@ -125,10 +126,8 @@ impl Report {
             ));
         }
         let link = match self.link {
-            Some((url, label)) => match Link::new(url, label) {
-                Ok(link) => Some(link),
-                Err(error) => return refuse(error.reason),
-            },
+            Some(Ok(link)) => Some(link),
+            Some(Err(error)) => return refuse(error.reason),
             None => None,
         };
         let Some(path) = std::env::var_os(RESULT_ENV).filter(|path| !path.is_empty()) else {

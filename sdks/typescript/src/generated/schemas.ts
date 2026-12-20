@@ -171,7 +171,7 @@ export const reportSchemas = {
             description: "An http or https address, at most 2,048 characters.",
             maxLength: 2048,
             pattern:
-              "^[Hh][Tt][Tt][Pp][Ss]?://[^/?#@:\\s\\u0000-\\u001F\\u007F-\\u009F][^\\s\\u0000-\\u001F\\u007F-\\u009F]*$",
+              "^[Hh][Tt][Tt][Pp][Ss]?://(?:[^/?#@\\s\\u0000-\\u001F\\u007F-\\u009F]*@)?(?:\\[[^\\]/?#@\\s\\u0000-\\u001F\\u007F-\\u009F]+\\]|[^\\[\\]/?#@:\\s\\u0000-\\u001F\\u007F-\\u009F]+)(?::[0-9]*)?(?:[/?#][^\\s\\u0000-\\u001F\\u007F-\\u009F]*)?$",
             type: "string",
           },
         },
@@ -235,7 +235,7 @@ export const reportSchemas = {
             description: "An http or https address, at most 2,048 characters.",
             maxLength: 2048,
             pattern:
-              "^[Hh][Tt][Tt][Pp][Ss]?://[^/?#@:\\s\\u0000-\\u001F\\u007F-\\u009F][^\\s\\u0000-\\u001F\\u007F-\\u009F]*$",
+              "^[Hh][Tt][Tt][Pp][Ss]?://(?:[^/?#@\\s\\u0000-\\u001F\\u007F-\\u009F]*@)?(?:\\[[^\\]/?#@\\s\\u0000-\\u001F\\u007F-\\u009F]+\\]|[^\\[\\]/?#@:\\s\\u0000-\\u001F\\u007F-\\u009F]+)(?::[0-9]*)?(?:[/?#][^\\s\\u0000-\\u001F\\u007F-\\u009F]*)?$",
             type: "string",
           },
         },
@@ -490,7 +490,7 @@ export const reportSchemas = {
             description: "An http or https address, at most 2,048 characters.",
             maxLength: 2048,
             pattern:
-              "^[Hh][Tt][Tt][Pp][Ss]?://[^/?#@:\\s\\u0000-\\u001F\\u007F-\\u009F][^\\s\\u0000-\\u001F\\u007F-\\u009F]*$",
+              "^[Hh][Tt][Tt][Pp][Ss]?://(?:[^/?#@\\s\\u0000-\\u001F\\u007F-\\u009F]*@)?(?:\\[[^\\]/?#@\\s\\u0000-\\u001F\\u007F-\\u009F]+\\]|[^\\[\\]/?#@:\\s\\u0000-\\u001F\\u007F-\\u009F]+)(?::[0-9]*)?(?:[/?#][^\\s\\u0000-\\u001F\\u007F-\\u009F]*)?$",
             type: "string",
           },
         },
@@ -2270,7 +2270,7 @@ export const reportSchemas = {
             description: "An http or https address, at most 2,048 characters.",
             maxLength: 2048,
             pattern:
-              "^[Hh][Tt][Tt][Pp][Ss]?://[^/?#@:\\s\\u0000-\\u001F\\u007F-\\u009F][^\\s\\u0000-\\u001F\\u007F-\\u009F]*$",
+              "^[Hh][Tt][Tt][Pp][Ss]?://(?:[^/?#@\\s\\u0000-\\u001F\\u007F-\\u009F]*@)?(?:\\[[^\\]/?#@\\s\\u0000-\\u001F\\u007F-\\u009F]+\\]|[^\\[\\]/?#@:\\s\\u0000-\\u001F\\u007F-\\u009F]+)(?::[0-9]*)?(?:[/?#][^\\s\\u0000-\\u001F\\u007F-\\u009F]*)?$",
             type: "string",
           },
         },
@@ -2297,7 +2297,8 @@ export const reportSchemas = {
     $defs: {
       Analysis: {
         additionalProperties: false,
-        description: "The `analysis` section, resolved: the numbers history is judged by.",
+        description:
+          "The `analysis` section, resolved: the numbers history is judged by. Read back only with\nevery value in its key's range.",
         properties: {
           confidence: {
             $ref: "#/$defs/Setting",
