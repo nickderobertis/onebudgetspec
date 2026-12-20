@@ -105,3 +105,89 @@ test("under the binary, what report wrote is the result's actual and detail", as
   });
   expect(byId.bare).toMatchObject({ actual: 1600, detail: null, verdict: "over" });
 });
+
+/** The samples a measurement took: mean and median 12, all within a max limit of 15. */
+const SAMPLES = [14, 10, 12, 13, 11];
+
+function measuring(dir: string, source: string): void {
+  const sdk = JSON.stringify(join(ROOT, "sdks", "typescript", "src", "index.ts"));
+  writeFileSync(join(dir, "measure.ts"), `import { report } from ${sdk};\n${source}\n`);
+  const runner = JSON.stringify(process.execPath);
+  writeFileSync(
+    join(dir, "budgets.yaml"),
+    "schema_version: 1\nbudgets:\n  - id: p95\n    measure: reported\n" +
+      `    command: [${runner}, measure.ts]\n    unit: ms\n    direction: max\n    threshold: 15\n`,
+  );
+}
+
+test("samples, a measured time and a link reach the saved report with the value judged", async () => {
+  const dir = scratch();
+  measuring(
+    dir,
+    `report(16, "p95 of 5 runs", { samples: ${JSON.stringify(SAMPLES)}, ` +
+      `measuredAt: "2026-03-04T05:06:07.250Z", ` +
+      `link: { url: "https://dashboards.example.test/p95", label: "Dashboard" } });`,
+  );
+  const checked = await check({ cwd: dir, saveResults: "out/check.json", binary: builtBinary() });
+  const saved = JSON.parse(readFileSync(join(dir, "out", "check.json"), "utf8"));
+  expect(saved).toEqual(checked);
+  expect(SAMPLES.reduce((sum, sample) => sum + sample) / SAMPLES.length).toBe(12);
+  expect(checked.results[0]).toMatchObject({
+    actual: 16,
+    verdict: "over",
+    headroom: -1,
+    samples: SAMPLES,
+    measured_at: "2026-03-04T05:06:07.250Z",
+    link: { url: "https://dashboards.example.test/p95", label: "Dashboard" },
+    detail: "p95 of 5 runs",
+  });
+});
+
+test("today's call writes the result and saved report earlier releases wrote", async () => {
+  const result = join(scratch(), "result.json");
+  process.env[RESULT_ENV] = result;
+  expect(report(3, "d", { samples: [] })).toBe(true);
+  expect(readFileSync(result, "utf8")).toBe('{"value":3,"detail":"d"}');
+  delete process.env[RESULT_ENV];
+  const dir = scratch();
+  measuring(dir, 'report(12.5, "today");');
+  await check({ cwd: dir, saveResults: "check.json", binary: builtBinary() });
+  const [saved] = JSON.parse(readFileSync(join(dir, "check.json"), "utf8")).results;
+  for (const key of ["samples", "measured_at", "link"]) expect(saved).not.toHaveProperty(key);
+});
+
+test("an invalid extra is refused by name without writing", () => {
+  const result = join(scratch(), "result.json");
+  writeFileSync(result, "untouched");
+  process.env[RESULT_ENV] = result;
+  // What a JavaScript caller, unchecked by the compiler, can pass.
+  const loose = report as (value: number, detail?: string, options?: unknown) => boolean;
+  const refused: [unknown, ErrorConstructor, RegExp][] = [
+    [{ link: { url: "ftp://files.example.test/r", label: "R" } }, RangeError, /scheme ftp/],
+    [{ link: { url: "javascript://x", label: "R" } }, RangeError, /scheme javascript/],
+    [{ link: { url: "https://x.test", label: "a".repeat(41) } }, RangeError, /is invalid/],
+    [{ link: { url: "https://x.test" } }, RangeError, /is invalid/],
+    [{ link: "https://x.test" }, TypeError, /object of url and label/],
+    [{ samples: [1, Number.NaN] }, RangeError, /samples\[1\]/],
+    [{ samples: [1, "2"] }, TypeError, /must be a number/],
+    [{ samples: "12" }, TypeError, /array of numbers/],
+    [{ measuredAt: "yesterday" }, RangeError, /not an RFC 3339 time/],
+    [{ measuredAt: "2026-03-04T05:06:07" }, RangeError, /no timezone/],
+    [{ measuredAt: new Date(Number.NaN) }, RangeError, /invalid Date/],
+    [{ measuredAt: 1700000000 }, TypeError, /must be a Date or a string/],
+  ];
+  for (const [options, error, message] of refused) {
+    expect(() => loose(1, undefined, options)).toThrow(error);
+    expect(() => loose(1, undefined, options)).toThrow(message);
+    expect(readFileSync(result, "utf8")).toBe("untouched");
+  }
+  expect(report(1, undefined, { measuredAt: new Date(Date.UTC(2026, 2, 4, 5, 6, 7)) })).toBe(true);
+  expect(JSON.parse(readFileSync(result, "utf8")).measured_at).toBe("2026-03-04T05:06:07.000Z");
+  const link = { url: "https://x.test/a", label: "A" };
+  expect(report(1, undefined, { measuredAt: "2026-03-04T05:06:07+02:00", link })).toBe(true);
+  expect(JSON.parse(readFileSync(result, "utf8"))).toEqual({
+    value: 1,
+    measured_at: "2026-03-04T05:06:07+02:00",
+    link,
+  });
+});

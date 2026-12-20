@@ -32,7 +32,14 @@ export function builtBinary(): string {
 
 /** Run the binary directly, as a person would, to compare the SDK with. */
 export function runCli(args: string[], cwd: string) {
-  const ran = spawnSync(builtBinary(), args, { cwd, encoding: "utf8", stdio: "pipe" });
+  // Given the environment as it is now: Bun's spawnSync otherwise hands the child the one
+  // this process started with, without a variable a test has since set.
+  const ran = spawnSync(builtBinary(), args, {
+    cwd,
+    env: process.env,
+    encoding: "utf8",
+    stdio: "pipe",
+  });
   return { status: ran.status, stdout: ran.stdout, stderr: ran.stderr };
 }
 

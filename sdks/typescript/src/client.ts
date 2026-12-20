@@ -10,6 +10,8 @@ import { dirname, join } from "node:path";
 import { Ajv2020, type ValidateFunction } from "ajv/dist/2020.js";
 import type { CheckReport } from "./generated/check-report.ts";
 import type { ComparisonReport } from "./generated/comparison-report.ts";
+import type { ConfigShow } from "./generated/config-show.ts";
+import type { FigureDocument, Figures } from "./generated/figures.ts";
 import type { ListReport } from "./generated/list-report.ts";
 import { BUNDLE_ROOTS, reportSchemas } from "./generated/schemas.ts";
 import type { Subjects } from "./generated/subjects.ts";
@@ -47,24 +49,53 @@ export type SelectionOptions = {
   excludeLabels?: readonly string[] | undefined;
 };
 
-export type CheckOptions = FileOptions & SelectionOptions;
-export type ValidateOptions = FileOptions;
-export type ListOptions = FileOptions & SelectionOptions;
-export type SchemaOptions = { binary?: string | undefined };
+/** The settings a call passes the binary, above every other layer. */
+export type SettingsOptions = {
+  /** Read this settings file in place of the project and user files. */
+  config?: string | undefined;
+  /** Settings by dotted path, as `{"analysis.min_noise_ratio": 4}`: each a `--set`. */
+  set?: Readonly<Record<string, unknown>> | undefined;
+};
 
-/** The subjects to check, the selection applied to each, and how to run the binary. */
-export type CheckSubjectsOptions = SelectionOptions & {
-  /** The subjects document. */
-  subjects: Subjects;
-  /** Let a subject's `files` name directories to search for `budgets.yaml` files. */
-  recursive?: boolean | undefined;
-  /** Keep only the results whose verdict is `over`. */
-  overOnly?: boolean | undefined;
-  /** The directory a relative subject `directory` is read from. */
+export type CheckOptions = FileOptions &
+  SelectionOptions &
+  SettingsOptions & {
+    /** Also save the report to this file, as `--save-results`. */
+    saveResults?: string | undefined;
+  };
+export type ValidateOptions = FileOptions & SettingsOptions;
+export type ListOptions = FileOptions & SelectionOptions & SettingsOptions;
+export type SchemaOptions = SettingsOptions & { binary?: string | undefined };
+/** The figures to record, and where their budgets are. */
+export type RecordOptions = FileOptions &
+  SettingsOptions & {
+    /** The figures, as a document or as its `figures` array. */
+    figures: Figures | readonly FigureDocument[];
+    /** Also save the report to this file, as `--save-results`. */
+    saveResults?: string | undefined;
+  };
+/** Where the project file is found from, and the settings given. */
+export type ConfigShowOptions = SettingsOptions & {
+  /** The directory the project file is found from; the current one when omitted. */
   cwd?: string | undefined;
   /** The binary to run; see {@link resolveBinary}. */
   binary?: string | undefined;
 };
+
+/** The subjects to check, the selection applied to each, and how to run the binary. */
+export type CheckSubjectsOptions = SelectionOptions &
+  SettingsOptions & {
+    /** The subjects document. */
+    subjects: Subjects;
+    /** Let a subject's `files` name directories to search for `budgets.yaml` files. */
+    recursive?: boolean | undefined;
+    /** Keep only the results whose verdict is `over`. */
+    overOnly?: boolean | undefined;
+    /** The directory a relative subject `directory` is read from. */
+    cwd?: string | undefined;
+    /** The binary to run; see {@link resolveBinary}. */
+    binary?: string | undefined;
+  };
 
 /** The binary refused the call, could not run, or printed no report. */
 export class OnebudgetspecError extends Error {
@@ -167,6 +198,41 @@ function selection(options: SelectionOptions): string[] {
   ];
 }
 
+/** `--config`, and one `--set PATH=VALUE` per setting, each value written as JSON, which
+ * the binary reads as the YAML it also is. */
+function settings(options: SettingsOptions): string[] {
+  const config = optionalString("config", options.config);
+  const flags = config === undefined ? [] : [`--config=${config}`];
+  const { set } = options;
+  if (set === undefined) return flags;
+  if (!isObject(set)) {
+    throw new TypeError(
+      `set must be an object of dotted paths to values, not ${JSON.stringify(set)}`,
+    );
+  }
+  for (const [path, value] of Object.entries(set)) {
+    if (path === "" || path.includes("=")) {
+      throw new TypeError(
+        `a setting's path must be a dotted name such as analysis.confidence, not ${JSON.stringify(path)}`,
+      );
+    }
+    if (typeof value === "number" && !Number.isFinite(value)) {
+      throw new TypeError(`setting ${path}: ${value} is not a finite JSON value`);
+    }
+    const text = JSON.stringify(value);
+    if (text === undefined) {
+      throw new TypeError(`setting ${path}: ${String(value)} is not a JSON value`);
+    }
+    flags.push(`--set=${path}=${text}`);
+  }
+  return flags;
+}
+
+function saved(saveResults: string | undefined): string[] {
+  const path = optionalString("saveResults", saveResults);
+  return path === undefined ? [] : [`--save-results=${path}`];
+}
+
 /** Run the binary with `args` and resolve its stdout, or reject with its message. `input`
  * is written to its standard input; without it, the binary reads none. */
 function run(
@@ -253,6 +319,25 @@ function integerFields(schema: unknown, found = new Map<string, bigint>()): Map<
 }
 const INTEGER_FIELDS = integerFields(reportSchemas);
 
+/** Each property the report schemas declare a `double` somewhere, by name. */
+function doubleFields(schema: unknown, found = new Set<string>()): Set<string> {
+  if (Array.isArray(schema)) {
+    for (const item of schema) doubleFields(item, found);
+  } else if (isObject(schema)) {
+    const properties = isObject(schema.properties) ? schema.properties : {};
+    for (const [name, property] of Object.entries(properties)) {
+      if (isObject(property) && property.format === "double") found.add(name);
+    }
+    for (const value of Object.values(schema)) doubleFields(value, found);
+  }
+  return found;
+}
+/** Names that are an integer in one place and a double in another, such as a setting's
+ * `value`. The binary writes every double with a point or an exponent, so a literal of such
+ * a name that is not all digits is a double, which the schema checks; an integer literal is
+ * still held to its width. */
+const DOUBLE_FIELDS = doubleFields(reportSchemas);
+
 /**
  * `stdout` parsed as JSON, with every integer field's literal checked exactly against its
  * width: a double holds integers exactly only to 2^53, so the largest uint64 and the first
@@ -266,6 +351,7 @@ function parseReport(stdout: string): unknown {
     if (bits === undefined || typeof value !== "number") return value;
     const [info] = context;
     const source = isObject(info) && typeof info.source === "string" ? info.source : undefined;
+    if (DOUBLE_FIELDS.has(key) && source !== undefined && !/^\d+$/.test(source)) return value;
     const exact = source ?? (Number.isSafeInteger(value) ? String(value) : undefined);
     if (exact === undefined) {
       throw new RangeError(
@@ -296,6 +382,7 @@ const ajv = new Ajv2020({
 const checkReport = ajv.compile<CheckReport>(reportSchemas["check-report"]);
 const listReport = ajv.compile<ListReport>(reportSchemas["list-report"]);
 const subjectsReport = ajv.compile<SubjectsReport>(reportSchemas["subjects-report"]);
+const configShowReport = ajv.compile<ConfigShow>(reportSchemas["config-show"]);
 
 /** `stdout` as the report `validator` accepts, or the reason it is not one. */
 function report<T>(validator: ValidateFunction<T>, root: string, stdout: string): T {
@@ -316,12 +403,89 @@ function report<T>(validator: ValidateFunction<T>, root: string, stdout: string)
 
 /**
  * Measure every selected budget once: `onebudgetspec check`. Resolves with the report
- * whatever its verdicts, since within, over and error are all in it; rejects with the
- * binary's own message when the invocation or a budgets file is invalid (exit status 2).
+ * whatever its verdicts, since within, over and error are all in it, each result carrying
+ * the `samples`, `measured_at` and `link` its command reported; rejects with the binary's own
+ * message when the invocation, a setting or a budgets file is invalid (exit status 2).
  */
 export async function check(options: CheckOptions = {}): Promise<CheckReport> {
-  const args = ["check", "--json", ...selection(options), ...files(options)];
+  const args = [
+    "check",
+    "--json",
+    ...saved(options.saveResults),
+    ...settings(options),
+    ...selection(options),
+    ...files(options),
+  ];
   return report(checkReport, "check-report", await run(options.binary, args, options.cwd));
+}
+
+/** One figure as plain JSON data, its value and samples held finite and named if not. JSON
+ * holds no infinity or NaN, so only this side can refuse one; every other rule is the
+ * binary's, which names the figure too. */
+function figure(index: number, item: unknown): unknown {
+  if (!isObject(item)) {
+    throw new TypeError(`figures[${index}] must be a figure object, not ${JSON.stringify(item)}`);
+  }
+  const numbers: [string, unknown][] = [["value", item.value]];
+  if (Array.isArray(item.samples)) {
+    numbers.push(
+      ...item.samples.map((sample, at): [string, unknown] => [`samples[${at}]`, sample]),
+    );
+  }
+  for (const [name, value] of numbers) {
+    if (typeof value === "number" && !Number.isFinite(value)) {
+      throw new RangeError(
+        `figures[${index}] (${JSON.stringify(item.id)}): its ${name} ${value} is not a finite number`,
+      );
+    }
+  }
+  return item;
+}
+
+/**
+ * Turn figures measured elsewhere into the check report: `onebudgetspec record`. No
+ * budget's command runs; each figure is judged against the budget with its id as `check`
+ * judges a measured value. Resolves with the report, one result per figure, in file order.
+ * Throws a `RangeError` naming a figure whose value or sample is not finite, running
+ * nothing; rejects with the binary's message, naming the figure, when one names no budget or
+ * repeats one or holds a member of the wrong type or a link that is not http or https
+ * (exit status 2), recording nothing.
+ */
+export async function record(options: RecordOptions): Promise<CheckReport> {
+  const given = options.figures;
+  const items = Array.isArray(given) ? given : isObject(given) ? given.figures : undefined;
+  if (!Array.isArray(items)) {
+    throw new TypeError(
+      `figures must be a figures document or an array of figures, not ${JSON.stringify(given)}`,
+    );
+  }
+  const document = { figures: Array.from(items, (item, index) => figure(index, item)) };
+  const args = [
+    "record",
+    "--json",
+    "--figures",
+    "-",
+    ...saved(options.saveResults),
+    ...settings(options),
+    ...files(options),
+  ];
+  return report(
+    checkReport,
+    "check-report",
+    await run(options.binary, args, options.cwd, JSON.stringify(document)),
+  );
+}
+
+/**
+ * Every setting in force, and where it came from: `onebudgetspec config show`. Resolves
+ * with each setting's value, its layer (`flag`, `environment`, `project`, `user` or
+ * `default`) and the flag's path, variable or file's name that stated it; rejects with the
+ * binary's message naming the key and its layer when a setting is unknown, of the wrong type
+ * or out of range (exit status 2).
+ */
+export async function configShow(options: ConfigShowOptions = {}): Promise<ConfigShow> {
+  const args = ["config", "show", "--json", ...settings(options)];
+  return report(configShowReport, "config-show", await run(options.binary, args, options.cwd));
 }
 
 /**
@@ -350,6 +514,7 @@ export async function checkSubjects(options: CheckSubjectsOptions): Promise<Subj
     "--json",
     "--subjects",
     "-",
+    ...settings(options),
     ...(overOnly ? ["--over-only"] : []),
     ...(recursive ? ["--recursive"] : []),
     ...selection(options),
@@ -366,19 +531,19 @@ export async function checkSubjects(options: CheckSubjectsOptions): Promise<Subj
  * Resolves with every budget the valid files register, as `list` reports them.
  */
 export async function validate(options: ValidateOptions = {}): Promise<ListReport> {
-  const args = ["validate", "--json", ...files(options)];
+  const args = ["validate", "--json", ...settings(options), ...files(options)];
   return report(listReport, "list-report", await run(options.binary, args, options.cwd));
 }
 
 /** Report the selected budgets, running no command: `onebudgetspec list`. */
 export async function listBudgets(options: ListOptions = {}): Promise<ListReport> {
-  const args = ["list", "--json", ...selection(options), ...files(options)];
+  const args = ["list", "--json", ...settings(options), ...selection(options), ...files(options)];
   return report(listReport, "list-report", await run(options.binary, args, options.cwd));
 }
 
 /** The JSON Schema bundle the binary prints: `onebudgetspec schema`. */
 export async function schema(options: SchemaOptions = {}): Promise<Record<string, unknown>> {
-  const stdout = await run(options.binary, ["schema"], undefined);
+  const stdout = await run(options.binary, ["schema", ...settings(options)], undefined);
   let bundle: unknown;
   try {
     bundle = JSON.parse(stdout);
@@ -406,7 +571,7 @@ export async function schema(options: SchemaOptions = {}): Promise<Record<string
 }
 
 /** Saved-input reproduction; no measuring commands run. */
-export type CompareOptions = {
+export type CompareOptions = SettingsOptions & {
   input: string;
   binary?: string | undefined;
   cwd?: string | undefined;
@@ -417,7 +582,7 @@ export type CompareOptions = {
 
 /** Compare saved ordinary results; delivery errors remain report diagnostics. */
 export async function compare(options: CompareOptions): Promise<ComparisonReport> {
-  const args = ["report", "--input", requiredInput(options.input), "--json"];
+  const args = ["report", "--input", requiredInput(options.input), "--json", ...settings(options)];
   if (options.reporter !== undefined) {
     args.push(
       "--reporter",
@@ -437,11 +602,18 @@ export async function compare(options: CompareOptions): Promise<ComparisonReport
 
 /** Render saved observations through the installed report command, without measuring. */
 export async function renderMarkdown(
-  options: Pick<CompareOptions, "input" | "binary" | "cwd">,
+  options: Pick<CompareOptions, "input" | "binary" | "cwd" | "config" | "set">,
 ): Promise<string> {
   return run(
     options.binary,
-    ["report", "--input", requiredInput(options.input), "--output", "markdown"],
+    [
+      "report",
+      "--input",
+      requiredInput(options.input),
+      "--output",
+      "markdown",
+      ...settings(options),
+    ],
     options.cwd,
   );
 }

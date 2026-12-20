@@ -32,6 +32,8 @@ const ROOTS = {
   "report-history": "report-history.ts",
   subjects: "subjects.ts",
   "subjects-report": "subjects-report.ts",
+  figures: "figures.ts",
+  "config-show": "config-show.ts",
 } as const;
 type Root = keyof typeof ROOTS;
 // ROOTS is a closed local literal; Object.keys loses only its known key union.
