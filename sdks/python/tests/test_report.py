@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from onebudgetspec_sdk import check, report
+from onebudgetspec_sdk import CheckReport, check, report
 
 RESULT_ENV = "ONEBUDGETSPEC_RESULT"
 
@@ -109,3 +109,113 @@ def test_a_check_reports_what_a_python_measurement_reported(
     assert results["p95"].verdict == "within"
     assert (results["bare"].actual, results["bare"].detail) == (1600, None)
     assert results["bare"].verdict == "over"
+
+
+#: The samples a measurement took: mean and median 12, all within a max limit of 15.
+SAMPLES = [14.0, 10.0, 12.0, 13.0, 11.0]
+
+
+def _budgets(directory: Path, args: list[str]) -> None:
+    (directory / "budgets.yaml").write_text(
+        "schema_version: 1\n"
+        "budgets:\n"
+        "  - id: p95\n"
+        "    measure: reported\n"
+        f"    command: {json.dumps([sys.executable, 'measure.py', *args])}\n"
+        "    unit: ms\n"
+        "    direction: max\n"
+        "    threshold: 15\n"
+    )
+
+
+def test_samples_a_measured_time_and_a_link_reach_the_saved_report_with_the_value_judged(
+    tmp_path: Path, built_binary: Path
+) -> None:
+    """The value, above a limit every sample is within, is judged; the extras are kept."""
+    (tmp_path / "measure.py").write_text(
+        "import json, sys\n"
+        "from onebudgetspec_sdk import report\n"
+        "report(16, 'p95 of 5 runs', samples=json.loads(sys.argv[1]),\n"
+        "       measured_at='2026-03-04T05:06:07.250+00:00',\n"
+        "       link={'url': 'https://dashboards.example.test/p95', 'label': 'Dashboard'})\n"
+    )
+    _budgets(tmp_path, [json.dumps(SAMPLES)])
+    checked = check(cwd=tmp_path, save_results="out/check.json", binary=built_binary)
+    saved_text = (tmp_path / "out" / "check.json").read_text()
+    assert CheckReport.model_validate_json(saved_text) == checked
+    saved = json.loads(saved_text)
+    (result,) = checked.results
+    assert (result.actual, result.verdict, result.headroom) == (16, "over", -1)
+    assert sum(SAMPLES) / len(SAMPLES) == sorted(SAMPLES)[2] == 12
+    assert result.samples == SAMPLES
+    assert saved["results"][0]["samples"] == SAMPLES
+    assert saved["results"][0]["measured_at"] == "2026-03-04T05:06:07.250Z"
+    assert result.link is not None
+    assert (result.link.url, result.link.label) == (
+        "https://dashboards.example.test/p95",
+        "Dashboard",
+    )
+    assert result.detail == "p95 of 5 runs"
+
+
+def test_today_s_call_writes_the_result_and_report_earlier_releases_wrote(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, built_binary: Path
+) -> None:
+    """Called as before, the file and the saved result carry no new member."""
+    result_file = tmp_path / "result.json"
+    monkeypatch.setenv(RESULT_ENV, str(result_file))
+    assert report(3, "d", samples=[]) is True
+    assert result_file.read_text() == '{"value": 3, "detail": "d"}'
+    monkeypatch.delenv(RESULT_ENV)
+    (tmp_path / "measure.py").write_text(
+        "from onebudgetspec_sdk import report\nreport(12.5, 'today')\n"
+    )
+    _budgets(tmp_path, [])
+    check(cwd=tmp_path, save_results="check.json", binary=built_binary)
+    saved = json.loads((tmp_path / "check.json").read_text())["results"][0]
+    assert not {"samples", "measured_at", "link"} & set(saved), saved
+
+
+@pytest.mark.parametrize(
+    ("extras", "error", "match"),
+    [
+        ({"link": {"url": "ftp://files.example.test/r", "label": "R"}}, ValueError, "scheme ftp"),
+        ({"link": {"url": "javascript://x", "label": "R"}}, ValueError, "scheme javascript"),
+        ({"link": {"url": "https://x.test", "label": "a" * 41}}, ValueError, "is invalid"),
+        ({"link": {"url": "https://x.test"}}, ValueError, "is invalid"),
+        ({"link": "https://x.test"}, TypeError, "mapping of url and label"),
+        ({"samples": [1, math.nan]}, ValueError, r"samples\[1\]"),
+        ({"samples": [1, "2"]}, TypeError, "must be a number"),
+        ({"samples": "12"}, TypeError, "sequence of numbers"),
+        ({"measured_at": "yesterday"}, ValueError, "not an RFC 3339 time"),
+        ({"measured_at": "2026-03-04T05:06:07"}, ValueError, "no timezone"),
+        ({"measured_at": 1700000000}, TypeError, "must be a datetime"),
+    ],
+)
+def test_an_invalid_extra_is_refused_by_name_without_writing(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    extras: dict[str, object],
+    error: type[Exception],
+    match: str,
+) -> None:
+    """A link that is not http or https, a non-finite sample or a time with no zone."""
+    result_file = tmp_path / "result.json"
+    result_file.write_text("untouched")
+    monkeypatch.setenv(RESULT_ENV, str(result_file))
+    with pytest.raises(error, match=match):
+        # The wrong types are the point: a caller with no type checker can pass them.
+        report(1, **extras)  # ty: ignore[invalid-argument-type]
+    assert result_file.read_text() == "untouched"
+
+
+def test_a_measured_time_as_a_datetime_is_written_as_rfc_3339(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An aware datetime is written with its offset."""
+    from datetime import UTC, datetime
+
+    result_file = tmp_path / "result.json"
+    monkeypatch.setenv(RESULT_ENV, str(result_file))
+    report(1, measured_at=datetime(2026, 3, 4, 5, 6, 7, tzinfo=UTC))
+    assert json.loads(result_file.read_text())["measured_at"] == "2026-03-04T05:06:07+00:00"

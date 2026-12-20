@@ -78,9 +78,12 @@ impl Layers {
         for (name, value) in self.environment(extra) {
             command.env(name, value);
         }
-        // Windows needs its system root to start a process at all.
-        if let Some(root) = std::env::var_os("SYSTEMROOT") {
-            command.env("SYSTEMROOT", root);
+        // Windows needs its system root to start a process at all, and a coverage run
+        // collects the binary's profile where this variable names.
+        for kept in ["SYSTEMROOT", "LLVM_PROFILE_FILE"] {
+            if let Some(value) = std::env::var_os(kept) {
+                command.env(kept, value);
+            }
         }
         Run::from(output(&mut command))
     }

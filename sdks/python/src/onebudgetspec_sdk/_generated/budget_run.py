@@ -34,6 +34,37 @@ class ResultNote(BaseModel):
     """
 
 
+class SavedAnalysis(BaseModel):
+    """
+    The `analysis` settings a project file states, saved with a run: only the keys it
+    states, each `None` where it states none.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    confidence: float | None = None
+    """
+    The confidence of the expected range.
+    """
+    min_measurements: int | None = Field(None, ge=2)
+    """
+    Distinct measurements before a budget has a baseline.
+    """
+    min_measurements_after: int | None = Field(None, ge=2)
+    """
+    Distinct measurements on the new side of a shift.
+    """
+    min_noise_ratio: float | None = None
+    """
+    The smallest shift, in multiples of noise.
+    """
+    noise_floor_percent: float | None = None
+    """
+    The least noise, as a percentage of the mean.
+    """
+
+
 class UnavailableBudget(BaseModel):
     """
     The saved `UnavailableBudget` wire contract.
@@ -64,6 +95,11 @@ class BudgetRun(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
     )
+    analysis: SavedAnalysis | None = None
+    """
+    The `analysis` settings the project file stated when this run measured; absent when
+    it stated none. A flag, a variable and the user file are never saved.
+    """
     attempt: int = Field(..., ge=1)
     """
     Positive host attempt number; the latest completed attempt wins.

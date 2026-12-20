@@ -50,6 +50,12 @@ use wire::{Keyed, ListWire, ReportWire, RunWire, key};
 pub const LINK_URL_MAX_CHARS: usize = 2048;
 /// The longest link label, in characters.
 pub const LINK_LABEL_MAX_CHARS: usize = 40;
+/// [`Link::new`]'s address rules as the schema states them: http or https, a host, and no
+/// whitespace or control character.
+const URL_PATTERN: &str =
+    r"^[Hh][Tt][Tt][Pp][Ss]?://[^/\s\u0000-\u001F\u007F-\u009F][^\s\u0000-\u001F\u007F-\u009F]*$";
+/// [`Link::new`]'s label rules as the schema states them: not blank, no control character.
+const LABEL_PATTERN: &str = r"^[^\u0000-\u001F\u007F-\u009F]*[^\s\u0000-\u001F\u007F-\u009F][^\u0000-\u001F\u007F-\u009F]*$";
 
 /// Something a result or a budget opens other than its commit and time, such as a dashboard
 /// or a report: an http or https address and a short label.
@@ -162,13 +168,13 @@ impl JsonSchema for Link {
                 "url": {
                     "description": "An http or https address, at most 2,048 characters.",
                     "type": "string",
-                    "pattern": "^[Hh][Tt][Tt][Pp][Ss]?://[^/\\s]",
+                    "pattern": URL_PATTERN,
                     "maxLength": LINK_URL_MAX_CHARS,
                 },
                 "label": {
                     "description": "What the link is shown as, at most 40 characters.",
                     "type": "string",
-                    "minLength": 1,
+                    "pattern": LABEL_PATTERN,
                     "maxLength": LINK_LABEL_MAX_CHARS,
                 },
             },

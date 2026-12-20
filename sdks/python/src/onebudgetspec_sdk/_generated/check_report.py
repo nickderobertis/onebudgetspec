@@ -42,6 +42,32 @@ class Host(BaseModel):
     """
 
 
+class Link(BaseModel):
+    """
+    Something to open other than the commit and time, such as a dashboard: an http or https `url` and a short `label`.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    label: str = Field(
+        ...,
+        max_length=40,
+        pattern="^[^\\u0000-\\u001F\\u007F-\\u009F]*[^\\s\\u0000-\\u001F\\u007F-\\u009F][^\\u0000-\\u001F\\u007F-\\u009F]*$",
+    )
+    """
+    What the link is shown as, at most 40 characters.
+    """
+    url: str = Field(
+        ...,
+        max_length=2048,
+        pattern="^[Hh][Tt][Tt][Pp][Ss]?://[^/\\s\\u0000-\\u001F\\u007F-\\u009F][^\\s\\u0000-\\u001F\\u007F-\\u009F]*$",
+    )
+    """
+    An http or https address, at most 2,048 characters.
+    """
+
+
 Verdict = TypeAliasType("Verdict", Literal["within", "over", "error"])
 """
 A result's verdict.
@@ -100,6 +126,21 @@ class CheckResult(BaseModel):
     labels: list[str]
     """
     The budget's labels, empty when it has none.
+    """
+    link: Link | None = None
+    """
+    A link of this measurement's own, which wins over the budget's; absent when it gave
+    none.
+    """
+    measured_at: AwareDatetime | None = None
+    """
+    When the figure was really taken (RFC 3339), as the measurement stated it; absent
+    when it stated none.
+    """
+    samples: list[float] | None = None
+    """
+    Every sample the measurement took, in the order it gave them; absent when it gave
+    none. `actual` stays the one figure judged, whatever the samples say.
     """
     started_at: AwareDatetime
     """

@@ -91,7 +91,7 @@ pub struct Setting {
     pub name: Option<String>,
 }
 
-/// A resolved count: its value, its layer, and what stated it, as for [`Setting`].
+/// A resolved count: its value, its layer, and what stated it, as a `Setting` holds them.
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]

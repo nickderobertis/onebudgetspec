@@ -45,6 +45,43 @@ fn a_link_is_an_http_or_https_address_with_a_host_and_a_short_label() {
     );
 }
 
+/// The schema states `Link::new`'s rules, so the SDKs' reporters can hold a link to them
+/// from the generated schema: the two agree on every case here.
+#[test]
+fn the_link_schema_accepts_exactly_what_link_new_accepts() {
+    let schema = serde_json::to_value(schemars::schema_for!(Link)).unwrap();
+    let validator = jsonschema::validator_for(&schema).unwrap();
+    let long_url = format!("https://x.test/{}", "a".repeat(2040));
+    let longer_url = format!("https://x.test/{}", "a".repeat(2041));
+    for (url, label) in [
+        ("https://x.test", "Dashboard"),
+        ("HtTp://x.test/a?b=c#d", "x"),
+        ("https://x.test/é", "Überblick"),
+        (long_url.as_str(), "x"),
+        (longer_url.as_str(), "x"),
+        ("https://x.test", "forty characters exactly, not one more!!"),
+        (
+            "https://x.test",
+            "forty-one characters exactly, not one more",
+        ),
+        ("ftp://x.test", "x"),
+        ("x.test", "x"),
+        ("https://", "x"),
+        ("https:///a", "x"),
+        ("https:// x.test", "x"),
+        ("https://x.test/a b", "x"),
+        ("https://x.test/a\u{7}", "x"),
+        ("https://x.test", ""),
+        ("https://x.test", "   "),
+        ("https://x.test", "a\u{1}b"),
+        ("https://x.test", " padded "),
+    ] {
+        let by_type = Link::new(url, label).is_ok();
+        let by_schema = validator.is_valid(&json!({"url": url, "label": label}));
+        assert_eq!(by_type, by_schema, "{url:?} {label:?}");
+    }
+}
+
 #[test]
 fn extras_and_budget_extras_default_to_none_and_commit_related() {
     let extras = Extras::default();
@@ -261,4 +298,27 @@ fn recording_refuses_an_unknown_budget_and_a_non_finite_sample() {
     assert!(error.reason.contains("no selected budget"), "{error}");
     let report = selected.record_measured(&[]).unwrap();
     assert!(report.report.results.is_empty());
+}
+
+/// The generated Python model dumps an absent addition as `null`; reading it back is reading
+/// no addition, so a document that SDK loaded and saved again is not refused.
+#[test]
+fn an_addition_dumped_as_null_reads_as_absent() {
+    let mut report = saved_report();
+    for (key, value) in [
+        ("samples", Value::Null),
+        ("measured_at", Value::Null),
+        ("link", Value::Null),
+    ] {
+        report["results"][0][key] = value;
+    }
+    let read: MeasuredReport = serde_json::from_value(report).unwrap();
+    assert_eq!(read.extras("budgets.yaml", "p95"), None);
+    let list = json!({"schema_version": 1, "budgets": [{
+        "id": "p95", "file": "budgets.yaml", "description": null, "labels": [],
+        "measure": "reported", "command": ["node", "p95.js"], "unit": "ms", "direction": "max",
+        "threshold": 15.0, "timeout_seconds": null, "commit_related": null, "link": null,
+    }]});
+    let read: MeasuredList = serde_json::from_value(list).unwrap();
+    assert_eq!(read.budget_extras("budgets.yaml", "p95"), None);
 }

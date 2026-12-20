@@ -107,7 +107,11 @@ pub(crate) struct ResultWire {
     pub host: Host,
     /// Every sample the measurement took, in the order it gave them; absent when it gave
     /// none. `actual` stays the one figure judged, whatever the samples say.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        default,
+        deserialize_with = "null_is_default",
+        skip_serializing_if = "Vec::is_empty"
+    )]
     pub samples: Vec<f64>,
     /// When the figure was really taken (RFC 3339), as the measurement stated it; absent
     /// when it stated none.
@@ -158,7 +162,11 @@ pub(crate) struct ListedWire {
     pub timeout_seconds: Option<u64>,
     /// `false` for a figure commits do not cause, such as free cache space; absent when
     /// true, the default.
-    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    #[serde(
+        default = "default_true",
+        deserialize_with = "null_is_true",
+        skip_serializing_if = "is_true"
+    )]
     pub commit_related: bool,
     /// The budget's own link, such as a dashboard; absent when it has none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -283,7 +291,19 @@ pub(crate) struct RunWire {
 /// The generated Python model dumps an absent optional list as `null`, so a run that SDK
 /// loaded and saved again reads as one with no notes rather than as a refused document.
 fn null_is_empty<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<ResultNote>, D::Error> {
-    Ok(Option::<Vec<ResultNote>>::deserialize(deserializer)?.unwrap_or_default())
+    null_is_default(deserializer)
+}
+
+/// An addition the generated Python model dumps as `null` when absent reads as absent.
+fn null_is_default<'de, D: Deserializer<'de>, T: Default + Deserialize<'de>>(
+    deserializer: D,
+) -> Result<T, D::Error> {
+    Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
+}
+
+/// `commit_related` dumped as `null` by the generated Python model is the default, true.
+fn null_is_true<'de, D: Deserializer<'de>>(deserializer: D) -> Result<bool, D::Error> {
+    Ok(Option::<bool>::deserialize(deserializer)?.unwrap_or(true))
 }
 
 impl ResultWire {
