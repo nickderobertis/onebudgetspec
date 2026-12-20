@@ -98,6 +98,7 @@ A new conformance case must use only flags both SDK runners parse; each fails on
 - `crates/onebudgetspec-e2e/tests/journeys/detail.rs` — `detail` is the command's, or null.
 - `crates/onebudgetspec-e2e/tests/journeys/measurement_order.rs` — once each, one at a time, in file order; unselected never run.
 - `crates/onebudgetspec-e2e/tests/journeys/conditions.rs` — declared conditions run once per file and reach only that file's results.
+- `crates/onebudgetspec-e2e/tests/journeys/configuration.rs` — each `analysis` key from one layer alone, then flag, environment, project file (found upward), user file and default winning in turn, the binary's `config show` and `config::resolve` agreeing at every step; a named file replacing both from `--config` and `ONEBUDGETSPEC_CONFIG`; an unknown key, a wrong type and a value out of range refused at every layer naming key and layer, before anything runs.
 - `crates/onebudgetspec-e2e/tests/journeys/returned_conditions.rs` — returned conditions stay in their result; collisions and malformed ones are errors.
 - `crates/onebudgetspec-e2e/tests/journeys/budget_id.rs` — `ONEBUDGETSPEC_BUDGET_ID` reaches every budget's command and no condition's; one generic runner serves two budgets.
 - `crates/onebudgetspec-e2e/tests/journeys/command_environment.rs` — working directory, a relative program found from the file's directory, inherited environment, empty result file, no shell.

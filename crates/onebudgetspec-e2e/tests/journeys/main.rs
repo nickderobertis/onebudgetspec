@@ -9,6 +9,7 @@ mod command_environment;
 mod command_stderr;
 mod compatibility;
 mod conditions;
+mod configuration;
 mod detail;
 mod discovery;
 mod elapsed;
