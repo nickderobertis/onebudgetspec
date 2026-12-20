@@ -62,7 +62,8 @@ export interface BudgetRun {
 }
 /**
  * The `analysis` settings a project file states, saved with a run: only the keys it
- * states, each `None` where it states none.
+ * states, each `None` where it states none. A saved run is read back only with every
+ * stated value in the range the configuration accepts.
  */
 export interface SavedAnalysis {
   /**

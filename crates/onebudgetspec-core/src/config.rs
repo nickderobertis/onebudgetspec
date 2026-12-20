@@ -75,10 +75,11 @@ impl Layer {
     }
 }
 
+// llmlint: ignore-block[invalid_states_unrepresentable] `{value, layer, name?}` is the `config-show` wire shape both SDKs generate their models from and the plan fixes; a layer-tagged enum would change that schema and this public Rust API. `resolve` builds every setting in one place, naming a source for each layer but the default, and reading one back refuses a stated layer without a name and a default with one.
 /// A resolved number: its value, its layer, and the flag's path, the variable or the file's
 /// name that stated it.
 #[non_exhaustive]
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Setting {
     /// The value in force.
@@ -93,7 +94,7 @@ pub struct Setting {
 
 /// A resolved count: its value, its layer, and what stated it, as a `Setting` holds them.
 #[non_exhaustive]
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CountSetting {
     /// The value in force.
@@ -104,6 +105,49 @@ pub struct CountSetting {
     /// default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+}
+
+// llmlint: ignore-end[invalid_states_unrepresentable]
+
+/// A setting as written, before its layer and name are held to agree.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SettingDocument<T> {
+    value: T,
+    layer: Layer,
+    #[serde(default)]
+    name: Option<String>,
+}
+
+impl<T> SettingDocument<T> {
+    /// Its parts, when a default names nothing and every other layer names its source.
+    fn agreed<E: serde::de::Error>(self) -> Result<(T, Layer, Option<String>), E> {
+        match (self.layer, self.name) {
+            (Layer::Default, Some(name)) => Err(E::custom(format!(
+                "a default setting names no source, but this one names \"{name}\""
+            ))),
+            (Layer::Default, None) => Ok((self.value, Layer::Default, None)),
+            (layer, Some(name)) if !name.is_empty() => Ok((self.value, layer, Some(name))),
+            (layer, _) => Err(E::custom(format!(
+                "a setting from the {} layer must name the flag, variable or file that stated it",
+                layer.as_str()
+            ))),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for Setting {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let (value, layer, name) = SettingDocument::<f64>::deserialize(deserializer)?.agreed()?;
+        Ok(Self { value, layer, name })
+    }
+}
+
+impl<'de> Deserialize<'de> for CountSetting {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let (value, layer, name) = SettingDocument::<u32>::deserialize(deserializer)?.agreed()?;
+        Ok(Self { value, layer, name })
+    }
 }
 
 /// The `analysis` section, resolved: the numbers history is judged by.

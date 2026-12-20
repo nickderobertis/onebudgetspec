@@ -171,7 +171,7 @@ export const reportSchemas = {
             description: "An http or https address, at most 2,048 characters.",
             maxLength: 2048,
             pattern:
-              "^[Hh][Tt][Tt][Pp][Ss]?://[^/\\s\\u0000-\\u001F\\u007F-\\u009F][^\\s\\u0000-\\u001F\\u007F-\\u009F]*$",
+              "^[Hh][Tt][Tt][Pp][Ss]?://[^/?#@:\\s\\u0000-\\u001F\\u007F-\\u009F][^\\s\\u0000-\\u001F\\u007F-\\u009F]*$",
             type: "string",
           },
         },
@@ -235,7 +235,7 @@ export const reportSchemas = {
             description: "An http or https address, at most 2,048 characters.",
             maxLength: 2048,
             pattern:
-              "^[Hh][Tt][Tt][Pp][Ss]?://[^/\\s\\u0000-\\u001F\\u007F-\\u009F][^\\s\\u0000-\\u001F\\u007F-\\u009F]*$",
+              "^[Hh][Tt][Tt][Pp][Ss]?://[^/?#@:\\s\\u0000-\\u001F\\u007F-\\u009F][^\\s\\u0000-\\u001F\\u007F-\\u009F]*$",
             type: "string",
           },
         },
@@ -490,7 +490,7 @@ export const reportSchemas = {
             description: "An http or https address, at most 2,048 characters.",
             maxLength: 2048,
             pattern:
-              "^[Hh][Tt][Tt][Pp][Ss]?://[^/\\s\\u0000-\\u001F\\u007F-\\u009F][^\\s\\u0000-\\u001F\\u007F-\\u009F]*$",
+              "^[Hh][Tt][Tt][Pp][Ss]?://[^/?#@:\\s\\u0000-\\u001F\\u007F-\\u009F][^\\s\\u0000-\\u001F\\u007F-\\u009F]*$",
             type: "string",
           },
         },
@@ -586,7 +586,7 @@ export const reportSchemas = {
       SavedAnalysis: {
         additionalProperties: false,
         description:
-          "The `analysis` settings a project file states, saved with a run: only the keys it\nstates, each `None` where it states none.",
+          "The `analysis` settings a project file states, saved with a run: only the keys it\nstates, each `None` where it states none. A saved run is read back only with every\nstated value in the range the configuration accepts.",
         properties: {
           confidence: {
             description: "The confidence of the expected range.",
@@ -2270,7 +2270,7 @@ export const reportSchemas = {
             description: "An http or https address, at most 2,048 characters.",
             maxLength: 2048,
             pattern:
-              "^[Hh][Tt][Tt][Pp][Ss]?://[^/\\s\\u0000-\\u001F\\u007F-\\u009F][^\\s\\u0000-\\u001F\\u007F-\\u009F]*$",
+              "^[Hh][Tt][Tt][Pp][Ss]?://[^/?#@:\\s\\u0000-\\u001F\\u007F-\\u009F][^\\s\\u0000-\\u001F\\u007F-\\u009F]*$",
             type: "string",
           },
         },

@@ -165,7 +165,7 @@ REPORT_SCHEMAS: dict[str, dict[str, object]] = {
                     "url": {
                         "description": "An http or https address, at most 2,048 characters.",
                         "maxLength": 2048,
-                        "pattern": "^[Hh][Tt][Tt][Pp][Ss]?://[^/\\s\\u0000-\\u001F\\u007F-\\u009F][^\\s\\u0000-\\u001F\\u007F-\\u009F]*$",
+                        "pattern": "^[Hh][Tt][Tt][Pp][Ss]?://[^/?#@:\\s\\u0000-\\u001F\\u007F-\\u009F][^\\s\\u0000-\\u001F\\u007F-\\u009F]*$",
                         "type": "string",
                     },
                 },
@@ -238,7 +238,7 @@ REPORT_SCHEMAS: dict[str, dict[str, object]] = {
                     "url": {
                         "description": "An http or https address, at most 2,048 characters.",
                         "maxLength": 2048,
-                        "pattern": "^[Hh][Tt][Tt][Pp][Ss]?://[^/\\s\\u0000-\\u001F\\u007F-\\u009F][^\\s\\u0000-\\u001F\\u007F-\\u009F]*$",
+                        "pattern": "^[Hh][Tt][Tt][Pp][Ss]?://[^/?#@:\\s\\u0000-\\u001F\\u007F-\\u009F][^\\s\\u0000-\\u001F\\u007F-\\u009F]*$",
                         "type": "string",
                     },
                 },
@@ -516,7 +516,7 @@ REPORT_SCHEMAS: dict[str, dict[str, object]] = {
                     "url": {
                         "description": "An http or https address, at most 2,048 characters.",
                         "maxLength": 2048,
-                        "pattern": "^[Hh][Tt][Tt][Pp][Ss]?://[^/\\s\\u0000-\\u001F\\u007F-\\u009F][^\\s\\u0000-\\u001F\\u007F-\\u009F]*$",
+                        "pattern": "^[Hh][Tt][Tt][Pp][Ss]?://[^/?#@:\\s\\u0000-\\u001F\\u007F-\\u009F][^\\s\\u0000-\\u001F\\u007F-\\u009F]*$",
                         "type": "string",
                     },
                 },
@@ -623,7 +623,7 @@ REPORT_SCHEMAS: dict[str, dict[str, object]] = {
             },
             "SavedAnalysis": {
                 "additionalProperties": False,
-                "description": "The `analysis` settings a project file states, saved with a run: only the keys it\nstates, each `None` where it states none.",
+                "description": "The `analysis` settings a project file states, saved with a run: only the keys it\nstates, each `None` where it states none. A saved run is read back only with every\nstated value in the range the configuration accepts.",
                 "properties": {
                     "confidence": {
                         "description": "The confidence of the expected range.",
@@ -2436,7 +2436,7 @@ REPORT_SCHEMAS: dict[str, dict[str, object]] = {
                     "url": {
                         "description": "An http or https address, at most 2,048 characters.",
                         "maxLength": 2048,
-                        "pattern": "^[Hh][Tt][Tt][Pp][Ss]?://[^/\\s\\u0000-\\u001F\\u007F-\\u009F][^\\s\\u0000-\\u001F\\u007F-\\u009F]*$",
+                        "pattern": "^[Hh][Tt][Tt][Pp][Ss]?://[^/?#@:\\s\\u0000-\\u001F\\u007F-\\u009F][^\\s\\u0000-\\u001F\\u007F-\\u009F]*$",
                         "type": "string",
                     },
                 },

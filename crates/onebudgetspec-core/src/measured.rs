@@ -52,8 +52,7 @@ pub const LINK_URL_MAX_CHARS: usize = 2048;
 pub const LINK_LABEL_MAX_CHARS: usize = 40;
 /// [`Link::new`]'s address rules as the schema states them: http or https, a host, and no
 /// whitespace or control character.
-const URL_PATTERN: &str =
-    r"^[Hh][Tt][Tt][Pp][Ss]?://[^/\s\u0000-\u001F\u007F-\u009F][^\s\u0000-\u001F\u007F-\u009F]*$";
+const URL_PATTERN: &str = r"^[Hh][Tt][Tt][Pp][Ss]?://[^/?#@:\s\u0000-\u001F\u007F-\u009F][^\s\u0000-\u001F\u007F-\u009F]*$";
 /// [`Link::new`]'s label rules as the schema states them: not blank, no control character.
 const LABEL_PATTERN: &str = r"^[^\u0000-\u001F\u007F-\u009F]*[^\s\u0000-\u001F\u007F-\u009F][^\u0000-\u001F\u007F-\u009F]*$";
 
@@ -106,7 +105,12 @@ impl Link {
                 "the link \"{url}\" has the scheme {scheme}; a link must be http or https"
             ));
         }
-        if rest.is_empty() || rest.starts_with('/') {
+        // The host opens the authority, or follows its user information: a path, query,
+        // fragment, port or empty user information there leaves none.
+        if matches!(
+            rest.chars().next(),
+            None | Some('/' | '?' | '#' | '@' | ':')
+        ) {
             return refuse(format!("the link \"{url}\" names no host"));
         }
         if url.chars().count() > LINK_URL_MAX_CHARS {
@@ -239,9 +243,10 @@ impl Default for BudgetExtras {
 }
 
 /// The `analysis` settings a project file states, saved with a run: only the keys it
-/// states, each `None` where it states none.
+/// states, each `None` where it states none. A saved run is read back only with every
+/// stated value in the range the configuration accepts.
 #[non_exhaustive]
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SavedAnalysis {
     /// The smallest shift, in multiples of noise.
@@ -261,6 +266,63 @@ pub struct SavedAnalysis {
     /// The least noise, as a percentage of the mean.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub noise_floor_percent: Option<f64>,
+}
+
+/// A saved `analysis` as written, before its values are held to their ranges.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SavedAnalysisDocument {
+    #[serde(default)]
+    min_noise_ratio: Option<f64>,
+    #[serde(default)]
+    confidence: Option<f64>,
+    #[serde(default)]
+    min_measurements: Option<u32>,
+    #[serde(default)]
+    min_measurements_after: Option<u32>,
+    #[serde(default)]
+    noise_floor_percent: Option<f64>,
+}
+
+impl<'de> Deserialize<'de> for SavedAnalysis {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let document = SavedAnalysisDocument::deserialize(deserializer)?;
+        let refuse = |key: &str, reason: String| {
+            serde::de::Error::custom(format!("analysis.{key} {reason}"))
+        };
+        for (key, value) in [
+            ("min_noise_ratio", document.min_noise_ratio),
+            ("noise_floor_percent", document.noise_floor_percent),
+        ] {
+            if let Some(value) = value.filter(|value| !(value.is_finite() && *value > 0.0)) {
+                return Err(refuse(key, format!("{value} is not above 0")));
+            }
+        }
+        if let Some(value) = document
+            .confidence
+            .filter(|value| !(*value > 0.0 && *value < 1.0))
+        {
+            return Err(refuse(
+                "confidence",
+                format!("{value} is not between 0 and 1"),
+            ));
+        }
+        for (key, value) in [
+            ("min_measurements", document.min_measurements),
+            ("min_measurements_after", document.min_measurements_after),
+        ] {
+            if let Some(value) = value.filter(|value| *value < 2) {
+                return Err(refuse(key, format!("{value} is under 2")));
+            }
+        }
+        Ok(Self {
+            min_noise_ratio: document.min_noise_ratio,
+            confidence: document.confidence,
+            min_measurements: document.min_measurements,
+            min_measurements_after: document.min_measurements_after,
+            noise_floor_percent: document.noise_floor_percent,
+        })
+    }
 }
 
 impl SavedAnalysis {

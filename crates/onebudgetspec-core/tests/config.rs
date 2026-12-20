@@ -212,3 +212,38 @@ fn every_malformed_input_is_refused_naming_what_stated_it() {
     let error = refused(&named);
     assert!(error.to_string().contains("does not exist"), "{error}");
 }
+
+#[test]
+fn a_shown_configuration_reads_back_only_when_each_layer_and_name_agree() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut sources = sources(dir.path(), &[]);
+    sources.sets = vec!["analysis.min_measurements=7".to_owned()];
+    let resolved = config::resolve(&sources).unwrap();
+    let shown = serde_json::to_value(&resolved).unwrap();
+    assert_eq!(
+        serde_json::from_value::<config::Configuration>(shown.clone()).unwrap(),
+        resolved
+    );
+    for (key, setting, reason) in [
+        (
+            "confidence",
+            serde_json::json!({"value": 0.997, "layer": "default", "name": "x.yaml"}),
+            "a default setting names no source",
+        ),
+        (
+            "min_measurements",
+            serde_json::json!({"value": 7, "layer": "flag"}),
+            "from the flag layer must name",
+        ),
+        (
+            "noise_floor_percent",
+            serde_json::json!({"value": 2.0, "layer": "project", "name": ""}),
+            "from the project layer must name",
+        ),
+    ] {
+        let mut stated = shown.clone();
+        stated["analysis"][key] = setting;
+        let error = serde_json::from_value::<config::Configuration>(stated).unwrap_err();
+        assert!(error.to_string().contains(reason), "{key}: {error}");
+    }
+}

@@ -24,6 +24,10 @@ fn a_link_is_an_http_or_https_address_with_a_host_and_a_short_label() {
         ("javascript://x.test", "x", "has the scheme javascript"),
         ("https://", "x", "names no host"),
         ("https:///path", "x", "names no host"),
+        ("https://?query", "x", "names no host"),
+        ("https://#fragment", "x", "names no host"),
+        ("https://:8080/a", "x", "names no host"),
+        ("https://@x.test", "x", "names no host"),
         (long_url.as_str(), "x", "longer than 2048"),
         ("https://x.test/a b", "x", "whitespace"),
         ("https://x.test", " ", "empty label"),
@@ -68,6 +72,11 @@ fn the_link_schema_accepts_exactly_what_link_new_accepts() {
         ("x.test", "x"),
         ("https://", "x"),
         ("https:///a", "x"),
+        ("https://?a", "x"),
+        ("https://#a", "x"),
+        ("https://:80", "x"),
+        ("https://@x.test", "x"),
+        ("https://user@x.test:8080/a", "x"),
         ("https:// x.test", "x"),
         ("https://x.test/a b", "x"),
         ("https://x.test/a\u{7}", "x"),
@@ -187,6 +196,23 @@ fn a_run_keeps_every_addition_and_a_result_s_link_wins_over_its_budget_s() {
     let read: MeasuredRun = serde_json::from_value(written.clone()).unwrap();
     assert_eq!(read, run);
     assert_eq!(read.budget_extras("budgets.yaml", "p95"), Some(&budget));
+    // A saved analysis is read back only with its values in the configuration's ranges.
+    for (key, value, reason) in [
+        ("min_noise_ratio", json!(-1.0), "is not above 0"),
+        ("noise_floor_percent", json!(0.0), "is not above 0"),
+        ("confidence", json!(1.5), "is not between 0 and 1"),
+        ("min_measurements", json!(1), "is under 2"),
+        ("min_measurements_after", json!(0), "is under 2"),
+    ] {
+        let mut stated = written.clone();
+        stated["analysis"] = json!({ key: value });
+        let error = serde_json::from_value::<MeasuredRun>(stated).unwrap_err();
+        assert!(
+            error.to_string().contains(&format!("analysis.{key} "))
+                && error.to_string().contains(reason),
+            "{key}: {error}"
+        );
+    }
     assert_eq!(serde_json::from_value::<BudgetRun>(written).unwrap(), today);
 
     // An empty analysis is left out, and the defaults remove what was set.
