@@ -218,14 +218,21 @@ fn documents_with_additions_load_into_0_3_0s_types_with_the_same_values() {
     let answer = same_from_both(&plain_args);
     assert!(answer.contains("run Ok(())"), "{answer}");
 
-    // The display path differs between the two directories, and nothing else may.
+    // The display path differs between the two directories, and nothing else may. It is
+    // printed inside JSON, so it is matched as JSON writes it: escaped, which on Windows
+    // doubles every backslash of the directory.
     let added_args = args(&added);
     let added_args: Vec<&str> = added_args.iter().map(String::as_str).collect();
     let (status, from_additions, stderr) = program("tree", &added_args);
     assert_eq!(status, 0, "{stderr}");
-    let plain_dir = plain[0].parent().unwrap().to_str().unwrap();
-    let added_dir = added[0].parent().unwrap().to_str().unwrap();
-    assert_eq!(from_additions.replace(added_dir, plain_dir), answer);
+    let in_json = |path: &Path| {
+        let quoted = serde_json::to_string(path.to_str().unwrap()).unwrap();
+        quoted[1..quoted.len() - 1].to_owned()
+    };
+    let plain_dir = in_json(plain[0].parent().unwrap());
+    let added_dir = in_json(added[0].parent().unwrap());
+    assert!(from_additions.contains(&added_dir), "{from_additions}");
+    assert_eq!(from_additions.replace(&added_dir, &plain_dir), answer);
     for addition in [
         "\"samples\":",
         "\"measured_at\":",
