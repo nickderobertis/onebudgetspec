@@ -868,7 +868,7 @@ fn a_cached_entry_that_cannot_be_read_is_fetched_again_never_an_error() {
 
     // A damaged entry is read again from the provider, once, and gives the same history:
     // a length cut short, another magic, a file name that is not UTF-8, a file name cut
-    // short and a file's content cut short.
+    // short, a file's content cut short, a file no entry holds and a file named twice.
     let whole = fs::read(&entry).expect("the entry");
     let magic = b"onebudgetspec-entry-1\n";
     assert!(whole.starts_with(magic), "an entry opens with its magic");
@@ -889,6 +889,14 @@ fn a_cached_entry_that_cannot_be_read_is_fetched_again_never_an_error() {
         (
             "content cut short",
             [&magic[..], &length(1), b"a", &length(10), b"xy"].concat(),
+        ),
+        (
+            "a file no entry holds",
+            [&magic[..], &length(1), b"a", &length(0)].concat(),
+        ),
+        (
+            "a file named twice",
+            [&whole[..], &whole[magic.len()..]].concat(),
         ),
     ];
     for (what, damage) in damages {

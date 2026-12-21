@@ -503,7 +503,8 @@ impl Bundle {
         bytes
     }
 
-    /// The bundle `bytes` hold; `None` for one that is damaged, a part cut short among it.
+    /// The bundle `bytes` hold; `None` for one that is damaged: a part cut short, or a file
+    /// this library does not read or one named twice, as no bundle it writes holds.
     fn read(bytes: &[u8]) -> Option<Self> {
         fn take<'b>(rest: &mut &'b [u8], count: usize) -> Option<&'b [u8]> {
             let (taken, after) = (rest.get(..count)?, rest.get(count..)?);
@@ -521,7 +522,11 @@ impl Bundle {
             let content = length(&mut rest)?;
             files.push((name, take(&mut rest, content)?.to_vec()));
         }
-        Some(Self { files })
+        let known = files
+            .iter()
+            .all(|(name, _)| [PACK_FILE, ROLLING_FILE, RUN_FILE].contains(&name.as_str()));
+        (known && distinct_names(files.iter().map(|(name, _)| name.as_str())))
+            .then_some(Self { files })
     }
 }
 
