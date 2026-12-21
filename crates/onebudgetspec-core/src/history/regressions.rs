@@ -447,7 +447,7 @@ pub(super) fn follow(timeline: &Timeline<'_>) -> Followed {
                     regression.state = RegressionState::Fixed;
                     regression.closed_at = Some(*at);
                     regression.closed_by = timeline.commit_related.then(|| suspects.clone());
-                    followed.close(held);
+                    followed.record(held);
                     if beyond_normal <= -least {
                         normal = current;
                     }
@@ -488,13 +488,14 @@ pub(super) fn follow(timeline: &Timeline<'_>) -> Followed {
             .push(open.as_ref().map(|held| held.point));
     }
     if let Some(held) = open {
-        followed.close(held);
+        followed.record(held);
     }
     followed
 }
 
 impl Followed {
-    fn close(&mut self, held: Open) {
+    /// Record `held`, open or closed, with the mark it opened at.
+    fn record(&mut self, held: Open) {
         self.opened.push(held.point);
         self.regressions.push(held.regression);
     }
@@ -535,7 +536,7 @@ fn accept(
         from: limit.from,
         to: limit.to,
     });
-    followed.close(held);
+    followed.record(held);
     None
 }
 
