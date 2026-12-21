@@ -44,7 +44,7 @@ use crate::model::SCHEMA_VERSION;
 use crate::report::{CheckReport, CheckResult, Host, ListReport};
 use crate::select::{Selected, SelectedBudgets};
 
-pub(crate) use wire::{BudgetsFileWire, StatedLink};
+pub(crate) use wire::{BudgetsFileWire, ListedWire, StatedLink};
 use wire::{Keyed, ListWire, ReportWire, RunWire, key};
 
 /// The longest link address, in characters.

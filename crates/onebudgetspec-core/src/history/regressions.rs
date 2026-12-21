@@ -4,7 +4,7 @@
 
 use chrono::{DateTime, Utc};
 
-use super::{AnalysisSettings, ChangeKind, Found, Point, Span, Step, Stretch, Suspects, steps};
+use super::{AnalysisSettings, ChangeKind, Found, Span, Step, Stretch, Suspects, steps};
 use crate::{Direction, Verdict, judge};
 
 // llmlint: ignore-block[invalid_states_unrepresentable] These are the shapes the history contract fixes for every later part (`Regression { state, opened_at, gradual, normal, noise_ratio, amount, percent?, suspects?, saved_steps?, closed_at?, closed_by?, limit? }`, `Remeasured`, `Removed`), named and typed as it states them; `gradual` is a fact of how one opened, both values valid, and every value is derived by `follow` from steps `analyse` found.
@@ -189,7 +189,7 @@ pub(super) struct LimitStep {
 
 impl LimitStep {
     /// Whether it loosens: higher under `max`, lower under `min`.
-    fn loosens(&self, direction: Direction) -> bool {
+    pub(super) fn loosens(&self, direction: Direction) -> bool {
         match direction {
             Direction::Max => self.to > self.from,
             Direction::Min => self.to < self.from,
@@ -197,17 +197,28 @@ impl LimitStep {
     }
 }
 
-/// A stretch's steps and points, as `follow` reads them.
+/// One moment of a stretch, in order: a held point, or, from a compact history, the start of
+/// a carried step or a carried change of limit.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct Mark {
+    /// Its time: its commit's, or for a budget that is not commit related, its measurement's.
+    pub time: DateTime<Utc>,
+    /// The change of limit from the moment before, when there is one.
+    pub limit: Option<LimitStep>,
+    /// The mean of the step in force here, where the history no longer holds that step.
+    pub level: Option<f64>,
+}
+
+/// A stretch's steps and moments, as `follow` reads them.
 pub(super) struct Timeline<'a> {
     pub steps: &'a [Step],
+    /// Every change into a step, also those claimed across steps no longer held.
     pub changes: &'a [Found],
-    pub points: &'a [Point],
-    /// The index of each step's first distinct measurement's point.
-    pub first_points: &'a [usize],
+    pub marks: &'a [Mark],
+    /// The index of the mark each step begins at.
+    pub first_marks: &'a [usize],
     /// When the move into each step began and who is suspected of it.
     pub boundaries: &'a [(DateTime<Utc>, Suspects)],
-    /// Each point's change of limit from the point before.
-    pub limits: &'a [Option<LimitStep>],
     pub direction: Direction,
     pub commit_related: bool,
     pub settings: &'a AnalysisSettings,
@@ -216,8 +227,12 @@ pub(super) struct Timeline<'a> {
 /// A regression being followed.
 struct Open {
     regression: Regression,
-    /// The point it opened at: no loosening before it counts.
+    /// The mark it opened at: no loosening before it counts.
     point: usize,
+    /// The step that opened it.
+    step: usize,
+    /// The first worsening step after the normal level when it opened.
+    first_worse: usize,
     /// How near the normal level, in multiples of noise, a step must come to fix it.
     fixed_under: f64,
     /// The largest gradual move for the worse it holds.
@@ -242,12 +257,15 @@ impl Timeline<'_> {
         steps::ratio(amount, noise).copysign(amount)
     }
 
-    fn time(&self, point: usize) -> DateTime<Utc> {
-        if self.commit_related {
-            self.points[point].commit.committed_at
-        } else {
-            self.points[point].at()
-        }
+    fn time(&self, mark: usize) -> DateTime<Utc> {
+        self.marks[mark].time
+    }
+
+    /// The first step after `normal`, up to `step`, worse than the step before it.
+    pub(super) fn first_worse(&self, normal: usize, step: usize) -> usize {
+        (normal + 1..=step)
+            .find(|at| self.worse(self.steps[*at].mean - self.steps[at - 1].mean) > 0.0)
+            .unwrap_or(step)
     }
 
     /// The move into `step` of `kind` for the worse, when one was found.
@@ -260,6 +278,7 @@ impl Timeline<'_> {
     /// A regression opening at `step`, held against the normal step `normal`.
     fn opening(&self, normal: usize, step: usize) -> Open {
         let substantial = self.settings.min_noise_ratio;
+        let first_worse = self.first_worse(normal, step);
         let gradual_move = self.worse_move(step, ChangeKind::Gradual);
         let (gradual, opened_at, suspects, point, fixed_under) =
             if self.worse_move(step, ChangeKind::Shift).is_some() {
@@ -268,7 +287,7 @@ impl Timeline<'_> {
                     false,
                     *at,
                     suspects.clone(),
-                    self.first_points[step],
+                    self.first_marks[step],
                     substantial,
                 )
             } else if let Some(found) = gradual_move {
@@ -282,15 +301,13 @@ impl Timeline<'_> {
                     true,
                     found.begins,
                     found.suspects.clone(),
-                    self.first_points[step - 1],
+                    self.first_marks[step - 1],
                     fixed_under,
                 )
             } else {
                 // Worsening steps each too small to count alone: the span starts at the
                 // first of them after the normal level.
-                let first = (normal + 1..=step)
-                    .find(|at| self.worse(self.steps[*at].mean - self.steps[at - 1].mean) > 0.0)
-                    .unwrap_or(step);
+                let first = first_worse;
                 let span = match (&self.steps[first].first, &self.steps[step].last) {
                     (Some(first), Some(last)) => Some(Span {
                         first: first.clone(),
@@ -306,7 +323,7 @@ impl Timeline<'_> {
                         total: 0,
                         span,
                     },
-                    self.first_points[first],
+                    self.first_marks[first],
                     substantial,
                 )
             };
@@ -327,6 +344,8 @@ impl Timeline<'_> {
                 limit: None,
             },
             point,
+            step,
+            first_worse,
             fixed_under,
             gradual: None,
         };
@@ -373,33 +392,53 @@ impl Timeline<'_> {
     }
 }
 
-/// A stretch's regressions, and whether one opened at its first point, so that no limit
-/// before its opening is recorded.
+/// How things stood as a step began: the normal step, and the regression open then, by the
+/// step that opened it and the first worsening step after the normal level.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(super) struct Standing {
+    pub normal: usize,
+    pub open: Option<(usize, usize)>,
+}
+
+/// A stretch's regressions, the mark each opened at, whether one opened at its first mark,
+/// so that no limit before its opening is recorded, how things stood as each step began, and
+/// after each mark the mark the regression open then opened at.
 pub(super) struct Followed {
     pub regressions: Vec<Regression>,
+    pub opened: Vec<usize>,
     pub limit_unseen: bool,
+    pub standings: Vec<Standing>,
+    pub open_since: Vec<Option<usize>>,
 }
 
 /// Every regression of a stretch's steps, oldest first; the newest may still be open.
 pub(super) fn follow(timeline: &Timeline<'_>) -> Followed {
-    let mut followed = Vec::new();
-    let mut limit_unseen = false;
+    let mut followed = Followed {
+        regressions: Vec::new(),
+        opened: Vec::new(),
+        limit_unseen: false,
+        standings: Vec::with_capacity(timeline.steps.len()),
+        open_since: Vec::with_capacity(timeline.marks.len()),
+    };
     if timeline.steps.is_empty() {
-        return Followed {
-            regressions: followed,
-            limit_unseen,
-        };
+        followed.open_since.resize(timeline.marks.len(), None);
+        return followed;
     }
     let least = timeline.settings.min_noise_ratio;
     let mut normal = 0;
     let mut current = 0;
     let mut open: Option<Open> = None;
-    // The first point whose loosening is still unspent: one that accepted a regression
+    followed.standings.push(Standing { normal, open: None });
+    // The first mark whose loosening is still unspent: one that accepted a regression
     // accepts no later one.
     let mut unspent = 0;
-    for point in 0..timeline.points.len() {
-        if timeline.first_points.get(current + 1) == Some(&point) {
+    for point in 0..timeline.marks.len() {
+        if timeline.first_marks.get(current + 1) == Some(&point) {
             current += 1;
+            followed.standings.push(Standing {
+                normal,
+                open: open.as_ref().map(|held| (held.step, held.first_worse)),
+            });
             let beyond_normal = timeline.beyond_normal(normal, current);
             if let Some(mut held) = open.take() {
                 if beyond_normal < held.fixed_under {
@@ -408,7 +447,7 @@ pub(super) fn follow(timeline: &Timeline<'_>) -> Followed {
                     regression.state = RegressionState::Fixed;
                     regression.closed_at = Some(*at);
                     regression.closed_by = timeline.commit_related.then(|| suspects.clone());
-                    followed.push(held.regression);
+                    followed.close(held);
                     if beyond_normal <= -least {
                         normal = current;
                     }
@@ -420,13 +459,14 @@ pub(super) fn follow(timeline: &Timeline<'_>) -> Followed {
                 || timeline.worse_move(current, ChangeKind::Gradual).is_some()
             {
                 let opened = timeline.opening(normal, current);
-                limit_unseen |= opened.point == 0;
+                followed.limit_unseen |= opened.point == 0;
                 // A loosening since it opened, before this step showed it, counts too.
                 let mut held = Some(opened);
                 let since = held.as_ref().map_or(point, |held| held.point).max(unspent);
                 for earlier in since..point {
-                    held = accept(timeline, held, earlier, current, &mut followed, &mut normal);
+                    held = accept(timeline, held, earlier, current, true, &mut followed);
                     if held.is_none() {
+                        normal = current;
                         unspent = earlier + 1;
                         break;
                     }
@@ -437,36 +477,50 @@ pub(super) fn follow(timeline: &Timeline<'_>) -> Followed {
             }
         }
         if open.is_some() {
-            open = accept(timeline, open, point, current, &mut followed, &mut normal);
+            open = accept(timeline, open, point, current, false, &mut followed);
             if open.is_none() {
+                normal = current;
                 unspent = point + 1;
             }
         }
+        followed
+            .open_since
+            .push(open.as_ref().map(|held| held.point));
     }
     if let Some(held) = open {
-        followed.push(held.regression);
+        followed.close(held);
     }
-    Followed {
-        regressions: followed,
-        limit_unseen,
+    followed
+}
+
+impl Followed {
+    fn close(&mut self, held: Open) {
+        self.opened.push(held.point);
+        self.regressions.push(held.regression);
     }
 }
 
-/// `open`, unless the limit loosened at `point` takes it in with the baseline, step
-/// `current`, within the new limit; then it is accepted and that step becomes normal.
+/// `open`, unless the limit loosened at mark `point` takes it in with the baseline within
+/// the new limit; then it is accepted, and the caller makes step `current` normal. The
+/// baseline is step `current`'s, or, outside the opening's own look back and where the
+/// history no longer holds the step in force at that mark, the mean it states.
 fn accept(
     timeline: &Timeline<'_>,
     open: Option<Open>,
     point: usize,
     current: usize,
-    followed: &mut Vec<Regression>,
-    normal: &mut usize,
+    opening: bool,
+    followed: &mut Followed,
 ) -> Option<Open> {
     let mut held = open?;
-    let Some(limit) = &timeline.limits[point] else {
+    let mark = &timeline.marks[point];
+    let Some(limit) = &mark.limit else {
         return Some(held);
     };
-    let baseline = timeline.steps[current].mean;
+    let baseline = match mark.level {
+        Some(level) if !opening => level,
+        _ => timeline.steps[current].mean,
+    };
     if point < held.point
         || !limit.loosens(timeline.direction)
         || judge(timeline.direction, limit.to, baseline).0 == Verdict::Over
@@ -481,8 +535,7 @@ fn accept(
         from: limit.from,
         to: limit.to,
     });
-    followed.push(held.regression);
-    *normal = current;
+    followed.close(held);
     None
 }
 
@@ -497,8 +550,9 @@ fn level(step: &Step) -> steps::Level {
 }
 
 /// Record that `after` began where `before` stopped measuring the same thing, closing
-/// `before`'s open regression as measured differently.
-pub(super) fn remeasure(before: &mut Stretch, after: &mut Stretch) {
+/// `before`'s open regression as measured differently. It is dated `at` where a compact
+/// history states when, else by `after`'s first point.
+pub(super) fn remeasure(before: &mut Stretch, after: &mut Stretch, at: Option<DateTime<Utc>>) {
     let (old, new) = (&before.budget, &after.budget);
     let changed = [
         (old.unit != new.unit, Remeasure::Unit),
@@ -509,10 +563,12 @@ pub(super) fn remeasure(before: &mut Stretch, after: &mut Stretch) {
     .into_iter()
     .filter_map(|(differs, what)| differs.then_some(what))
     .collect();
-    let at = after
-        .points
-        .first()
-        .map_or(after.from, |point| point.commit.committed_at);
+    let at = at.unwrap_or_else(|| {
+        after
+            .points
+            .first()
+            .map_or(after.from, |point| point.commit.committed_at)
+    });
     let regression = before
         .regressions
         .last_mut()

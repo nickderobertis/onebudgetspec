@@ -1,10 +1,12 @@
 //! One stretch's distinct measurements split into baseline steps, by the shift rule and the
 //! gradual-move rule the module documentation states.
 //!
-//! Every index here is into the distinct measurements, replays already removed. Values are
-//! scaled by a power of two first, so that sums of squares of figures near the largest
-//! finite number stay finite; scaling by a power of two is exact, and every rule here is
-//! the same at any scale.
+//! Every index here is into the distinct measurements, replays already removed. A split may
+//! resume inside a step whose earlier measurements a compact history keeps only as a
+//! [`Block`]: they are the first indexes, counted in every mean and deviation, but no split
+//! falls among them and no line is fitted over them. Values are scaled by a power of two
+//! first, so that sums of squares of figures near the largest finite number stay finite;
+//! scaling by a power of two is exact, and every rule here is the same at any scale.
 
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock, PoisonError};
@@ -17,6 +19,59 @@ use super::{
 /// Why a stretch's figures give no baseline: finite values whose statistics are not.
 pub(super) const NOT_FINITE: &str =
     "the measurements' mean, deviation or change exceeds the largest finite number";
+
+/// Distinct measurements a compact history no longer holds one by one: how many, their mean
+/// and the deviation of them around it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct Block {
+    pub count: usize,
+    pub mean: f64,
+    pub sd: f64,
+}
+
+impl Block {
+    /// The measurements of `values`.
+    pub(super) fn of(values: &[f64]) -> Self {
+        let count = values.len();
+        let mean = values.iter().sum::<f64>() / real(count.max(1));
+        let around: f64 = values.iter().map(|value| (value - mean).powi(2)).sum();
+        Self {
+            count,
+            mean,
+            sd: if count > 1 {
+                (around / real(count - 1)).sqrt()
+            } else {
+                0.0
+            },
+        }
+    }
+
+    /// These measurements and `later` together, by their counts, means and deviations.
+    pub(super) fn join(self, later: Self) -> Self {
+        if self.count == 0 {
+            return later;
+        }
+        if later.count == 0 {
+            return self;
+        }
+        let (left, right) = (real(self.count), real(later.count));
+        let count = self.count + later.count;
+        let whole = real(count);
+        let mean = self.mean + (later.mean - self.mean) * right / whole;
+        let squares = self.sd.powi(2) * (left - 1.0)
+            + later.sd.powi(2) * (right - 1.0)
+            + (later.mean - self.mean).powi(2) * left * right / whole;
+        Self {
+            count,
+            mean,
+            sd: if count > 1 {
+                (squares.max(0.0) / (whole - 1.0)).sqrt()
+            } else {
+                0.0
+            },
+        }
+    }
+}
 
 /// A step, as indexes into the distinct measurements and its level.
 #[derive(Debug, Clone, PartialEq)]
@@ -52,12 +107,14 @@ pub(super) enum Move {
     /// A lasting shift, its size over the whole of both steps; the new step's first
     /// measurement is its first at the new level.
     Shift { step: usize, size: Size },
-    /// A gradual move over the distinct measurements `first..=last`.
+    /// A gradual move over the distinct measurements `first..=last`, the deviation around
+    /// its line `deviation`.
     Gradual {
         step: usize,
         first: usize,
         last: usize,
         size: Size,
+        deviation: f64,
     },
 }
 
@@ -75,42 +132,59 @@ pub(super) struct Segments {
     pub moves: Vec<Move>,
 }
 
-/// Split `values` into steps.
+/// Split `values` into steps, after the measurements `block` summarises, which begin the
+/// first step.
 ///
 /// # Errors
 /// [`NOT_FINITE`] when a mean, deviation, range or change of these finite values is not
 /// finite.
-pub(super) fn segment(values: &[f64], settings: &AnalysisSettings) -> Result<Segments, String> {
-    let scale = scale_of(values);
+pub(super) fn segment(
+    block: Option<Block>,
+    values: &[f64],
+    settings: &AnalysisSettings,
+) -> Result<Segments, String> {
+    let block = block.filter(|block| block.count > 0);
+    let scale = scale_of(values, block);
     let scaled: Vec<f64> = values.iter().map(|value| value / scale).collect();
-    let sums = Sums::new(&scaled);
+    let held_from = block.map_or(0, |block| block.count);
+    let sums = Sums::new(
+        block.map(|block| Block {
+            mean: block.mean / scale,
+            sd: block.sd / scale,
+            ..block
+        }),
+        &scaled,
+    );
     let rules = Rules {
         values: &scaled,
+        held_from,
         sums: &sums,
         settings,
     };
+    let total = held_from + scaled.len();
     let mut bounds = vec![0];
     // Each gradual move by the first measurement of the step it leads into.
     let mut gradual: Vec<(usize, Move)> = Vec::new();
     let mut start = 0;
-    for end in 1..=scaled.len() {
+    for end in held_from.max(1)..=total {
         if let Some(at) = rules.split(start, end) {
             bounds.push(at);
             start = at;
-        } else if let Some(size) = rules.gradual(start, end) {
-            let at = end - (end - start) / 3;
+        } else if let Some((first, size, deviation)) = rules.gradual(start, end) {
+            let at = end - (end - first) / 3;
             let found = Move::Gradual {
                 step: bounds.len(),
-                first: start,
+                first,
                 last: end - 1,
                 size,
+                deviation,
             };
             gradual.push((at, found));
             bounds.push(at);
             start = at;
         }
     }
-    bounds.push(scaled.len());
+    bounds.push(total);
     // Every bound is past the one before, so no step is empty.
     let steps: Vec<Segment> = bounds
         .windows(2)
@@ -134,9 +208,10 @@ pub(super) fn segment(values: &[f64], settings: &AnalysisSettings) -> Result<Seg
 
 /// The power of two every value is divided by: 1 unless the largest is so large that its
 /// square would not be finite.
-fn scale_of(values: &[f64]) -> f64 {
+fn scale_of(values: &[f64], block: Option<Block>) -> f64 {
     let largest = values
         .iter()
+        .chain(block.as_ref().map(|block| &block.mean))
         .fold(0.0_f64, |most, value| most.max(value.abs()));
     if largest < 2.0_f64.powi(400) {
         return 1.0;
@@ -168,6 +243,9 @@ fn unscale(mut segments: Segments, scale: f64) -> Result<Segments, String> {
         }
     }
     for found in &mut segments.moves {
+        if let Move::Gradual { deviation, .. } = found {
+            *deviation *= scale;
+        }
         let size = found.size_mut();
         size.amount *= scale;
         if !size.amount.is_finite() {
@@ -178,7 +256,7 @@ fn unscale(mut segments: Segments, scale: f64) -> Result<Segments, String> {
 }
 
 /// A shift's size over the whole of both steps, when it is still a substantial change.
-fn shift(before: &Level, after: &Level, settings: &AnalysisSettings) -> Option<Size> {
+pub(super) fn shift(before: &Level, after: &Level, settings: &AnalysisSettings) -> Option<Size> {
     let amount = after.mean - before.mean;
     let noise_ratio = ratio(amount, moved_noise(before, after.mean, settings));
     (noise_ratio >= settings.min_noise_ratio).then(|| Size {
@@ -214,7 +292,7 @@ pub(super) fn percent(amount: f64, from: f64) -> Option<f64> {
         .filter(|percent| percent.is_finite())
 }
 
-fn floor(mean: f64, settings: &AnalysisSettings) -> f64 {
+pub(super) fn floor(mean: f64, settings: &AnalysisSettings) -> f64 {
     settings.noise_floor_percent / 100.0 * mean.abs()
 }
 
@@ -244,7 +322,9 @@ pub(super) fn level_of(mean: f64, sd: f64, count: usize, settings: &AnalysisSett
 }
 
 struct Rules<'a> {
+    /// The measurements held one by one, from index `held_from` on.
     values: &'a [f64],
+    held_from: usize,
     sums: &'a Sums,
     settings: &'a AnalysisSettings,
 }
@@ -274,14 +354,14 @@ impl Rules<'_> {
             return None;
         }
         let sums = self.sums;
-        let total = sums.sum[to] - sums.sum[from];
+        let total = sums.total(to) - sums.total(from);
         let gain = |split: usize| {
-            let left = sums.sum[split] - sums.sum[from];
+            let left = sums.total(split) - sums.total(from);
             let right = total - left;
             left * left / real(split - from) + right * right / real(to - split)
         };
         let mut best: Option<(usize, f64)> = None;
-        for split in from + least..to {
+        for split in (from + least).max(self.held_from)..to {
             let between = gain(split);
             if best.is_none_or(|(_, most)| between > most) {
                 best = Some((split, between));
@@ -299,7 +379,8 @@ impl Rules<'_> {
             return None;
         }
         let middle = f64::midpoint(before.mean, new.mean);
-        if self.values[to - after..to]
+        // `to - after` is at or past the split, so these are all held one by one.
+        if self.values[to - after - self.held_from..to - self.held_from]
             .iter()
             .any(|value| (*value > middle) != (new.mean > before.mean))
         {
@@ -320,9 +401,12 @@ impl Rules<'_> {
         (amount.abs() >= student(SHIFT_EVIDENCE, count - 2) * pooled * width).then_some(at)
     }
 
-    /// The size of a gradual move over `from..to`, when the gradual-move rule finds one.
-    fn gradual(&self, from: usize, to: usize) -> Option<Size> {
-        let count = to - from;
+    /// Where a gradual move over `from..to` begins, its size and the deviation around its
+    /// line, when the gradual-move rule finds one. The line is fitted to measurements held one
+    /// by one only.
+    fn gradual(&self, from: usize, to: usize) -> Option<(usize, Size, f64)> {
+        let from = from.max(self.held_from);
+        let count = to.saturating_sub(from);
         if count < GRADUAL_MIN_MEASUREMENTS {
             return None;
         }
@@ -338,11 +422,15 @@ impl Rules<'_> {
         {
             return None;
         }
-        Some(Size {
-            amount: change,
-            percent: percent(change, line.start),
-            noise_ratio: ratio(change, noise),
-        })
+        Some((
+            from,
+            Size {
+                amount: change,
+                percent: percent(change, line.start),
+                noise_ratio: ratio(change, noise),
+            },
+            line.residual,
+        ))
     }
 }
 
@@ -361,9 +449,12 @@ struct Line {
 }
 
 /// Running sums, so that any range's mean, deviation and line is constant time. Values are
-/// centred on the first one, so a long history's subtraction stays exact enough.
+/// centred on the first one, or on a block's mean, so a long history's subtraction stays
+/// exact enough. A block is one entry: its sums are reached at index 0 and at its count.
 struct Sums {
     origin: f64,
+    /// The measurements a block holds, whose own indexes have no entry.
+    block: usize,
     sum: Vec<f64>,
     square: Vec<f64>,
     /// Each value times its index.
@@ -371,15 +462,24 @@ struct Sums {
 }
 
 impl Sums {
-    fn new(values: &[f64]) -> Self {
-        let origin = values.first().copied().unwrap_or(0.0);
+    fn new(block: Option<Block>, values: &[f64]) -> Self {
+        let origin = block.map_or_else(|| values.first().copied().unwrap_or(0.0), |b| b.mean);
         let (mut sum, mut square, mut weighted) = (vec![0.0], vec![0.0], vec![0.0]);
         let (mut a, mut b, mut c) = (0.0, 0.0, 0.0);
+        let held_from = block.map_or(0, |block| block.count);
+        if let Some(block) = block {
+            // Centred on its own mean, a block adds nothing to the sum and its spread to the
+            // squares; no line reaches over it, so it adds nothing to the weighted sum.
+            b += block.sd * block.sd * real(block.count.saturating_sub(1));
+            sum.push(a);
+            square.push(b);
+            weighted.push(c);
+        }
         for (index, value) in values.iter().enumerate() {
             let offset = value - origin;
             a += offset;
             b += offset * offset;
-            let index = real(index);
+            let index = real(held_from + index);
             c += index * offset;
             sum.push(a);
             square.push(b);
@@ -387,15 +487,26 @@ impl Sums {
         }
         Self {
             origin,
+            block: held_from,
             sum,
             square,
             weighted,
         }
     }
 
+    /// The entry of the sums up to measurement `index`, which is never inside a block.
+    fn at(&self, index: usize) -> usize {
+        if self.block == 0 || index == 0 {
+            index
+        } else {
+            index - self.block + 1
+        }
+    }
+
     /// Mean and the sum of squared distances from it, over `from..to`.
     fn spread(&self, from: usize, to: usize) -> (f64, f64) {
         let count = real(to - from);
+        let (from, to) = (self.at(from), self.at(to));
         let mean = (self.sum[to] - self.sum[from]) / count;
         let around = (self.square[to] - self.square[from] - count * mean * mean).max(0.0);
         // Rounding residue of a constant series is not noise.
@@ -408,6 +519,11 @@ impl Sums {
         (self.origin + mean, around)
     }
 
+    /// The prefix sum of offsets up to measurement `index`.
+    fn total(&self, index: usize) -> f64 {
+        self.sum[self.at(index)]
+    }
+
     fn line(&self, from: usize, to: usize) -> Line {
         let (mean, around) = self.spread(from, to);
         let (count, first) = (real(to - from), real(from));
@@ -415,8 +531,9 @@ impl Sums {
         // Positions counted from the range's first measurement: 0 to count - 1.
         let middle = (count - 1.0) / 2.0;
         let positions = count * (count * count - 1.0) / 12.0;
+        let (start, end) = (self.at(from), self.at(to));
         let weighted =
-            self.weighted[to] - self.weighted[from] - first * (self.sum[to] - self.sum[from]);
+            self.weighted[end] - self.weighted[start] - first * (self.sum[end] - self.sum[start]);
         let cross = weighted - count * middle * offset_mean;
         let slope = cross / positions;
         let left = (around - slope * cross).max(0.0);
