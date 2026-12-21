@@ -20,7 +20,6 @@ use serde_json::{Value, json};
 
 use crate::common::{Run, run_in, validate};
 
-/// Every file under `directory`, by its path from it, with its bytes.
 fn files(directory: &Path) -> Vec<(PathBuf, Vec<u8>)> {
     let mut found = Vec::new();
     let mut pending = vec![directory.to_path_buf()];
@@ -214,7 +213,6 @@ fn sort(question: &Value) -> Sort {
     }
 }
 
-/// Every file an export wrote, by its path, as JSON.
 fn exported(out: &Path) -> Value {
     let mut files = BTreeMap::new();
     for (path, bytes) in self::files(out) {
@@ -224,7 +222,6 @@ fn exported(out: &Path) -> Value {
     json!(files)
 }
 
-/// The page size `question` asks for, if any.
 fn limit(question: &Value) -> Option<std::num::NonZeroU32> {
     question["limit"].as_u64().map(|limit| {
         u32::try_from(limit)
@@ -434,7 +431,6 @@ fn the_binary_answers_every_shared_question_as_the_library_does() {
     );
 }
 
-/// The committed answers in `directory`, one `<question>.json` each, by question.
 fn committed_answers(directory: &Path) -> Value {
     let mut answers = serde_json::Map::new();
     for (path, bytes) in fs::read_dir(directory)
@@ -465,7 +461,6 @@ const STATES: [&str; 7] = [
     "unmeasured",
 ];
 
-/// `args` asked of the fixture as JSON, answered with 0.
 fn json(fixture: &FixtureReader, args: &[&str]) -> Value {
     let mut all: Vec<String> = args.iter().map(|arg| (*arg).to_owned()).collect();
     all.push("--json".into());

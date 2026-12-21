@@ -40,7 +40,7 @@ HISTORY = ROOT / "conformance" / "history"
 PROVIDER = ROOT / "crates" / "onebudgetspec-e2e" / "tests" / "fixtures" / "history" / "provider.mjs"
 WIDGETS = "example.test/owner/widgets"
 GADGETS = "example.test/owner/gadgets"
-#: The window every question of the whole fixture asks over.
+#: A window holding the whole fixture's history.
 SINCE, UNTIL = "2026-01-01T00:00:00Z", "2026-01-04T00:00:00Z"
 STATES: list[BudgetState] = [
     "worse",
@@ -61,7 +61,7 @@ class Reader:
     host: Path
 
     def requests(self) -> int:
-        """How many requests the provider has received."""
+        """Requests the provider has answered so far; a filled cache adds none."""
         log = self.host / "requests.jsonl"
         return len(log.read_text().splitlines()) if log.exists() else 0
 
@@ -119,7 +119,6 @@ def _json(model: BaseModel) -> JsonValue:
 
 
 def _exported(out: Path) -> dict[str, JsonValue]:
-    """Every file an export wrote, by its path from ``out`` with forward slashes."""
     return {
         path.relative_to(out).as_posix(): json.loads(path.read_text())
         for path in sorted(out.rglob("*"))
@@ -157,7 +156,6 @@ class Question(BaseModel):
     @field_validator("changes", mode="before")
     @classmethod
     def _named(cls, changes: list[list[str]]) -> list[ExportChange]:
-        """Each change's unit, reference and head, as the file lists them."""
         return [ExportChange(*change) for change in changes]
 
     def needed(self, value: str | None, key: str) -> str:
@@ -175,14 +173,13 @@ class Common(TypedDict):
 
 
 class Window(TypedDict):
-    """The window a question asks over, as it states it."""
+    """A question's own ``since`` and ``until``, as it states them."""
 
     since: str | None
     until: str | None
 
 
 def _ask(question: Question, reader: Reader, binary: Path) -> JsonValue:
-    """The SDK's answer to ``question``, as JSON."""
     common = Common(cwd=reader.path, binary=binary, set=question.set)
     window = Window(since=question.since, until=question.until)
     unit = question.unit
@@ -281,7 +278,7 @@ def test_every_shared_question_is_answered_as_the_binary_and_library_answer_it(
 
 
 def test_the_totals_count_the_rows_each_state_keeps(fixture: Reader, built_binary: Path) -> None:
-    """Every state's total is the number of rows that state alone keeps."""
+    """The states' totals sum to every budget, and each is what ``states=[state]`` lists."""
 
     def rows(states: list[BudgetState] | None) -> HistoryList:
         return history_list(

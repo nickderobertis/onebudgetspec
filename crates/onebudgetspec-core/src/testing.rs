@@ -259,7 +259,7 @@ pub struct BudgetScenario {
     /// commit `at`, the last one past its end, times a changed unit's factor. Its level,
     /// noise and level events then play no part.
     pub figures: Vec<f64>,
-    /// Its labels.
+    /// Its labels, the same at every commit.
     pub labels: Vec<String>,
 }
 

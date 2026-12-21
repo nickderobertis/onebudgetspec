@@ -17,7 +17,8 @@ pub struct Measured {
     pub reading: &'static str,
 }
 
-/// Read the child's stdout and stderr to their ends on threads of their own.
+/// Read stdout and stderr on threads of their own, so a full pipe never stalls the child
+/// before it is waited on.
 fn drain(child: &mut Child) -> (JoinHandle<String>, JoinHandle<String>) {
     let mut stdout = child.stdout.take().expect("stdout is piped");
     let mut stderr = child.stderr.take().expect("stderr is piped");

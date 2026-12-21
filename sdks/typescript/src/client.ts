@@ -33,8 +33,8 @@ export const CLI_PACKAGE = "@onebudgetspec/cli";
 /** The statuses whose stdout is a report: within, over and error. A verdict is in the
  * report, so none of them rejects. */
 const REPORTED: ReadonlySet<number> = new Set([0, 1, 3]);
-/** The one status whose stdout is a history answer: a history call that fails, an invalid
- * question or settings (2) or a cache or provider that failed (3), prints nothing on stdout. */
+/** The one status whose stdout answers `config show` or a history question: an invalid
+ * question or setting (2) or a failed cache or provider (3) prints nothing on stdout. */
 const ANSWERED: ReadonlySet<number> = new Set([0]);
 
 /** Where the budgets files are, how to find the binary, and where to run it. */
@@ -852,7 +852,6 @@ export type HistoryExportOptions = HistoryOptions & {
   changes?: readonly HistoryExportChange[] | undefined;
 };
 
-/** `--name=value` for each string `value` given, none when it is absent. */
 function flag(name: string, flagName: string, value: string | undefined): string[] {
   const given = optionalString(name, value);
   return given === undefined ? [] : [`--${flagName}=${given}`];
@@ -862,7 +861,7 @@ function repeated(name: string, flagName: string, values: readonly string[] | un
   return strings(name, values).map((value) => `--${flagName}=${value}`);
 }
 
-/** `time` as the binary reads a window's end, refusing what it would not read. */
+/** `time` as `--since` or `--until`, refusing what the binary would not read. */
 function windowFlag(name: string, time: HistoryTime | undefined): string[] {
   if (time === undefined) return [];
   if (time instanceof Date) {

@@ -616,7 +616,6 @@ impl Bundle {
             .map(|(_, bytes)| bytes.as_slice())
     }
 
-    /// Add file `name`, its digest taken from `content` as it is.
     fn push(&mut self, name: &str, content: Vec<u8>) {
         self.digests.push(Sha256::digest(&content).into());
         self.files.push((name.to_owned(), content));

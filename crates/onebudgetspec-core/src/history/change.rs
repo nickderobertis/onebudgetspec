@@ -282,7 +282,6 @@ pub(crate) fn judge_change(
 /// What a change is judged over: a base branch's history, analysed as it stood before a base
 /// position or whole.
 pub(crate) trait BaseHistoryOf {
-    /// The base branch.
     fn base(&self) -> &Base;
     /// The history as it stood before base position `landed` (or whole, for `None`), with
     /// `current` judged against it.
@@ -294,7 +293,6 @@ pub(crate) trait BaseHistoryOf {
     ) -> History;
 }
 
-/// A base branch's commits and the saved runs.
 struct Runs<'a> {
     base: &'a Base,
     saved: &'a SavedRuns,

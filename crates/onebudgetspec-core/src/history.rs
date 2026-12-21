@@ -1031,7 +1031,6 @@ pub(in crate::history) fn side_by_side<T: Send, R: Send>(
         chunks.push(std::sync::Mutex::new((chunk, Vec::new())));
     }
     let next = std::sync::atomic::AtomicUsize::new(0);
-    // Work out chunks until none is left; a chunk is taken once, by whoever takes its index.
     let drain = || {
         loop {
             let index = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);

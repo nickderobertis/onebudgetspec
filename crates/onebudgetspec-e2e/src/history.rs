@@ -1016,7 +1016,8 @@ pub fn judged_history() -> Generated {
         at: 235,
         threshold: 400.0,
     });
-    // Open since commit 30, 230 commits ago, worse again every 15 commits from 60.
+    // Open since commit 30, 230 commits ago, then worse again every 15 commits from 60, 12
+    // times.
     let old = shaped("old", 1.0, |at| {
         let steps = if at < 60 { 0 } else { (at - 60) / 15 + 1 };
         let opened = if at < 30 { 0.0 } else { 6.0 };

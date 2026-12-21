@@ -54,7 +54,7 @@ pub struct Held {
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct NewestRun {
-    /// Its id.
+    /// The `run_id` its saved result states.
     pub run_id: String,
     /// What its project file stated of `analysis`; `None` when it stated none.
     pub analysis: Option<SavedAnalysis>,
@@ -531,7 +531,6 @@ impl Held {
             .as_ref()
             .map(HistoryPack::carried_counts)
             .unwrap_or_default();
-        // Whether each base position is one a held run is at, by position.
         let mut held_positions = vec![false; count];
         for position in &file.positions {
             if let Some(held) = held_positions.get_mut(*position) {

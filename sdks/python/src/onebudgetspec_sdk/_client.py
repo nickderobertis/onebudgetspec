@@ -553,7 +553,6 @@ def _history(
     binary: StrPath | None,
     operands: Sequence[str] = (),
 ) -> _Report:
-    """Ask the history question ``verb`` and read its answer as ``model``."""
     args = ["history", verb, "--json", *flags, "--", *operands]
     return _report(model, root, _run(binary, args, cwd, reported=_ANSWERED))
 

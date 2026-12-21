@@ -515,8 +515,6 @@ fn filter(args: &cli::FilterArgs) -> history::Filter {
     filter
 }
 
-/// `history list`, `tree`, `budget`, `shifts`, `change` and `export`: ask the library and
-/// render its answer.
 fn run_history(
     stdout: &mut impl Write,
     question: &HistoryCommand,

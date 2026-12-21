@@ -68,7 +68,6 @@ def _sdk_calls() -> list[Call]:
 
 
 def _stated(parameters: str) -> list[Parameter]:
-    """Each parameter ``parameters`` states."""
     stated: list[Parameter] = []
     keyword_only = False
     for part in filter(None, (part.strip() for part in parameters.split(","))):

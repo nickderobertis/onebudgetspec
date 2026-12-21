@@ -186,7 +186,7 @@ impl<'a> Reader<'a> {
     }
 }
 
-/// `work` of every one of `units`, side by side, in their order.
+/// A thread a repository; one that panics answers as a history that could not be read.
 fn each_unit<R: Send>(
     units: &[Unit],
     work: impl Fn(&Unit) -> Result<R, QueryError> + Sync,
@@ -1533,7 +1533,6 @@ fn write_export(
 }
 
 mod erased {
-    /// A document written as JSON.
     pub trait Json {
         fn bytes(&self) -> Vec<u8>;
     }
