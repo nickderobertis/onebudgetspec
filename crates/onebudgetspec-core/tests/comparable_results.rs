@@ -1153,3 +1153,98 @@ fn a_shift_between_two_finite_levels_whose_difference_is_not_finite_claims_nothi
         );
     }
 }
+
+#[test]
+fn a_20_commit_file_holding_no_runs_at_all_gives_an_empty_limited_history() {
+    let generated = known();
+    let empty = serde_json::to_vec(&serde_json::json!({
+        "schema_version": 1,
+        "repository": generated.base.repository,
+        "base_ref": generated.base.base_ref,
+        "runs": [],
+    }))
+    .unwrap();
+    let mut saved = SavedRuns::new();
+    saved.read("empty.json", &empty);
+    let history = analyse(&generated.base, &saved, None, &settings());
+    assert_eq!(history.reach, onebudgetspec_core::history::Reach::Limited);
+    assert!(history.commits.is_empty(), "{:?}", history.commits);
+    assert!(history.budgets.is_empty(), "{:?}", history.budgets);
+    assert!(history.rejected.is_empty(), "{:?}", history.rejected);
+
+    // Beside one run of its own, every run is analysed.
+    saved.add("one run", generated.run_at(10).unwrap().clone());
+    let history = analyse(&generated.base, &saved, None, &settings());
+    assert_eq!(history.reach, onebudgetspec_core::history::Reach::Full);
+    assert_eq!(history.commits.len(), 1);
+}
+
+#[test]
+fn settings_outside_what_the_analysis_keys_accept_give_no_baseline_and_say_which() {
+    let generated = known();
+    let current = generated.run_at(79).unwrap().clone();
+    let base = analyse(
+        &generated.base,
+        &except(&generated, 79),
+        Some(&current),
+        &settings(),
+    );
+    assert!(
+        base.budgets
+            .iter()
+            .all(|budget| budget.newest().unwrap().baseline == Baseline::Steady)
+    );
+    let cases: [(&str, fn(&mut AnalysisSettings)); 9] = [
+        ("analysis.min_noise_ratio", |s| s.min_noise_ratio = 0.0),
+        ("analysis.min_noise_ratio", |s| s.min_noise_ratio = f64::NAN),
+        ("analysis.confidence", |s| s.confidence = 1.0),
+        ("analysis.confidence", |s| s.confidence = f64::NAN),
+        ("analysis.min_measurements", |s| s.min_measurements = 1),
+        ("analysis.min_measurements_after", |s| {
+            s.min_measurements_after = 0;
+        }),
+        ("analysis.noise_floor_percent", |s| {
+            s.noise_floor_percent = f64::INFINITY;
+        }),
+        ("analysis.noise_floor_percent", |s| {
+            s.noise_floor_percent = -1.0;
+        }),
+        ("analysis.noise_floor_percent", |s| {
+            s.noise_floor_percent = 0.0;
+        }),
+    ];
+    for (key, break_it) in cases {
+        let mut wrong = settings();
+        break_it(&mut wrong);
+        let problem = wrong.problem().expect(key);
+        assert!(problem.contains(key), "{problem}");
+        let history = analyse(
+            &generated.base,
+            &except(&generated, 79),
+            Some(&current),
+            &wrong,
+        );
+        assert_eq!(history.commits, base.commits, "{key}");
+        for budget in &history.budgets {
+            for stretch in &budget.stretches {
+                assert_eq!(
+                    stretch.baseline,
+                    Baseline::Learning {
+                        reason: problem.clone()
+                    },
+                    "{key}"
+                );
+                assert!(
+                    stretch.steps.is_empty() && stretch.changes.is_empty(),
+                    "{key}"
+                );
+            }
+            assert_eq!(
+                reason_of(&budget.current.as_ref().unwrap().standing),
+                problem,
+                "{key}"
+            );
+        }
+    }
+    assert_eq!(settings().problem(), None);
+}

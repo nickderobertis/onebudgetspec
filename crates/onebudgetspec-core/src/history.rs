@@ -148,6 +148,30 @@ impl Default for AnalysisSettings {
     }
 }
 
+impl AnalysisSettings {
+    /// Why these settings are outside what the `analysis` keys accept, naming the first
+    /// key that is, or `None` when every one is inside. [`analyse`] gives no baseline under
+    /// settings that have one.
+    #[must_use]
+    pub fn problem(&self) -> Option<String> {
+        [
+            ("min_noise_ratio", self.min_noise_ratio),
+            ("confidence", self.confidence),
+            ("min_measurements", f64::from(self.min_measurements)),
+            (
+                "min_measurements_after",
+                f64::from(self.min_measurements_after),
+            ),
+            ("noise_floor_percent", self.noise_floor_percent),
+        ]
+        .into_iter()
+        .find_map(|(key, value)| {
+            crate::config::analysis_range_problem(key, value)
+                .map(|reason| format!("the analysis settings are invalid: analysis.{key} {reason}"))
+        })
+    }
+}
+
 /// Whether two declarations of one budget measure the same thing: the same unit,
 /// direction, way of measuring and command, each exactly equal. Its limit, timeout,
 /// labels, description and link never matter.
@@ -228,13 +252,14 @@ impl Base {
 pub struct SavedRuns {
     entries: Vec<Entry>,
     documents: usize,
+    /// How many of the documents are single runs rather than files of many.
+    singles: usize,
 }
 
 #[derive(Debug, Clone)]
 struct Entry {
     name: String,
     document: usize,
-    rolling: bool,
     run: Result<MeasuredRun, String>,
 }
 
@@ -253,8 +278,9 @@ impl SavedRuns {
 
     /// A run already read, reported as `name`.
     pub fn add(&mut self, name: impl Into<String>, run: MeasuredRun) {
-        self.push(name.into(), false, Ok(run));
+        self.push(name.into(), Ok(run));
         self.documents += 1;
+        self.singles += 1;
     }
 
     /// The saved document `bytes`, named `name`: one run, or a file of many whose `runs`
@@ -267,24 +293,27 @@ impl SavedRuns {
                 for (index, raw) in runs.into_iter().enumerate() {
                     let run = serde_json::from_str(raw.get())
                         .map_err(|error| format!("invalid saved run: {error}"));
-                    self.push(format!("{name}, run {index}"), true, run);
+                    self.push(format!("{name}, run {index}"), run);
                 }
             }
             Ok(Probe { runs: None }) => {
                 let run = serde_json::from_slice(bytes)
                     .map_err(|error| format!("invalid saved run: {error}"));
-                self.push(name, false, run);
+                self.push(name, run);
+                self.singles += 1;
             }
-            Err(error) => self.push(name, false, Err(format!("invalid saved run: {error}"))),
+            Err(error) => {
+                self.push(name, Err(format!("invalid saved run: {error}")));
+                self.singles += 1;
+            }
         }
         self.documents += 1;
     }
 
-    fn push(&mut self, name: String, rolling: bool, run: Result<MeasuredRun, String>) {
+    fn push(&mut self, name: String, run: Result<MeasuredRun, String>) {
         self.entries.push(Entry {
             name,
             document: self.documents,
-            rolling,
             run,
         });
     }
@@ -698,7 +727,7 @@ fn window<'a>(
             eligible.push((entry, run, *position));
         }
     }
-    let reach = if saved.entries.iter().all(|entry| entry.rolling) && !saved.entries.is_empty() {
+    let reach = if saved.singles == 0 && saved.documents > 0 {
         // Only 20-commit files: the newest one alone is what its pull requests compared with.
         if let Some(newest) = eligible
             .iter()
@@ -882,6 +911,10 @@ fn finish(base: &Base, stretch: Gathering, settings: &AnalysisSettings) -> Stret
         changes: Vec::new(),
         baseline: Baseline::Steady,
     };
+    if let Some(reason) = settings.problem() {
+        finished.baseline = Baseline::Learning { reason };
+        return finished;
+    }
     let least = settings.min_measurements as usize;
     if distinct.len() < least {
         finished.baseline = Baseline::Learning {
