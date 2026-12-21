@@ -17,7 +17,9 @@ ignore.workspace = true
 regex.workspace = true
 schemars.workspace = true
 serde.workspace = true
-serde_json.workspace = true
+# Each run of a file of many is read on its own, so one that does not parse leaves the
+# others.
+serde_json = { workspace = true, features = ["raw_value"] }
 serde-saphyr.workspace = true
 serde_path_to_error.workspace = true
 tempfile.workspace = true
@@ -28,7 +30,14 @@ libc.workspace = true
 [target.'cfg(windows)'.dependencies]
 windows-sys.workspace = true
 
+[features]
+# The seeded generator of saved histories (`onebudgetspec_core::testing`) that this crate's
+# tests and its dependents' tests build their histories from.
+testing = []
+
 [dev-dependencies]
+# This crate's own integration tests read the generator, so they turn its feature on.
+onebudgetspec-core = { path = ".", features = ["testing"] }
 jsonschema.workspace = true
 sha2.workspace = true
 

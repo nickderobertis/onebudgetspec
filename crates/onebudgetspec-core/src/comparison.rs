@@ -192,15 +192,7 @@ pub fn compare(input: &ComparisonInput) -> ComparisonReport {
             continue;
         }
         let previous = commits.entry(&run.head_sha).or_insert(run);
-        if (
-            run.attempt,
-            chrono::DateTime::parse_from_rfc3339(&run.completed_at).ok(),
-            &run.run_id,
-        ) > (
-            previous.attempt,
-            chrono::DateTime::parse_from_rfc3339(&previous.completed_at).ok(),
-            &previous.run_id,
-        ) {
+        if precedence(run) > precedence(previous) {
             *previous = run;
         }
     }
@@ -329,33 +321,56 @@ fn append_reason(row: &mut ComparisonRow, reason: &str) {
     );
 }
 
+/// Which of several valid runs of one commit counts: the highest attempt, then the latest
+/// completion, then the highest run id.
+pub(crate) fn precedence(
+    run: &BudgetRun,
+) -> (u32, Option<chrono::DateTime<chrono::FixedOffset>>, &str) {
+    (
+        run.attempt,
+        chrono::DateTime::parse_from_rfc3339(&run.completed_at).ok(),
+        &run.run_id,
+    )
+}
+
 fn sample(run: &BudgetRun, budget: &ListedBudget) -> Result<f64, String> {
     let scope = run
         .catalog
         .iter()
         .find(|b| b.file == budget.file && b.id == budget.id)
         .ok_or("catalog entry absent")?;
-    if scope.unit != budget.unit
-        || scope.direction != budget.direction
-        || scope.measure != budget.measure
-        || scope.command != budget.command
+    // A history keeps results of another timeout; a comparison has always left them out.
+    if !crate::history::same_measurement(scope, budget)
         || scope.timeout_seconds != budget.timeout_seconds
     {
         return Err("measurement/command scope mismatch".into());
     }
-    if let Some(item) = run
-        .unavailable
-        .iter()
-        .find(|b| b.file == budget.file && b.id == budget.id)
-    {
+    reading(run, budget)
+}
+
+/// The value `run` holds for `budget`, or the saved reason it holds none.
+fn reading(run: &BudgetRun, budget: &ListedBudget) -> Result<f64, String> {
+    reading_of(
+        run.unavailable
+            .iter()
+            .find(|b| b.file == budget.file && b.id == budget.id),
+        run.results
+            .results
+            .iter()
+            .find(|r| r.file == budget.file && r.id == budget.id),
+    )
+}
+
+/// The value a budget's `result` holds, or the saved reason it holds none: `unavailable`
+/// names it, it failed or it is missing.
+pub(crate) fn reading_of(
+    unavailable: Option<&UnavailableBudget>,
+    result: Option<&crate::CheckResult>,
+) -> Result<f64, String> {
+    if let Some(item) = unavailable {
         return Err(item.reason.clone());
     }
-    let result = run
-        .results
-        .results
-        .iter()
-        .find(|r| r.file == budget.file && r.id == budget.id)
-        .ok_or("measurement absent or incomplete")?;
+    let result = result.ok_or("measurement absent or incomplete")?;
     if result.verdict == Verdict::Error {
         return Err(result
             .error

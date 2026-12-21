@@ -1,0 +1,602 @@
+//! History analysis: how often a shift, a gradual move and a single unusual result are
+//! found over seeded histories of independent noise, and how seldom an unchanged budget is
+//! called changed, with the default settings.
+
+use std::collections::HashMap;
+
+use onebudgetspec_core::history::{
+    AnalysisSettings, Baseline, BudgetHistory, ChangeKind, History, LARGEST_RATIO, Noise, Reading,
+    Standing, analyse,
+};
+use onebudgetspec_core::testing::{
+    BudgetPlan, Event, Generated, Plan, ReplayTimes, Replays, Shape,
+};
+
+/// `count` budgets of mean 1000 and noise 50, each given `events`, over `commits` commits.
+fn plan(seed: u64, commits: usize, count: usize, shape: Shape, events: &[Event]) -> Plan {
+    let mut plan = Plan::new(seed, commits);
+    for index in 0..count {
+        let mut budget = BudgetPlan::new(format!("budget-{index}"), 1000.0, 50.0);
+        budget.noise = shape;
+        budget.events = events.to_vec();
+        plan.budgets.push(budget);
+    }
+    plan
+}
+
+fn analysed(generated: &Generated) -> History {
+    analyse(
+        &generated.base,
+        &generated.saved(),
+        None,
+        &AnalysisSettings::default(),
+    )
+}
+
+/// Each commit's index, counted from 0 the oldest, by hash.
+fn indexes(generated: &Generated) -> HashMap<String, usize> {
+    (0..generated.base.commits.len())
+        .map(|at| (generated.commit(at).sha.clone(), at))
+        .collect()
+}
+
+/// Whether a budget's newest stretch was reported changed by an upward shift at commit
+/// `at`: a step accepted within five commits of it, rising, whether or not its size stood
+/// to the end; or, where the earlier side's noise was too unsettled for the shift rule's
+/// size gate, a gradual move (manager ruling a12: a budget that moved is still flagged).
+fn found_shift(budget: &BudgetHistory, commits: &HashMap<String, usize>, at: usize) -> bool {
+    budget.newest().is_some_and(|stretch| {
+        let stepped = stretch.steps.windows(2).any(|pair| {
+            pair[1].mean > pair[0].mean
+                && pair[1]
+                    .first
+                    .as_ref()
+                    .is_some_and(|commit| commits[&commit.sha].abs_diff(at) <= 5)
+        });
+        let gradual = stretch
+            .changes
+            .iter()
+            .any(|found| found.change.kind == ChangeKind::Gradual && found.change.amount > 0.0);
+        stepped || gradual
+    })
+}
+
+/// Over 1,000 budgets of `shape`, ten seeded plans of 100 each made by `make`, how many
+/// `hit` says yes to. Each bar holds the share the criterion states for 100 budgets over ten
+/// times as many, so that one plan's luck does not decide it.
+fn over_1000(
+    shape: Shape,
+    make: impl Fn(u64, Shape) -> Plan,
+    hit: impl Fn(&BudgetHistory, &Generated) -> bool,
+) -> usize {
+    (0..10)
+        .map(|seed| {
+            let generated = make(1000 + seed, shape).generate();
+            analysed(&generated)
+                .budgets
+                .iter()
+                .filter(|budget| hit(budget, &generated))
+                .count()
+        })
+        .sum()
+}
+
+fn a_shift_of_4_noises_is_found(shape: Shape) {
+    for (before, least) in [(100, 990), (20, 950)] {
+        let found = over_1000(
+            shape,
+            |seed, shape| {
+                plan(
+                    seed,
+                    200,
+                    100,
+                    shape,
+                    &[Event::Shift {
+                        at: before,
+                        by: 4.0,
+                    }],
+                )
+            },
+            |budget, generated| found_shift(budget, &indexes(generated), before),
+        );
+        assert!(
+            found >= least,
+            "{shape:?}: a 4-noise shift after {before} commits was found in {found} of 1,000"
+        );
+    }
+}
+
+#[test]
+fn a_shift_of_4_noises_is_found_after_100_commits_and_after_20_in_bell_shaped_noise() {
+    a_shift_of_4_noises_is_found(Shape::Bell);
+}
+
+#[test]
+fn a_shift_of_4_noises_is_found_after_100_commits_and_after_20_in_right_tailed_noise() {
+    a_shift_of_4_noises_is_found(Shape::RightTailed);
+}
+
+/// How many of 1,000 budgets with a 6-noise shift at commit 100 name exactly the commits
+/// `named`, and nothing else, when the commits `unmeasured` saved no run.
+fn named_exactly(shape: Shape, unmeasured: &[usize], named: &[usize]) -> usize {
+    over_1000(
+        shape,
+        |seed, shape| {
+            let mut plan = plan(seed, 200, 100, shape, &[Event::Shift { at: 100, by: 6.0 }]);
+            plan.unmeasured.extend(unmeasured);
+            plan
+        },
+        |budget, generated| {
+            let changes = &budget.newest().unwrap().changes;
+            let expected: Vec<_> = named
+                .iter()
+                .map(|at| generated.commit(*at).clone())
+                .collect();
+            changes.len() == 1
+                && changes[0].suspects.total as usize == named.len()
+                && changes[0].suspects.commits == expected
+        },
+    )
+}
+
+fn a_shift_of_6_noises_names_exactly_its_commit_or_its_unmeasured_range(
+    shape: Shape,
+    least: usize,
+) {
+    let exact = named_exactly(shape, &[], &[100]);
+    assert!(
+        exact >= least,
+        "{shape:?}: the exact commit named in {exact} of 1,000"
+    );
+    // Commits 98 to 100 saved no run, so 101 is the first to show the new level.
+    let exact = named_exactly(shape, &[98, 99, 100], &[98, 99, 100, 101]);
+    assert!(
+        exact >= least,
+        "{shape:?}: the exact unmeasured range named in {exact} of 1,000"
+    );
+}
+
+#[test]
+fn a_shift_of_6_noises_names_exactly_its_commit_or_its_unmeasured_range_in_bell_shaped_noise() {
+    a_shift_of_6_noises_names_exactly_its_commit_or_its_unmeasured_range(Shape::Bell, 980);
+}
+
+#[test]
+fn a_shift_of_6_noises_names_exactly_its_commit_or_its_unmeasured_range_in_right_tailed_noise() {
+    // 96 in 100 here, not 98, by manager ruling a12: 976 of these 1,000 budgets name the
+    // exact commit (the spike measured 97.9%), and every miss names the commit just before
+    // the shift, whose value fell in the right tail past the midpoint of the two levels,
+    // so the least-squares split lands one commit early.
+    a_shift_of_6_noises_names_exactly_its_commit_or_its_unmeasured_range(Shape::RightTailed, 960);
+}
+
+fn a_gradual_move_of_2_noises_over_100_commits_is_found_and_names_no_suspect(shape: Shape) {
+    let found = over_1000(
+        shape,
+        |seed, shape| {
+            let gradual = Event::Gradual {
+                from: 50,
+                commits: 100,
+                by: 2.0,
+            };
+            plan(seed, 200, 100, shape, &[gradual])
+        },
+        |budget, _| {
+            let changes = &budget.newest().unwrap().changes;
+            let gradual: Vec<_> = changes
+                .iter()
+                .filter(|found| found.change.kind == ChangeKind::Gradual)
+                .collect();
+            gradual.iter().any(|found| found.change.amount > 0.0)
+                && gradual
+                    .iter()
+                    .all(|found| found.suspects.commits.is_empty() && found.suspects.span.is_some())
+        },
+    );
+    assert!(
+        found >= 940,
+        "{shape:?}: a gradual move of 2 noises was found in {found} of 1,000"
+    );
+}
+
+#[test]
+fn a_gradual_move_of_2_noises_over_100_commits_is_found_and_names_no_suspect_in_bell_shaped_noise()
+{
+    a_gradual_move_of_2_noises_over_100_commits_is_found_and_names_no_suspect(Shape::Bell);
+}
+
+#[test]
+fn a_gradual_move_of_2_noises_over_100_commits_is_found_and_names_no_suspect_in_right_tailed_noise()
+{
+    a_gradual_move_of_2_noises_over_100_commits_is_found_and_names_no_suspect(Shape::RightTailed);
+}
+
+fn fewer_than_1_in_100_unchanged_budgets_is_ever_called_changed(shape: Shape) {
+    // Steps never move once accepted, so a step beyond the first is every change ever
+    // reported, a shift or a gradual move, whether or not it still stands at the end.
+    let called = over_1000(
+        shape,
+        |seed, shape| plan(seed, 200, 100, shape, &[]),
+        |budget, _| {
+            let stretch = budget.newest().unwrap();
+            stretch.steps.len() > 1 || !stretch.changes.is_empty()
+        },
+    );
+    assert!(
+        called < 10,
+        "{shape:?}: {called} of 1,000 unchanged budgets called changed"
+    );
+}
+
+#[test]
+fn fewer_than_1_in_100_unchanged_budgets_is_ever_called_changed_over_200_commits_in_bell_shaped_noise()
+ {
+    fewer_than_1_in_100_unchanged_budgets_is_ever_called_changed(Shape::Bell);
+}
+
+#[test]
+fn fewer_than_1_in_100_unchanged_budgets_is_ever_called_changed_over_200_commits_in_right_tailed_noise()
+ {
+    fewer_than_1_in_100_unchanged_budgets_is_ever_called_changed(Shape::RightTailed);
+}
+
+/// How a new result of an unchanged bell-shaped budget stands after `measurements`
+/// commits: whether it is inside the expected range, and the range's width. The new result
+/// is drawn like the others, or, given `away`, lies exactly that many noises above the mean.
+fn single_results(measurements: usize, away: Option<f64>) -> Vec<(bool, f64)> {
+    let mut generated = plan(53, measurements + 1, 100, Shape::Bell, &[]).generate();
+    if let Some(away) = away {
+        for result in &mut generated.runs[measurements].run.results.results {
+            set_value(result, 1000.0 + away * 50.0);
+        }
+    }
+    let mut saved = onebudgetspec_core::history::SavedRuns::new();
+    for run in &generated.runs[..measurements] {
+        saved.add(run.run.head_sha.clone(), run.clone());
+    }
+    let current = &generated.runs[measurements];
+    let history = analyse(
+        &generated.base,
+        &saved,
+        Some(current),
+        &AnalysisSettings::default(),
+    );
+    history
+        .budgets
+        .iter()
+        .map(|budget| {
+            let step = budget.newest().unwrap().level().unwrap();
+            let standing = &budget.current.as_ref().unwrap().standing;
+            let Standing::Judged { change, .. } = standing else {
+                panic!("not judged: {standing:?}");
+            };
+            (change.is_none(), step.high - step.low)
+        })
+        .collect()
+}
+
+#[test]
+fn the_expected_range_holds_99_in_100_new_results_after_5_and_after_100_and_is_wider_after_5() {
+    let mean_width = |results: &[(bool, f64)]| {
+        results.iter().map(|(_, width)| width).sum::<f64>() / real(results.len())
+    };
+    let after_5 = single_results(5, None);
+    let after_100 = single_results(100, None);
+    for (count, results) in [(5, &after_5), (100, &after_100)] {
+        let inside = results.iter().filter(|(inside, _)| *inside).count();
+        assert!(
+            inside >= 99,
+            "after {count}: {inside} of 100 inside the range"
+        );
+    }
+    assert!(mean_width(&after_5) > mean_width(&after_100));
+
+    let far = single_results(100, Some(6.0));
+    assert!(
+        far.iter().all(|(inside, _)| !inside),
+        "a result 6 noises away was inside"
+    );
+}
+
+#[test]
+fn a_constant_count_is_measured_by_the_floor_and_a_move_from_0_is_100_noises() {
+    let mut plan = Plan::new(5, 40);
+    // A count that never varied, then rose 5 percent: 100 to 105 requests.
+    let mut constant = BudgetPlan::new("requests", 100.0, 0.0);
+    constant.unit = "requests".into();
+    // Sat at 0, then 3.
+    let mut zero = BudgetPlan::new("errors", 0.0, 0.0);
+    zero.unit = "errors".into();
+    plan.budgets.extend([constant, zero]);
+    let mut generated = plan.generate();
+    for (index, run) in generated.runs.iter_mut().enumerate() {
+        let moved = index >= 20;
+        for result in &mut run.run.results.results {
+            let value = match result.id.as_str() {
+                "requests" if moved => 105.0,
+                "requests" => 100.0,
+                _ if moved => 3.0,
+                _ => 0.0,
+            };
+            set_value(result, value);
+        }
+    }
+    let history = analysed(&generated);
+    let requests = history
+        .budget("budgets.yaml", "requests")
+        .unwrap()
+        .newest()
+        .unwrap();
+    assert_eq!(requests.steps[0].noise, Noise::Floor);
+    assert!((requests.steps[0].sd - 1.0).abs() < 1e-12);
+    assert_eq!(requests.changes.len(), 1);
+    assert!((requests.changes[0].change.noise_ratio - 5.0).abs() < 1e-9);
+    assert_eq!(
+        requests.changes[0].suspects.commits,
+        [generated.commit(20).clone()]
+    );
+
+    let errors = history
+        .budget("budgets.yaml", "errors")
+        .unwrap()
+        .newest()
+        .unwrap();
+    assert_eq!(errors.steps[0].noise, Noise::Zero);
+    let change = &errors.changes[0].change;
+    assert!((change.noise_ratio - 100.0).abs() < 1e-9, "{change:?}");
+    assert!(change.from_zero);
+    assert_eq!(change.percent, None);
+    assert!((change.amount - 3.0).abs() < 1e-12);
+}
+
+/// A count as a float, exactly.
+fn real(count: usize) -> f64 {
+    f64::from(u32::try_from(count).unwrap())
+}
+
+/// Give `result` the value `value`, judged against its own limit.
+fn set_value(result: &mut onebudgetspec_core::CheckResult, value: f64) {
+    let (verdict, headroom, percent) =
+        onebudgetspec_core::judge(result.direction, result.threshold, value);
+    result.actual = Some(value);
+    result.verdict = verdict;
+    result.headroom = Some(headroom);
+    result.headroom_percent = percent;
+    result.error = None;
+}
+
+#[test]
+fn a_ratio_or_position_past_a_million_is_given_as_a_million() {
+    let mut plan = Plan::new(9, 30);
+    plan.budgets.push(BudgetPlan::new("tiny", 1.0, 0.0));
+    let mut generated = plan.generate();
+    for (index, run) in generated.runs.iter_mut().enumerate() {
+        // 1e-9 apart for 20 commits, then a jump of 1,000.
+        let value = if index < 20 {
+            1.0 + 1e-9 * f64::from(u8::try_from(index % 2).unwrap())
+        } else {
+            1001.0
+        };
+        set_value(&mut run.run.results.results[0], value);
+    }
+    let mut saved = onebudgetspec_core::history::SavedRuns::new();
+    for run in &generated.runs[..20] {
+        saved.add(run.run.head_sha.clone(), run.clone());
+    }
+    let history = analyse(
+        &generated.base,
+        &saved,
+        Some(&generated.runs[20]),
+        &AnalysisSettings::default(),
+    );
+    let budget = &history.budgets[0];
+    let Standing::Judged { position, change } = &budget.current.as_ref().unwrap().standing else {
+        panic!("not judged");
+    };
+    // The baseline's mean is 1.0000000005, so the jump is just under 1,000.
+    assert!(
+        (position / 1e5 - 1.0).abs() < 1e-9,
+        "floored at 1 percent: {position}"
+    );
+    assert!(change.is_some());
+
+    // Spread of 1e-9 around 0 has no floor to take, so a jump of 1,000 is 1e12 noises.
+    let mut plan = Plan::new(9, 30);
+    plan.budgets.push(BudgetPlan::new("spread", 0.0, 0.0));
+    let mut spread = plan.generate();
+    for (index, run) in spread.runs.iter_mut().enumerate() {
+        let value = match index {
+            0..20 if index % 2 == 0 => -1e-9,
+            0..20 => 1e-9,
+            _ => 1000.0,
+        };
+        set_value(&mut run.run.results.results[0], value);
+    }
+    let history = analysed(&spread);
+    let change = &history.budgets[0].newest().unwrap().changes[0].change;
+    assert_eq!(change.noise_ratio.to_bits(), LARGEST_RATIO.to_bits());
+    let mut saved = onebudgetspec_core::history::SavedRuns::new();
+    for run in &spread.runs[..20] {
+        saved.add(run.run.head_sha.clone(), run.clone());
+    }
+    let history = analyse(
+        &spread.base,
+        &saved,
+        Some(&spread.runs[20]),
+        &AnalysisSettings::default(),
+    );
+    let Standing::Judged { position, change } =
+        &history.budgets[0].current.as_ref().unwrap().standing
+    else {
+        panic!("not judged");
+    };
+    assert_eq!(position.to_bits(), LARGEST_RATIO.to_bits());
+    assert_eq!(
+        change.as_ref().unwrap().noise_ratio.to_bits(),
+        LARGEST_RATIO.to_bits()
+    );
+}
+
+#[test]
+fn a_replay_neither_narrows_the_noise_nor_is_suspected() {
+    for times in [ReplayTimes::Same, ReplayTimes::MeasuredAt] {
+        let mut replayed = plan(
+            61,
+            120,
+            20,
+            Shape::Bell,
+            &[Event::Shift { at: 80, by: 6.0 }],
+        );
+        for budget in &mut replayed.budgets {
+            budget.replays = Some(Replays::new(0.4, times));
+        }
+        let generated = replayed.generate();
+        let history = analysed(&generated);
+        for budget in &history.budgets {
+            let stretch = budget.newest().unwrap();
+            let replays: Vec<_> = stretch
+                .points
+                .iter()
+                .filter(|point| matches!(point.reading, Reading::Value { replayed: true, .. }))
+                .collect();
+            assert!(!replays.is_empty(), "{times:?}: no replay marked");
+            let distinct = stretch.points.len() - replays.len();
+            let held: u32 = stretch.steps.iter().map(|step| step.measurements).sum();
+            assert_eq!(held as usize, distinct, "{times:?}: a replay counted again");
+            // The deviation of the distinct values alone, as the first step states it.
+            let first = &stretch.steps[0];
+            let values: Vec<f64> = stretch
+                .points
+                .iter()
+                .filter_map(|point| match point.reading {
+                    Reading::Value {
+                        value,
+                        replayed: false,
+                        at,
+                    } if at <= first.to => Some(value),
+                    _ => None,
+                })
+                .collect();
+            let mean = values.iter().sum::<f64>() / real(values.len());
+            let sd = (values.iter().map(|v| (v - mean).powi(2)).sum::<f64>()
+                / real(values.len() - 1))
+            .sqrt();
+            assert!(
+                (first.sd - sd).abs() < 1e-9 * sd,
+                "{times:?}: {} vs {sd}",
+                first.sd
+            );
+            for found in &stretch.changes {
+                for commit in &found.suspects.commits {
+                    let point = stretch.points.iter().find(|p| p.commit == *commit);
+                    assert!(
+                        !point.is_some_and(|p| matches!(
+                            p.reading,
+                            Reading::Value { replayed: true, .. }
+                        )),
+                        "{times:?}: a commit that only replayed is suspected"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn equal_values_with_fresh_times_are_not_replays() {
+    let mut constant = Plan::new(3, 10);
+    constant.budgets.push(BudgetPlan::new("count", 7.0, 0.0));
+    let history = analysed(&constant.generate());
+    let stretch = history.budgets[0].newest().unwrap();
+    assert!(stretch.points.iter().all(|point| matches!(
+        point.reading,
+        Reading::Value {
+            replayed: false,
+            ..
+        }
+    )));
+    assert_eq!(stretch.steps[0].measurements, 10);
+}
+
+#[test]
+fn fewer_than_5_distinct_measurements_have_no_baseline_and_claim_no_change() {
+    let generated = plan(67, 4, 1, Shape::Bell, &[]).generate();
+    let mut saved = onebudgetspec_core::history::SavedRuns::new();
+    for run in &generated.runs[..4] {
+        saved.add(run.run.head_sha.clone(), run.clone());
+    }
+    let mut far = generated.runs[3].clone();
+    far.run.head_sha = "current".into();
+    set_value(&mut far.run.results.results[0], 1e6);
+    let history = analyse(
+        &generated.base,
+        &saved,
+        Some(&far),
+        &AnalysisSettings::default(),
+    );
+    let budget = &history.budgets[0];
+    let stretch = budget.newest().unwrap();
+    assert!(matches!(stretch.baseline, Baseline::Learning { .. }));
+    assert!(stretch.steps.is_empty() && stretch.changes.is_empty());
+    assert!(matches!(
+        budget.current.as_ref().unwrap().standing,
+        Standing::Unjudged { .. }
+    ));
+}
+
+#[test]
+fn a_shift_that_settles_under_the_smallest_size_stays_a_step_and_is_no_change() {
+    let mut plan = Plan::new(71, 60);
+    plan.budgets.push(BudgetPlan::new("settles", 100.0, 1.0));
+    let mut generated = plan.generate();
+    // Steady at 100, its noise the floor of 1; then 105 three times, accepted as a 5-noise
+    // shift; then the new level settles near 101, under 3 noises over the whole of both steps.
+    let pattern = [-1.0, 1.0, 0.0, -1.0, 1.0, 0.5, -0.5, 0.0, 1.0, -1.0];
+    for (index, run) in generated.runs.iter_mut().enumerate() {
+        let value = match index {
+            0..20 => 100.0 + pattern[index % 10],
+            20..23 => 105.0,
+            _ => 101.0 + pattern[index % 10] * 0.1,
+        };
+        set_value(&mut run.run.results.results[0], value);
+    }
+    let stretch = analysed(&generated).budgets[0].newest().unwrap().clone();
+    assert_eq!(stretch.steps.len(), 2, "{:?}", stretch.steps);
+    assert!(stretch.changes.is_empty(), "{:?}", stretch.changes);
+}
+
+#[test]
+fn more_than_200_commits_out_of_order_give_the_steps_and_levels_of_the_newest_200() {
+    let generated = plan(
+        73,
+        260,
+        5,
+        Shape::Bell,
+        &[Event::Shift { at: 150, by: 5.0 }],
+    )
+    .generate();
+    let mut shuffled = generated.runs.clone();
+    // Out of order, and created out of order: the oldest runs completed last.
+    shuffled.reverse();
+    shuffled.rotate_left(97);
+    for (index, run) in shuffled.iter_mut().enumerate() {
+        run.run.completed_at = format!("2027-03-{:02}T00:00:00Z", 1 + index % 28);
+    }
+    let mut saved = onebudgetspec_core::history::SavedRuns::new();
+    for run in &shuffled {
+        saved.add(run.run.head_sha.clone(), run.clone());
+    }
+    let all = analyse(&generated.base, &saved, None, &AnalysisSettings::default());
+    let mut newest = onebudgetspec_core::history::SavedRuns::new();
+    for run in &generated.runs[60..] {
+        newest.add(run.run.head_sha.clone(), run.clone());
+    }
+    let newest_only = analyse(&generated.base, &newest, None, &AnalysisSettings::default());
+    assert_eq!(all.commits.len(), 200);
+    assert_eq!(all.commits, newest_only.commits);
+    assert_eq!(all.commits[0], *generated.commit(60));
+    for (left, right) in all.budgets.iter().zip(&newest_only.budgets) {
+        assert_eq!(left.stretches, right.stretches);
+        assert_eq!(left.newest().unwrap().steps.len(), 2);
+    }
+}

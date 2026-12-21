@@ -815,6 +815,7 @@ dependencies = [
  "ignore",
  "jsonschema",
  "libc",
+ "onebudgetspec-core 0.3.0",
  "regex",
  "schemars",
  "serde",
