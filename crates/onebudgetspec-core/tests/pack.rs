@@ -1417,7 +1417,7 @@ fn every_file_written_matches_the_history_pack_schema() {
 
 #[test]
 fn a_file_without_line_still_loads_and_a_malformed_one_is_refused_by_schema_and_reader() {
-    let (_, file) = every_member();
+    let (generated, file) = every_member();
     let validator = pack_schema();
     let written = serde_json::to_value(&file).unwrap();
     // A file written before steps stated `line` loads and judges as it did without it.
@@ -1430,6 +1430,20 @@ fn a_file_without_line_still_loads_and_a_malformed_one_is_refused_by_schema_and_
     assert!(validator.is_valid(&older));
     let read: HistoryPack = serde_json::from_value(older).unwrap();
     assert_eq!(read.runs(), file.runs());
+    // And is judged, a line through a step it carries fitted to the measurements it holds
+    // one by one alone.
+    let defaults = AnalysisSettings::default();
+    let [without, with] =
+        [&read, &file].map(|file| analyse(&generated.base, &from_file(file), None, &defaults));
+    assert!(without.rejected.is_empty(), "{:?}", without.rejected);
+    assert_eq!(without.commits, with.commits);
+    let window = Window::ending(generated.base.commits[0].committed_at);
+    for budget in &with.budgets {
+        let (file, id) = (&budget.file, &budget.id);
+        let state = |history| row(history, UNIT, file, id, &window).map(|row| row.state);
+        assert!(state(&without).is_some(), "{id}");
+        assert_eq!(state(&without), state(&with), "{id}");
+    }
 
     // A result with a member too many is refused by the schema and by the reader alike.
     let mut wrong = written.clone();
@@ -1926,4 +1940,182 @@ fn a_folder_reads_its_newest_compact_file_of_this_branch_and_the_runs_it_does_no
     for (one, other) in read.budgets.iter().zip(&alone.budgets) {
         assert_same_judgement(one, other);
     }
+}
+
+#[test]
+fn files_built_one_from_another_under_a_limit_that_leaves_out_runs_keep_every_opening() {
+    let (generated, open) = stage_open();
+    let limit = largest(&generated, |dropped| dropped.runs > 0);
+    let commits = oldest_first(&generated);
+    let mut history: Option<HistoryPack> = None;
+    for runs in generated.runs.chunks(20) {
+        let packed = pack_append_within(history.as_ref(), runs, &commits, limit).unwrap();
+        let file = &packed.history;
+        assert!(size_of(file) <= limit, "{} > {limit}", size_of(file));
+        assert_eq!(reread(file), *file);
+        let newest = runs.last().unwrap();
+        assert_eq!(file.run(file.len() - 1).unwrap(), as_kept(newest));
+        // What this file left out it says, and only that.
+        let dropped = file.dropped().unwrap_or_default();
+        assert_eq!(
+            packed.notes.is_empty(),
+            dropped.is_empty(),
+            "{:?}",
+            packed.notes
+        );
+        history = Some(packed.history);
+    }
+    let file = history.unwrap();
+    assert!(file.len() < generated.runs.len());
+    // Read alone, it judges the runs it holds and keeps each opening as the whole history.
+    let read = analyse(
+        &generated.base,
+        &from_file(&file),
+        None,
+        &AnalysisSettings::default(),
+    );
+    assert!(read.rejected.is_empty(), "{:?}", read.rejected);
+    assert_eq!(read.commits.len(), file.len());
+    assert_open_kept(&generated, &open, &file);
+}
+
+#[test]
+fn a_commit_of_the_file_before_that_the_branch_no_longer_lists_is_taken_as_older() {
+    let generated = stage_history();
+    let commits = oldest_first(&generated);
+    let first = pack_append(None, &generated.runs[..60], &commits).unwrap();
+    // The branch's commits handed over from the 56th on: the 55 before it are the file's.
+    let listed = pack_append(Some(&first.history), &generated.runs[60..], &commits).unwrap();
+    let recent = pack_append(Some(&first.history), &generated.runs[60..], &commits[55..]).unwrap();
+    assert_eq!(recent.history.commits(), listed.history.commits());
+    assert_eq!(recent.history.runs(), listed.history.runs());
+    assert_eq!(recent.history, listed.history);
+}
+
+#[test]
+fn the_newest_runs_settings_are_kept_and_fold_the_runs_that_leave() {
+    let total = 465;
+    let mut scenario = Scenario::new(21, total);
+    scenario.budgets.push(stair_budget("stairs", total));
+    let generated = scenario.generate();
+    let commits = oldest_first(&generated);
+    let mut strict = onebudgetspec_core::measured::SavedAnalysis::default();
+    strict.min_noise_ratio = Some(1000.0);
+    let stated: Vec<MeasuredRun> = generated
+        .runs
+        .iter()
+        .cloned()
+        .map(|mut run| {
+            run.analysis = Some(strict.clone());
+            run
+        })
+        .collect();
+    let mut history: Option<HistoryPack> = None;
+    for runs in stated.chunks(25) {
+        history = Some(
+            pack_append(history.as_ref(), runs, &commits)
+                .unwrap()
+                .history,
+        );
+    }
+    let file = reread(&history.unwrap());
+    assert_eq!(file.analysis(), Some(&strict));
+    assert!((file.settings().min_noise_ratio - 1000.0).abs() < f64::EPSILON);
+    // Only the newest run read back states them.
+    let read = file.runs();
+    assert_eq!(read.last().unwrap().analysis.as_ref(), Some(&strict));
+    assert!(
+        read[..read.len() - 1]
+            .iter()
+            .all(|run| run.analysis.is_none())
+    );
+    // Under them no older step stands apart, where the default settings find 13.
+    let defaults = packed(&generated, 25);
+    assert_eq!(
+        defaults.carried("budgets.yaml", "stairs").unwrap().steps,
+        13
+    );
+    let strictly = file.carried("budgets.yaml", "stairs").unwrap();
+    assert!(strictly.steps < 13, "{strictly:?}");
+    // A reader with the same settings judges the file as every run.
+    let settings = file.settings();
+    let history = alike(
+        &generated_with(&generated, &stated),
+        stated.len(),
+        &file,
+        &settings,
+    );
+    assert!(history.rejected.is_empty(), "{:?}", history.rejected);
+}
+
+/// `generated` with its runs replaced by `runs`.
+fn generated_with(generated: &Generated, runs: &[MeasuredRun]) -> Generated {
+    let mut replaced = generated.clone();
+    replaced.runs = runs.to_vec();
+    replaced
+}
+
+#[test]
+fn a_budget_no_commit_causes_reads_alike_long_after_its_regression_opened() {
+    let total = 320;
+    let mut scenario = Scenario::new(53, total);
+    let mut unrelated = shaped("unrelated", total, |at| match at {
+        40..300 => 106.0,
+        _ => 100.0,
+    });
+    unrelated.commit_related = false;
+    scenario.budgets.push(unrelated);
+    let generated = scenario.generate();
+    let files = files_at(&generated, 20, &[100, 290, total]);
+    let settings = AnalysisSettings::default();
+    let young = alike(&generated, 100, &files[0], &settings);
+    let opened = regressions(only(&young)).last().copied().cloned().unwrap();
+    assert!(opened.is_open(), "{opened:?}");
+    let old = alike(&generated, 290, &files[1], &settings);
+    let still = regressions(only(&old)).last().copied().cloned().unwrap();
+    assert!(still.is_open(), "{still:?}");
+    assert_eq!(still.opened_at, opened.opened_at);
+    assert!((still.amount - 6.0).abs() < 0.1, "{still:?}");
+    let fixed = alike(&generated, total, &files[2], &settings);
+    let closed = regressions(only(&fixed)).last().copied().cloned().unwrap();
+    assert!(!closed.is_open(), "{closed:?}");
+    assert_eq!(closed.opened_at, opened.opened_at);
+}
+
+#[test]
+fn a_budget_whose_held_runs_all_failed_is_judged_from_what_it_carries() {
+    let total = 290;
+    let mut scenario = Scenario::new(53, total);
+    scenario.budgets.push(shaped(
+        "old",
+        total,
+        |at| {
+            if at < 40 { 100.0 } else { 106.0 }
+        },
+    ));
+    let generated = scenario.generate();
+    let [file] = files_at(&generated, 20, &[total]).try_into().unwrap();
+    // Every run the file holds one by one failed to measure it.
+    let mut written = serde_json::to_value(&file).unwrap();
+    written["reasons"] = serde_json::json!(["exit status 1"]);
+    for run in written["runs"].as_array_mut().unwrap() {
+        for result in run["results"].as_array_mut().unwrap() {
+            let result = result.as_array_mut().unwrap();
+            result[1] = serde_json::Value::Null;
+            result.resize(5, serde_json::Value::Null);
+            result[4] = serde_json::json!({"error": 0});
+        }
+    }
+    let failed: HistoryPack = serde_json::from_value(written).unwrap();
+    let history = analyse(
+        &generated.base,
+        &from_file(&failed),
+        None,
+        &AnalysisSettings::default(),
+    );
+    assert!(history.rejected.is_empty(), "{:?}", history.rejected);
+    let window = Window::ending(generated.base.commits[0].committed_at);
+    let shown = row(&history, UNIT, "budgets.yaml", "old", &window).unwrap();
+    assert_ne!(shown.state, BudgetState::Unmeasured, "{shown:?}");
+    assert_eq!(shown.state, BudgetState::Worse, "{shown:?}");
 }
