@@ -1641,6 +1641,95 @@ fn mark(text: &str) -> Mark {
     Mark::new(text).unwrap()
 }
 
+/// A program that appends each request it reads, one per line, to the file its argument
+/// names, and gives each operation of either protocol a valid answer.
+const RECORDER: &str = r#"
+import { appendFileSync } from "node:fs";
+const answers = {
+  workspace: { repository: "owner/repo", head_sha: "abc", head_ref: "main", clean: true },
+  entries: { entries: [], complete: true, unchanged: false, cost: { requests: 1, charged: 1 } },
+  entry: { files: [], cost: { requests: 1, charged: 1 } },
+  commits: { commits: [], complete: true, cost: { requests: 1, charged: 1 } },
+  get: {},
+  put: {},
+  claim: { state: "unsupported" },
+  release: {},
+};
+let body = "";
+process.stdin.on("data", (chunk) => (body += chunk));
+process.stdin.on("end", () => {
+  appendFileSync(process.argv[2], `${body}\n`);
+  process.stdout.write(JSON.stringify(answers[JSON.parse(body).op]));
+});
+"#;
+
+#[test]
+fn provider_and_cache_programs_receive_each_request_whole_as_their_protocols_state_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let script = dir.path().join("recorder.mjs");
+    fs::write(&script, RECORDER).unwrap();
+    let log = dir.path().join("requests.jsonl");
+    let command = Program::new(vec![
+        "node".into(),
+        script.to_string_lossy().into_owned(),
+        log.to_string_lossy().into_owned(),
+    ])
+    .unwrap();
+    let provider = ProgramProvider::new(command.clone());
+    let text = |path: &Path| path.to_str().unwrap().to_owned();
+
+    provider.workspace(dir.path()).unwrap();
+    let mut entries = EntriesQuery::new("owner/repo", "budget-results");
+    provider.entries(&entries).unwrap();
+    entries.after = Some("key-9".into());
+    entries.revision = Some("rev-1".into());
+    provider.entries(&entries).unwrap();
+    let output = dir.path().join("entry");
+    provider.entry("owner/repo", "key-9", &output).unwrap();
+    let mut commits = CommitsQuery::new("owner/repo", "trunk");
+    provider.commits(&commits).unwrap();
+    commits.after = Some("abc".into());
+    commits.since = Some("2026-01-02T03:04:05Z".parse().unwrap());
+    commits.directory = Some(dir.path().to_path_buf());
+    provider.commits(&commits).unwrap();
+
+    let cache = ProgramCache::new(command);
+    assert_eq!(cache.get("k").unwrap(), None);
+    cache.put("k", b"Ma").unwrap();
+    assert_eq!(cache.claim("k", 15, None).unwrap(), ClaimState::Unsupported);
+    assert_eq!(
+        cache.claim("k", 15, Some(&mark("m"))).unwrap(),
+        ClaimState::Unsupported
+    );
+    cache.release("k", &mark("m")).unwrap();
+
+    let recorded: Vec<serde_json::Value> = fs::read_to_string(&log)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let expected = [
+        serde_json::json!({"op": "workspace", "directory": text(dir.path())}),
+        serde_json::json!({"op": "entries", "repository": "owner/repo", "artifact": "budget-results"}),
+        serde_json::json!({
+            "op": "entries", "repository": "owner/repo", "artifact": "budget-results",
+            "after": "key-9", "revision": "rev-1",
+        }),
+        serde_json::json!({"op": "entry", "repository": "owner/repo", "key": "key-9", "output": text(&output)}),
+        serde_json::json!({"op": "commits", "repository": "owner/repo", "base_ref": "trunk"}),
+        serde_json::json!({
+            "op": "commits", "repository": "owner/repo", "base_ref": "trunk", "after": "abc",
+            "since": "2026-01-02T03:04:05Z", "directory": text(dir.path()),
+        }),
+        serde_json::json!({"op": "get", "key": "k"}),
+        serde_json::json!({"op": "put", "key": "k", "value": "TWE="}),
+        serde_json::json!({"op": "claim", "key": "k", "seconds": 15}),
+        serde_json::json!({"op": "claim", "key": "k", "seconds": 15, "claim": "m"}),
+        serde_json::json!({"op": "release", "key": "k", "claim": "m"}),
+    ];
+    assert_eq!(recorded, expected);
+}
+
 #[test]
 fn a_claim_too_long_to_say_until_when_is_refused_and_leaves_the_key_free() {
     let dir = tempfile::tempdir().unwrap();

@@ -19,7 +19,7 @@ use std::sync::{Mutex, PoisonError};
 
 use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::Value;
 
 /// How long a claim lasts unless its holder renews it.
 pub const CLAIM_SECONDS: u64 = 15;
@@ -523,6 +523,30 @@ impl Program {
     }
 }
 
+/// One request of the cache protocol, as a cache program reads it on stdin: each
+/// operation with exactly its own members, `claim`'s mark sent only when renewing.
+#[derive(Serialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+enum CacheRequest<'a> {
+    Get {
+        key: &'a str,
+    },
+    Put {
+        key: &'a str,
+        value: String,
+    },
+    Claim {
+        key: &'a str,
+        seconds: u64,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        claim: Option<&'a str>,
+    },
+    Release {
+        key: &'a str,
+        claim: &'a str,
+    },
+}
+
 #[derive(Deserialize)]
 struct GetAnswer {
     #[serde(default)]
@@ -550,7 +574,7 @@ impl ProgramCache {
         &self.command
     }
 
-    fn ask(&self, request: &Value) -> Result<Value, CacheError> {
+    fn ask(&self, request: &CacheRequest<'_>) -> Result<Value, CacheError> {
         let program = self.command.program();
         let answer = run_program(&self.command, request).map_err(|reason| {
             CacheError::new(format!(
@@ -563,7 +587,7 @@ impl ProgramCache {
 
 impl Cache for ProgramCache {
     fn get(&self, key: &str) -> Result<Option<Vec<u8>>, CacheError> {
-        let answer = self.ask(&json!({"op": "get", "key": key}))?;
+        let answer = self.ask(&CacheRequest::Get { key })?;
         let answer: GetAnswer = serde_json::from_value(answer).map_err(|error| {
             CacheError::new(format!(
                 "the cache program {} answered get with {error}",
@@ -584,8 +608,11 @@ impl Cache for ProgramCache {
     }
 
     fn put(&self, key: &str, value: &[u8]) -> Result<(), CacheError> {
-        self.ask(&json!({"op": "put", "key": key, "value": base64_encode(value)}))
-            .map(|_| ())
+        self.ask(&CacheRequest::Put {
+            key,
+            value: base64_encode(value),
+        })
+        .map(|_| ())
     }
 
     fn claim(
@@ -594,10 +621,11 @@ impl Cache for ProgramCache {
         seconds: u64,
         claim: Option<&Mark>,
     ) -> Result<ClaimState, CacheError> {
-        let mut request = json!({"op": "claim", "key": key, "seconds": seconds});
-        if let Some(claim) = claim {
-            request["claim"] = json!(claim.as_str());
-        }
+        let request = CacheRequest::Claim {
+            key,
+            seconds,
+            claim: claim.map(Mark::as_str),
+        };
         let answer: ClaimAnswer = serde_json::from_value(self.ask(&request)?).map_err(|error| {
             CacheError::new(format!(
                 "the cache program {} answered claim with {error}",
@@ -612,14 +640,20 @@ impl Cache for ProgramCache {
     }
 
     fn release(&self, key: &str, claim: &Mark) -> Result<(), CacheError> {
-        self.ask(&json!({"op": "release", "key": key, "claim": claim.as_str()}))
-            .map(|_| ())
+        self.ask(&CacheRequest::Release {
+            key,
+            claim: claim.as_str(),
+        })
+        .map(|_| ())
     }
 }
 
 /// Run `command` with `request` on its stdin and read one JSON object from its stdout.
-/// The error says why, with the end of its stderr.
-pub(crate) fn run_program(command: &Program, request: &Value) -> Result<Value, String> {
+/// The error says why, with the end of its stderr; a request that cannot be written as
+/// JSON is refused before the program starts.
+pub(crate) fn run_program(command: &Program, request: &impl Serialize) -> Result<Value, String> {
+    let body = serde_json::to_vec(request)
+        .map_err(|error| format!("could not be sent its request: {error}"))?;
     let mut child = Command::new(command.program())
         .args(command.arguments())
         .stdin(Stdio::piped())
@@ -627,7 +661,6 @@ pub(crate) fn run_program(command: &Program, request: &Value) -> Result<Value, S
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|error| format!("could not be started: {error}"))?;
-    let body = serde_json::to_vec(request).map_err(|error| error.to_string())?;
     let mut stdin = child.stdin.take().ok_or("took no input")?;
     // A program that answers without reading closes its input early; its answer still
     // counts.

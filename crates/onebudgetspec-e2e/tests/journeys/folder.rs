@@ -3,7 +3,8 @@
 //! branch the provider names, and the folder is then read as a history: each run a
 //! measurement at its commit. A checkout with uncommitted changes is refused with 2 before
 //! anything is measured, and nothing is recorded; so is a repository the settings give no
-//! folder, and a checkout the provider cannot name. A recorded run keeps only the project
+//! folder, a checkout the provider cannot name, and one in a directory whose name is not
+//! UTF-8, which no request can carry. A recorded run keeps only the project
 //! file's `analysis`, and its file stays inside the folder whatever its commit is named.
 
 use std::fs;
@@ -358,4 +359,52 @@ fn a_recorded_run_keeps_only_the_project_files_analysis_and_stays_inside_its_fol
         .collect();
     assert!(around.is_empty(), "nothing written outside: {around:?}");
     assert!(!setup.path().join("escape").exists());
+}
+
+/// A checkout in a directory whose name is not UTF-8 cannot be put to the provider, whose
+/// requests are JSON: `--record` is refused with 2 naming it, nothing asked, measured or
+/// recorded.
+// Linux only: its file names are bytes, while macOS's file systems and Windows refuse a
+// name that is not UTF-8 or UTF-16.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_record_from_a_directory_named_in_no_utf_8_is_refused_and_nothing_recorded() {
+    use std::os::unix::ffi::OsStrExt as _;
+
+    let host = Host::new();
+    let history = generated(97, 1);
+    commits(&host, &history);
+    host.set_workspace(LOCAL, &history.commit(0).sha, "main", true);
+    let setup = quiet_host(&host);
+    let checkout = setup
+        .path()
+        .join(std::ffi::OsStr::from_bytes(b"checkout-\xff"));
+    fs::create_dir(&checkout).expect("a directory named in no UTF-8");
+    fs::copy(
+        setup.path().join("budgets.yaml"),
+        checkout.join("budgets.yaml"),
+    )
+    .expect("the budgets file");
+    fs::write(
+        checkout.join("figures.json"),
+        json!({"figures": [{"id": "render-ms", "value": 9}]}).to_string(),
+    )
+    .expect("figures");
+    let environment = setup.environment();
+    let environment: Vec<(&str, &str)> = environment
+        .iter()
+        .map(|(name, value)| (name.as_str(), value.as_str()))
+        .collect();
+    for args in [
+        &["check", "--record"][..],
+        &["record", "--figures", "figures.json", "--record"][..],
+    ] {
+        let refused = run_in(&checkout, args, &environment);
+        refused.expect_status(2);
+        assert!(refused.stderr.contains("not UTF-8"), "{}", refused.stderr);
+        assert!(refused.stdout.is_empty(), "{}", refused.stdout);
+    }
+    assert_eq!(host.count("workspace"), 0, "the provider was asked nothing");
+    assert_eq!(measured(&setup), 0, "nothing was measured");
+    assert!(recorded(&setup).is_empty(), "nothing was recorded");
 }

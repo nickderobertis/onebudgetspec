@@ -20,8 +20,7 @@ use std::ops::Add;
 use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Utc};
-use serde::Deserialize;
-use serde_json::{Value, json};
+use serde::{Deserialize, Serialize};
 
 use super::Commit;
 use super::cache::{Program, run_program};
@@ -442,6 +441,50 @@ struct CommitListingWire {
 
 // llmlint: ignore-end[invalid_states_unrepresentable]
 
+/// One request of the provider protocol, as a provider program reads it on stdin: each
+/// operation with exactly its own members, an optional one sent only when it is set.
+#[derive(Serialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+enum ProviderRequest<'a> {
+    Workspace {
+        directory: &'a str,
+    },
+    Entries {
+        repository: &'a str,
+        artifact: &'a str,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        after: Option<&'a str>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        revision: Option<&'a str>,
+    },
+    Entry {
+        repository: &'a str,
+        key: &'a str,
+        output: &'a str,
+    },
+    Commits {
+        repository: &'a str,
+        base_ref: &'a str,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        after: Option<&'a str>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        since: Option<&'a DateTime<Utc>>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        directory: Option<&'a str>,
+    },
+}
+
+impl ProviderRequest<'_> {
+    fn op(&self) -> &'static str {
+        match self {
+            Self::Workspace { .. } => "workspace",
+            Self::Entries { .. } => "entries",
+            Self::Entry { .. } => "entry",
+            Self::Commits { .. } => "commits",
+        }
+    }
+}
+
 impl ProgramProvider {
     /// The provider that is `command`.
     #[must_use]
@@ -455,9 +498,12 @@ impl ProgramProvider {
         &self.command
     }
 
-    fn ask<T: for<'de> Deserialize<'de>>(&self, request: &Value) -> Result<T, ProviderError> {
+    fn ask<T: for<'de> Deserialize<'de>>(
+        &self,
+        request: &ProviderRequest<'_>,
+    ) -> Result<T, ProviderError> {
         let program = self.command.program();
-        let op = request["op"].as_str().unwrap_or_default();
+        let op = request.op();
         let answer = run_program(&self.command, request).map_err(|reason| {
             ProviderError::new(format!(
                 "the provider program {program} {reason}; install it or set `provider` in onebudgetspec.yaml to the program that answers version control and CI questions"
@@ -469,11 +515,25 @@ impl ProgramProvider {
             ))
         })
     }
+
+    /// `path` as the text a request carries; JSON holds only UTF-8, so a path that is not
+    /// is refused naming it, before the provider is asked.
+    fn path_text<'a>(&self, op: &str, path: &'a Path) -> Result<&'a str, ProviderError> {
+        path.to_str().ok_or_else(|| {
+            ProviderError::new(format!(
+                "the provider program {} cannot be asked {op} about {}, a path that is not UTF-8",
+                self.command.program(),
+                path.display()
+            ))
+        })
+    }
 }
 
 impl Provider for ProgramProvider {
     fn workspace(&self, directory: &Path) -> Result<Workspace, ProviderError> {
-        let workspace: Workspace = self.ask(&json!({"op": "workspace", "directory": directory}))?;
+        let workspace: Workspace = self.ask(&ProviderRequest::Workspace {
+            directory: self.path_text("workspace", directory)?,
+        })?;
         if [
             &workspace.repository,
             &workspace.head_sha,
@@ -491,18 +551,12 @@ impl Provider for ProgramProvider {
     }
 
     fn entries(&self, query: &EntriesQuery) -> Result<Listing, ProviderError> {
-        let mut request = json!({
-            "op": "entries",
-            "repository": query.repository,
-            "artifact": query.artifact,
-        });
-        if let Some(after) = &query.after {
-            request["after"] = json!(after);
-        }
-        if let Some(revision) = &query.revision {
-            request["revision"] = json!(revision);
-        }
-        let wire: ListingWire = self.ask(&request)?;
+        let wire: ListingWire = self.ask(&ProviderRequest::Entries {
+            repository: &query.repository,
+            artifact: &query.artifact,
+            after: query.after.as_deref(),
+            revision: query.revision.as_deref(),
+        })?;
         if wire.unchanged && !wire.entries.is_empty() {
             return Err(ProviderError::new(format!(
                 "the provider program {} answered entries unchanged yet listed entries",
@@ -535,12 +589,11 @@ impl Provider for ProgramProvider {
         key: &str,
         output: &Path,
     ) -> Result<Downloaded, ProviderError> {
-        let wire: DownloadedWire = self.ask(&json!({
-            "op": "entry",
-            "repository": repository,
-            "key": key,
-            "output": output,
-        }))?;
+        let wire: DownloadedWire = self.ask(&ProviderRequest::Entry {
+            repository,
+            key,
+            output: self.path_text("entry", output)?,
+        })?;
         Ok(Downloaded {
             files: wire.files,
             cost: wire.cost,
@@ -548,21 +601,18 @@ impl Provider for ProgramProvider {
     }
 
     fn commits(&self, query: &CommitsQuery) -> Result<CommitListing, ProviderError> {
-        let mut request = json!({
-            "op": "commits",
-            "repository": query.repository,
-            "base_ref": query.base_ref,
-        });
-        if let Some(after) = &query.after {
-            request["after"] = json!(after);
-        }
-        if let Some(since) = &query.since {
-            request["since"] = json!(since);
-        }
-        if let Some(directory) = &query.directory {
-            request["directory"] = json!(directory);
-        }
-        let wire: CommitListingWire = self.ask(&request)?;
+        let directory = query
+            .directory
+            .as_deref()
+            .map(|directory| self.path_text("commits", directory))
+            .transpose()?;
+        let wire: CommitListingWire = self.ask(&ProviderRequest::Commits {
+            repository: &query.repository,
+            base_ref: &query.base_ref,
+            after: query.after.as_deref(),
+            since: query.since.as_ref(),
+            directory,
+        })?;
         if wire
             .commits
             .iter()
