@@ -1,5 +1,6 @@
 //! What the README and AGENTS.md restate of the binary is what the binary has: each verb's
-//! synopsis names every flag its `--help` lists, the schema roots they name are the bundle's,
+//! synopsis names every flag its `--help` lists, the history questions and calls they name
+//! are the ones `history --help` lists, the schema roots they name are the bundle's,
 //! a row's states and the paging defaults are the ones `--help` gives, the artifacts and
 //! files a repository provides are the ones the library reads, and the folder example is
 //! settings `config show` accepts.
@@ -13,7 +14,7 @@ use onebudgetspec_core::history::{
 };
 use serde_json::Value;
 
-use crate::common::{run_in, validate};
+use crate::common::{history_verbs, run_in, validate};
 
 fn document(name: &str) -> String {
     let text = fs::read_to_string(
@@ -331,4 +332,84 @@ fn what_a_repository_provides_is_what_the_library_reads() {
         text.contains("\"folder\"") && text.contains("/srv/budget-results"),
         "{text}"
     );
+}
+
+/// Each name in `text` a call of each SDK, and the Rust library, gives a history question:
+/// Python's `history_<verb>`, TypeScript's `history<Verb>`, and the Rust paths
+/// `history::{...}`, `history::query::<verb>` and `history::<verb>`, each as its verb, a
+/// crate's name before them or not.
+fn history_calls(text: &str) -> [BTreeSet<String>; 3] {
+    let named: Vec<&str> = text.split('`').skip(1).step_by(2).collect();
+    let python = named
+        .iter()
+        .filter_map(|name| name.strip_prefix("history_"))
+        .map(str::to_owned)
+        .collect();
+    let typescript = named
+        .iter()
+        .filter_map(|name| name.strip_prefix("history"))
+        .filter(|verb| verb.chars().next().is_some_and(|c| c.is_ascii_uppercase()))
+        .map(str::to_lowercase)
+        .collect();
+    let rust = named
+        .iter()
+        .filter_map(|name| name.split_once("history::").map(|(_, rest)| rest))
+        .flat_map(|rest| {
+            let rest = rest.strip_prefix("query::").unwrap_or(rest);
+            rest.trim_start_matches('{')
+                .trim_end_matches('}')
+                .split(',')
+                .map(|verb| verb.trim().to_owned())
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    [python, typescript, rust]
+}
+
+/// The questions the README's table asks, and the calls it names for each SDK and for Rust,
+/// are the ones the binary's `history --help` lists.
+#[test]
+fn the_questions_and_calls_the_readme_names_are_the_binary_s() {
+    let readme = document("README.md");
+    let verbs = history_verbs();
+    let asking = section(&readme, "### Asking the history");
+    let tabled: BTreeSet<String> = asking
+        .lines()
+        .filter_map(|line| line.strip_prefix("| `history "))
+        .filter_map(|rest| rest.split([' ', '`']).next())
+        .map(str::to_owned)
+        .collect();
+    assert_eq!(tabled, verbs, "the table of questions");
+    let sdks = asking
+        .split("The SDKs ask the same questions:")
+        .nth(1)
+        .and_then(|rest| rest.split("\n\n").next())
+        .expect("the SDKs' questions");
+    for (layer, named) in ["Python", "TypeScript", "Rust"]
+        .into_iter()
+        .zip(history_calls(sdks))
+    {
+        assert_eq!(named, verbs, "{layer}'s questions");
+    }
+    let calls = readme
+        .lines()
+        .find(|line| line.starts_with("| Calls |"))
+        .expect("the calls row");
+    let [python, typescript, rust] = history_calls(calls);
+    for (layer, named) in [
+        ("Python", python),
+        ("TypeScript", typescript),
+        ("Rust", rust),
+    ] {
+        assert_eq!(named, verbs, "{layer}'s calls");
+    }
+    let agents = document("AGENTS.md");
+    for (bullet, layer) in [("- **Python** —", 0), ("- **TypeScript** —", 1)] {
+        let listed = agents
+            .split(bullet)
+            .nth(1)
+            .and_then(|rest| rest.split("\n- ").next())
+            .expect("the SDK's bullet");
+        assert_eq!(history_calls(listed)[layer], verbs, "AGENTS.md: {bullet}");
+    }
 }
