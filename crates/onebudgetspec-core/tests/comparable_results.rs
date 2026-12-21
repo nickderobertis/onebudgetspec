@@ -982,3 +982,25 @@ fn a_changed_catalog_begins_a_stretch_even_where_that_run_measured_nothing() {
         Reading::Absent { .. }
     ));
 }
+
+#[test]
+fn a_rolling_history_as_this_crate_writes_it_is_read_as_a_file_of_many() {
+    use onebudgetspec_core::comparison::{RollingHistory, validate_history};
+    let generated = known();
+    let history = RollingHistory {
+        schema_version: 1,
+        repository: generated.base.repository.clone(),
+        base_ref: generated.base.base_ref.clone(),
+        runs: (60..80)
+            .map(|at| generated.run_at(at).unwrap().run.clone())
+            .collect(),
+    };
+    validate_history(&history).unwrap();
+    let mut saved = SavedRuns::new();
+    saved.read("history.json", &serde_json::to_vec(&history).unwrap());
+    let analysed = analyse(&generated.base, &saved, None, &settings());
+    assert!(analysed.rejected.is_empty(), "{:?}", analysed.rejected);
+    assert_eq!(analysed.reach, onebudgetspec_core::history::Reach::Limited);
+    let expected: Vec<_> = (60..80).map(|at| generated.commit(at).clone()).collect();
+    assert_eq!(analysed.commits, expected);
+}
