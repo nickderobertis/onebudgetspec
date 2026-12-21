@@ -409,9 +409,12 @@ fn the_host_cache_s_directory_follows_the_environment() {
         HostCache::default_directory(&owned(&[("ONEBUDGETSPEC_CACHE_DIR", "/c"), ("HOME", "/h")])),
         Some("/c".into())
     );
+    // `XDG_CACHE_HOME` counts only when absolute, and a path with no drive is not
+    // absolute on Windows, so each platform names one of its own.
+    let xdg = if cfg!(windows) { r"C:\x" } else { "/x" };
     assert_eq!(
-        HostCache::default_directory(&owned(&[("XDG_CACHE_HOME", "/x"), ("HOME", "/h")])),
-        Some(Path::new("/x").join("onebudgetspec"))
+        HostCache::default_directory(&owned(&[("XDG_CACHE_HOME", xdg), ("HOME", "/h")])),
+        Some(Path::new(xdg).join("onebudgetspec"))
     );
     assert_eq!(HostCache::default_directory(&[]), None);
     if cfg!(target_os = "linux") {
