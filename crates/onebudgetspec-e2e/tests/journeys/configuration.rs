@@ -11,7 +11,10 @@
 //! record through the library, made into a saved run with the configuration's
 //! `saved_analysis`, save and reload what the project file, or the file `--config` names,
 //! states of `analysis`, never what a flag, a variable or the user file sets, and no
-//! `analysis` member when that file states none.
+//! `analysis` member when that file states none. Read together from a directory whose
+//! project file says otherwise, two repositories are each judged by the `analysis` their own
+//! saved results state, a flag covering both and a result stating none falling to the user
+//! file, then the default.
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -685,4 +688,198 @@ fn a_file_named_by_config_is_the_one_saved_and_a_project_file_stating_no_analysi
         assert!(written.get("analysis").is_none(), "{written:#}");
         assert_eq!(loaded.analysis, None);
     }
+}
+
+/// Two repositories and one that states no settings, each served from a host of its own,
+/// read from a directory whose own project file says something else.
+struct Repositories {
+    host: onebudgetspec_e2e::history::Host,
+    _served: Vec<onebudgetspec_e2e::history::Host>,
+    setup: onebudgetspec_e2e::history::Setup,
+}
+
+/// The repositories of [`Repositories`], and the `min_noise_ratio` each one's runs state.
+const READ: [&str; 3] = [
+    "example.test/owner/first",
+    "example.test/owner/second",
+    "example.test/owner/unstated",
+];
+
+impl Repositories {
+    /// Each repository's one budget shifts up by 5 noises at commit 30 of 50, its runs
+    /// stating `ratios` (the third none); the reading directory's project file states 9.
+    fn new(ratios: [f64; 2]) -> Self {
+        use onebudgetspec_core::testing::{BudgetScenario, Event, Scenario};
+        use onebudgetspec_e2e::history::{CacheKind, Host, Setup, save_history};
+        let host = Host::new();
+        let mut served = Vec::new();
+        let mut listed = String::new();
+        for (index, repository) in READ.iter().enumerate() {
+            let mut scenario = Scenario::new(101 + index as u64, 50);
+            scenario.repository = (*repository).into();
+            let mut budget = BudgetScenario::new("between", 100.0, 1.0);
+            budget.events.push(Event::Shift { at: 30, by: 5.0 });
+            scenario.budgets = vec![budget];
+            let mut history = scenario.generate();
+            if let Some(ratio) = ratios.get(index) {
+                let mut stated = onebudgetspec_core::measured::SavedAnalysis::default();
+                stated.min_noise_ratio = Some(*ratio);
+                for run in &mut history.runs {
+                    run.analysis = Some(stated.clone());
+                }
+            }
+            let own = Host::new();
+            own.set_commits(&history.base.commits);
+            save_history(&own, &history, 49);
+            host.serve(repository, &own);
+            served.push(own);
+            let _ = writeln!(listed, "  - repository: {repository}");
+        }
+        let setup = Setup::new(&host, CacheKind::Host, &listed);
+        let project = setup.path().join("onebudgetspec.yaml");
+        let mut text = std::fs::read_to_string(&project).expect("the settings file");
+        text.push_str("analysis:\n  min_noise_ratio: 9\n");
+        std::fs::write(&project, text).expect("written");
+        std::fs::create_dir_all(setup.path().join("xdg/onebudgetspec")).expect("a directory");
+        Self {
+            host,
+            _served: served,
+            setup,
+        }
+    }
+
+    fn ask(&self, args: &[&str]) -> Value {
+        let environment = self.setup.environment();
+        let xdg = self.setup.path().join("xdg").to_string_lossy().into_owned();
+        let mut command = Command::new(binary());
+        command
+            .args(args)
+            .arg("--json")
+            .current_dir(self.setup.path())
+            .env("XDG_CONFIG_HOME", &xdg)
+            .env("APPDATA", &xdg);
+        for (name, value) in environment {
+            command.env(name, value);
+        }
+        let run = Run::from(output(&mut command));
+        assert_eq!(run.status, 0, "{args:?}: {}", run.stderr);
+        run.json()
+    }
+
+    fn user_file(&self, text: Option<&str>) {
+        let path = self.setup.path().join("xdg/onebudgetspec/config.yaml");
+        match text {
+            Some(text) => std::fs::write(path, text).expect("written"),
+            None => {
+                let _ = std::fs::remove_file(path);
+            }
+        }
+    }
+
+    /// Each repository's row of the one budget, and the analysis it names, by repository.
+    fn judged(&self, extra: &[&str]) -> (Value, Vec<(String, Value, Value)>) {
+        let mut args = vec![
+            "history",
+            "list",
+            "--since",
+            "2026-01-01",
+            "--until",
+            "2026-02-01",
+        ];
+        args.extend(extra);
+        let list = self.ask(&args);
+        validate("history-list", &list);
+        let rows = READ
+            .iter()
+            .map(|repository| {
+                let row = list["rows"]
+                    .as_array()
+                    .expect("rows")
+                    .iter()
+                    .find(|row| row["unit"] == *repository)
+                    .expect("its row")
+                    .clone();
+                let unit = list["units"]
+                    .as_array()
+                    .expect("units")
+                    .iter()
+                    .find(|unit| unit["unit"] == *repository)
+                    .expect("its unit");
+                ((*repository).to_owned(), row, unit["analysis"].clone())
+            })
+            .collect();
+        (list, rows)
+    }
+}
+
+/// Two repositories measured under different project files are each judged by their own
+/// saved values when read together from a third directory whose project file says
+/// something else, asking no provider once the cache is filled, their rows ranked by
+/// `noise_ratio`; a flag covers both; a result that saved no values falls to the user file,
+/// then the default; `config show --unit` names the layer each document names; and a budget
+/// placed between the two values changes state when they are swapped.
+#[test]
+fn each_repository_is_judged_by_its_own_saved_settings_wherever_it_is_read() {
+    let read = Repositories::new([4.0, 20.0]);
+    read.judged(&[]);
+    let asked = read.host.requests().len();
+    let (list, rows) = read.judged(&[]);
+    assert_eq!(
+        read.host.requests().len(),
+        asked,
+        "a filled cache asks nothing"
+    );
+    let layer = |analysis: &Value| {
+        (
+            analysis["min_noise_ratio"]["value"].clone(),
+            analysis["min_noise_ratio"]["layer"].clone(),
+        )
+    };
+    assert_eq!(layer(&rows[0].2), (json!(4.0), json!("project")));
+    assert_eq!(layer(&rows[1].2), (json!(20.0), json!("project")));
+    assert_eq!(
+        layer(&rows[2].2),
+        (json!(3.0), json!("default")),
+        "nothing saved"
+    );
+    // A 5-noise shift is worse under 4, and no change under 20.
+    assert_eq!(rows[0].1["state"], "worse", "{}", rows[0].1);
+    assert_ne!(rows[1].1["state"], "worse", "{}", rows[1].1);
+    let ratios: Vec<f64> = list["rows"]
+        .as_array()
+        .expect("rows")
+        .iter()
+        .filter_map(|row| row["change"]["noise_ratio"].as_f64())
+        .collect();
+    let mut ranked = ratios.clone();
+    ranked.sort_by(|left, right| right.total_cmp(left));
+    assert_eq!(ratios, ranked, "ranked by noise_ratio across repositories");
+    for (repository, _, analysis) in &rows {
+        let shown = read.ask(&["config", "show", "--unit", repository]);
+        validate("config-show", &shown);
+        assert_eq!(&shown["analysis"], analysis, "{repository}");
+    }
+
+    // A flag covers every repository.
+    let (_, flagged) = read.judged(&["--set", "analysis.min_noise_ratio=5.5"]);
+    for (repository, _, analysis) in &flagged {
+        assert_eq!(layer(analysis), (json!(5.5), json!("flag")), "{repository}");
+    }
+    // A result that saved no values falls to the user file, then the default; one that saved
+    // values keeps them.
+    read.user_file(Some("analysis:\n  min_noise_ratio: 4.5\n"));
+    let (_, with_user) = read.judged(&[]);
+    assert_eq!(layer(&with_user[2].2), (json!(4.5), json!("user")));
+    assert_eq!(layer(&with_user[0].2), (json!(4.0), json!("project")));
+    let shown = read.ask(&["config", "show", "--unit", READ[2]]);
+    assert_eq!(shown["analysis"], with_user[2].2);
+    read.user_file(None);
+    let (_, without) = read.judged(&[]);
+    assert_eq!(layer(&without[2].2), (json!(3.0), json!("default")));
+
+    // Swapped, the budget between them changes state.
+    let swapped = Repositories::new([20.0, 4.0]);
+    let (_, rows) = swapped.judged(&[]);
+    assert_ne!(rows[0].1["state"], "worse", "{}", rows[0].1);
+    assert_eq!(rows[1].1["state"], "worse", "{}", rows[1].1);
 }
