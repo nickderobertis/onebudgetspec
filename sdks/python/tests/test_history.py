@@ -53,9 +53,14 @@ class Reader:
     host: Path
 
     def requests(self) -> int:
-        """Requests the provider has answered so far; a filled cache adds none."""
+        """Requests the provider has received so far; a filled cache adds none.
+
+        The provider also logs a line on holding or answering a request, which names no op.
+        """
         log = self.host / "requests.jsonl"
-        return len(log.read_text().splitlines()) if log.exists() else 0
+        lines = log.read_text().splitlines() if log.exists() else []
+        entries = [json.loads(line) for line in lines]
+        return sum(1 for entry in entries if isinstance(entry, dict) and "op" in entry)
 
     def user_file(self) -> Path:
         """The user settings file, under the ``XDG_CONFIG_HOME`` every call runs with."""

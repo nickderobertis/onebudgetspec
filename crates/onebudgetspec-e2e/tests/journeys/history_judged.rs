@@ -13,7 +13,7 @@ use std::fs;
 use std::path::Path;
 
 use chrono::{DateTime, Utc};
-use onebudgetspec_core::history::{self, AnalysisSettings, RUN_FILE, Window};
+use onebudgetspec_core::history::{self, AnalysisSettings, BudgetState, RUN_FILE, Window};
 use onebudgetspec_core::testing::{Generated, Invalid};
 use onebudgetspec_e2e::history::{
     CacheKind, Host, JUDGED, JUDGED_COMMITS, RESULTS, Setup, judged_history, save_history, saved_at,
@@ -304,11 +304,7 @@ fn every_way_of_holding_the_history_answers_as_the_library_judges() {
     let host = ci_host(&history);
     let setup = Setup::new(&host, CacheKind::Host, &repository());
     let every = answers(&setup, &[], true);
-    assert_eq!(
-        judgements(&every["list"]),
-        library(&history, &own()),
-        "the binary judges as the library does"
-    );
+    judged_as_the_library_judges(&every, &library(&history, &own()), "its own settings");
 
     states_what_the_library_s_tests_state(&every, &history);
 
@@ -450,11 +446,40 @@ fn write_runs(folder: &Path, history: &Generated) {
     }
 }
 
+/// The list's rows are the library's `rows`, the tree's totals count them by state, and
+/// each budget's own row is the library's row of it. Each is asked about by its id in
+/// `budgets.yaml`, so the one removed, the one renamed and the one moved answer as what they
+/// were, which is no row the library holds now.
+fn judged_as_the_library_judges(answers: &Value, rows: &Value, what: &str) {
+    assert_eq!(judgements(&answers["list"]), *rows, "{what}: the list");
+    let rows = rows.as_array().expect("rows");
+    let totals = &answers["tree"]["totals"];
+    assert_eq!(totals["budgets"], json!(rows.len()), "{what}: the tree");
+    for state in BudgetState::ALL.map(BudgetState::name) {
+        let counted = rows.iter().filter(|row| row["state"] == state).count();
+        assert_eq!(totals[state], json!(counted), "{what}: the tree's {state}");
+    }
+    let mut compared = Vec::new();
+    for row in rows {
+        let id = row["id"].as_str().expect("an id");
+        let asked = answers.get(id).map(|budget| judgement(&budget["row"]));
+        if let Some(asked) = asked.filter(|asked| asked["file"] == row["file"]) {
+            assert_eq!(asked, *row, "{what}: budget {id}");
+            compared.push(id);
+        }
+    }
+    let unmatched: Vec<&str> = BUDGETS
+        .into_iter()
+        .filter(|id| !compared.contains(id))
+        .collect();
+    assert_eq!(unmatched, ["removed", "renamed", "moved"], "{what}");
+}
+
 /// A setting a reader gives, changing the settings the library judges with as it does.
 type Setting = fn(&mut AnalysisSettings);
 
 #[test]
-fn a_reader_s_setting_judges_every_answer_as_the_library_does_with_it() {
+fn a_reader_s_setting_judges_the_list_tree_and_each_budget_as_the_library_does_with_it() {
     let history = judged_history();
     let host = ci_host(&history);
     let setup = Setup::new(&host, CacheKind::Host, &repository());
@@ -480,11 +505,7 @@ fn a_reader_s_setting_judges_every_answer_as_the_library_does_with_it() {
         );
         let mut settings = own();
         change(&mut settings);
-        assert_eq!(
-            judgements(&changed["list"]),
-            library(&history, &settings),
-            "{set}: as the library judges with it"
-        );
+        judged_as_the_library_judges(&changed, &library(&history, &settings), set);
         let key = set
             .split('=')
             .next()

@@ -701,9 +701,10 @@ fn attempt(setup: &Setup, args: &[&str]) -> Run {
     run_in(setup.path(), args, &environment)
 }
 
-/// A line of text that dates what it says.
+/// Asserts `text` holds a date and time as history text writes one.
 fn dated(text: &str) {
-    assert!(text.contains(" UTC"), "{text}");
+    let at = regex::Regex::new(r"\b\d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC\b").expect("a pattern");
+    assert!(at.is_match(text), "{text}");
 }
 
 /// The text of `tree` and `shifts` leads with its totals and window and names each folder

@@ -487,7 +487,6 @@ pub fn conformance_history() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../conformance/history")
 }
 
-/// A budget of the fixture: `id` in `file`, labelled `labels`.
 fn fixture_budget(id: &str, file: &str, labels: &[&str], mean: f64, noise: f64) -> BudgetScenario {
     let mut budget = BudgetScenario::new(id, mean, noise);
     budget.file = file.into();
@@ -658,7 +657,6 @@ pub fn write_fixture_host(directory: &Path) {
     .expect("written");
 }
 
-/// `run` no longer declaring budget `id`.
 fn drop_budget(run: &mut MeasuredRun, id: &str) {
     run.run.catalog.retain(|budget| budget.id != id);
     run.run.results.results.retain(|result| result.id != id);
@@ -807,12 +805,16 @@ impl FixtureReader {
         ]
     }
 
-    /// How many requests the provider has received.
+    /// How many requests the provider has received: its log's lines naming an `op`, and
+    /// not those it writes on holding or answering one.
     #[must_use]
     pub fn requests(&self) -> usize {
         fs::read_to_string(self.host().join("requests.jsonl"))
             .unwrap_or_default()
             .lines()
+            .filter(|line| {
+                serde_json::from_str::<Value>(line).is_ok_and(|entry| entry.get("op").is_some())
+            })
             .count()
     }
 }

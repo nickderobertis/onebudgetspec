@@ -737,7 +737,6 @@ fn steady(value: &mut Value, windows: bool) {
     }
 }
 
-/// `value` with every number a float.
 fn floats(value: Value) -> Value {
     match value {
         Value::Number(number) => number

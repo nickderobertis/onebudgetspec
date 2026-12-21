@@ -6,6 +6,7 @@
 import { afterAll, afterEach, beforeEach, expect, setDefaultTimeout, test } from "bun:test";
 import {
   cpSync,
+  existsSync,
   mkdirSync,
   readdirSync,
   readFileSync,
@@ -157,11 +158,17 @@ function fixtureReader() {
   );
   isolate(cwd);
   const requests = () => {
-    try {
-      return readFileSync(join(host, "requests.jsonl"), "utf8").split("\n").filter(Boolean).length;
-    } catch {
-      return 0;
-    }
+    const log = join(host, "requests.jsonl");
+    if (!existsSync(log)) return 0;
+    // The provider logs a line on receiving a request, naming its `op`, and others on
+    // holding or answering it: only the first kind is a request.
+    return readFileSync(log, "utf8")
+      .split("\n")
+      .filter((line) => {
+        if (line === "") return false;
+        const entry: unknown = JSON.parse(line);
+        return typeof entry === "object" && entry !== null && "op" in entry;
+      }).length;
   };
   return { cwd, host, requests, options: { cwd, binary: builtBinary() } };
 }
