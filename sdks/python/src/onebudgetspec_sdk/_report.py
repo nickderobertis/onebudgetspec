@@ -8,12 +8,12 @@ import json
 import math
 import os
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import NotRequired, TypedDict
 
-from jsonschema import Draft202012Validator
+from jsonschema import Draft202012Validator, ValidationError, validators
 
 from ._generated.schemas import REPORT_SCHEMAS
 
@@ -33,8 +33,25 @@ def _link_schema() -> dict[str, object]:
     return link
 
 
-#: A link's rules, as the binary's schema states them.
-_LINK = Draft202012Validator(_link_schema())
+def _whole_pattern(
+    validator: object, pattern: str, instance: object, schema: object
+) -> Iterator[ValidationError]:
+    r"""``pattern`` as JSON Schema's ECMA-262 reads it: a closing ``$`` ends the string.
+
+    Python's ``$`` also matches before a final newline, so ``"https://x.test\n"`` would pass
+    a pattern the binary holds it to and refuses.
+    """
+    if not isinstance(instance, str):
+        return
+    if pattern.endswith("$") and not pattern.endswith("\\$"):
+        pattern = pattern[:-1] + r"\Z"
+    if re.search(pattern, instance) is None:
+        yield ValidationError(f"{instance!r} does not match {pattern!r}")
+
+
+#: A link's rules, as the binary's schema states them, its patterns read as ECMA-262 reads
+#: them.
+_LINK = validators.extend(Draft202012Validator, {"pattern": _whole_pattern})(_link_schema())
 
 
 class Link(TypedDict):
@@ -70,26 +87,66 @@ def _samples(samples: Sequence[float]) -> list[float]:
     return [_number(sample, f"sample (samples[{index}])") for index, sample in enumerate(samples)]
 
 
-#: RFC 3339's date-time, its offset made optional so a time without one is refused by name
-#: below, and its offset's seconds allowed so an offset out of whole minutes is too.
-#: ``datetime.fromisoformat`` alone also reads ISO 8601's basic and week forms, which are not
-#: RFC 3339.
+#: RFC 3339's date-time as the binary reads it: a ``T``, ``t`` or space between date and
+#: time, any number of fraction digits, and an offset made optional, with seconds allowed,
+#: so a time without one, or with one out of whole minutes, is refused by name below.
+#: ``datetime.fromisoformat`` is not used, since it also reads ISO 8601's other forms and
+#: normalizes what it reads.
 _RFC_3339 = re.compile(
-    r"\d{4}-\d{2}-\d{2}[Tt]\d{2}:\d{2}:\d{2}(?:\.\d+)?"
-    r"(?:[Zz]|[+-]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?)?",
+    r"(\d{4})-(\d{2})-(\d{2})[Tt ](\d{2}):(\d{2}):(\d{2})(?:\.\d+)?"
+    r"(?:([Zz])|[+-](\d{2}):(\d{2})(:\d{2}(?:\.\d+)?)?)?",
     re.ASCII,
 )
 
 
+def _days_in(year: int, month: int) -> int:
+    """The days of ``month`` in ``year`` of the proleptic Gregorian calendar.
+
+    Year 0 is a leap year; ``datetime`` cannot say, since it starts at year 1.
+    """
+    if month == 2:
+        return 29 if year % 4 == 0 and (year % 100 != 0 or year % 400 == 0) else 28
+    return 30 if month in (4, 6, 9, 11) else 31
+
+
+def _measured_at_text(text: str) -> str:
+    """``text`` as given when it is an RFC 3339 time the binary reads.
+
+    A second of 60 is among them; one with no offset or an offset out of whole minutes is
+    refused by name.
+    """
+    parts = _RFC_3339.fullmatch(text)
+    if parts is None:
+        raise ValueError(f"measured_at {text!r} is not an RFC 3339 time")
+    zulu, offset_hour, offset_minute, offset_seconds = parts.group(7, 8, 9, 10)
+    if zulu is None and offset_hour is None:
+        raise ValueError(f"measured_at {text} has no timezone; give it one, such as Z")
+    if offset_seconds is not None:
+        raise ValueError(
+            f"measured_at {text} has an offset with seconds; RFC 3339 states an offset in "
+            "whole minutes"
+        )
+    year, month, day, hour, minute, second = (int(part) for part in parts.group(1, 2, 3, 4, 5, 6))
+    if not (
+        1 <= month <= 12
+        and 1 <= day <= _days_in(year, month)
+        and hour <= 23
+        and minute <= 59
+        and second <= 60
+        and int(offset_hour or 0) <= 23
+        and int(offset_minute or 0) <= 59
+    ):
+        raise ValueError(f"measured_at {text} is not a time on the calendar")
+    return text
+
+
 def _measured_at(measured_at: datetime | str) -> str:
-    """``measured_at`` as RFC 3339, refusing a time with no offset."""
+    """``measured_at`` as RFC 3339, refusing a time with no offset.
+
+    A string is checked and written as given, every digit of its fraction kept.
+    """
     if isinstance(measured_at, str):
-        if _RFC_3339.fullmatch(measured_at) is None:
-            raise ValueError(f"measured_at {measured_at!r} is not an RFC 3339 time")
-        try:
-            measured_at = datetime.fromisoformat(measured_at.upper())
-        except ValueError as error:
-            raise ValueError(f"measured_at {measured_at!r} is not an RFC 3339 time") from error
+        return _measured_at_text(measured_at)
     if not isinstance(measured_at, datetime):
         raise TypeError(f"measured_at must be a datetime, not {type(measured_at).__name__}")
     offset = measured_at.utcoffset()

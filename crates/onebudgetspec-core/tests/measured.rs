@@ -63,56 +63,62 @@ fn a_link_is_an_http_or_https_address_with_a_host_and_a_short_label() {
     );
 }
 
+/// The cases every way in holds a link and a `measured_at` to: this file's tests hold the
+/// binary's readers to them, and each SDK's reporter tests hold its own checks to them.
+fn measured_values() -> Value {
+    let path =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/measured-values.json");
+    serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
+}
+
 /// The schema states `Link::new`'s rules, so the SDKs' reporters can hold a link to them
-/// from the generated schema: the two agree on every case here.
+/// from the generated schema: the two agree with every shared case, and on the lengths.
 #[test]
 fn the_link_schema_accepts_exactly_what_link_new_accepts() {
     let schema = serde_json::to_value(schemars::schema_for!(Link)).unwrap();
     let validator = jsonschema::validator_for(&schema).unwrap();
-    let long_url = format!("https://x.test/{}", "a".repeat(2040));
-    let longer_url = format!("https://x.test/{}", "a".repeat(2041));
-    for (url, label) in [
-        ("https://x.test", "Dashboard"),
-        ("HtTp://x.test/a?b=c#d", "x"),
-        ("https://x.test/é", "Überblick"),
-        (long_url.as_str(), "x"),
-        (longer_url.as_str(), "x"),
-        ("https://x.test", "forty characters exactly, not one more!!"),
-        (
-            "https://x.test",
-            "forty-one characters exactly, not one more",
-        ),
-        ("ftp://x.test", "x"),
-        ("x.test", "x"),
-        ("https://", "x"),
-        ("https:///a", "x"),
-        ("https://?a", "x"),
-        ("https://#a", "x"),
-        ("https://:80", "x"),
-        ("https://@x.test", "x"),
-        ("https://user@x.test:8080/a", "x"),
-        ("https://user@/path", "x"),
-        ("https://a@b@x.test", "x"),
-        ("https://[::1]:8080/a", "x"),
-        ("https://[::1/a", "x"),
-        ("https://[]/a", "x"),
-        ("https://[foo[bar]/", "x"),
-        ("https://[::1]x/a", "x"),
-        ("https://x]y.test", "x"),
-        ("https://x.test:80a", "x"),
-        ("https://x.test:/a", "x"),
-        ("https://x.test?a@b", "x"),
-        ("https:// x.test", "x"),
-        ("https://x.test/a b", "x"),
-        ("https://x.test/a\u{7}", "x"),
-        ("https://x.test", ""),
-        ("https://x.test", "   "),
-        ("https://x.test", "a\u{1}b"),
-        ("https://x.test", " padded "),
-    ] {
-        let by_type = Link::new(url, label).is_ok();
-        let by_schema = validator.is_valid(&json!({"url": url, "label": label}));
-        assert_eq!(by_type, by_schema, "{url:?} {label:?}");
+    let long_url = format!("https://x.test/{}", "a".repeat(2033));
+    let longer_url = format!("https://x.test/{}", "a".repeat(2034));
+    let shared = measured_values()["links"].as_array().unwrap().clone();
+    let lengths = [
+        json!({"url": long_url, "label": "x", "valid": true}),
+        json!({"url": longer_url, "label": "x", "valid": false}),
+    ];
+    for case in shared.iter().chain(&lengths) {
+        let (url, label) = (
+            case["url"].as_str().unwrap(),
+            case["label"].as_str().unwrap(),
+        );
+        let valid = case["valid"].as_bool().unwrap();
+        assert_eq!(
+            Link::new(url, label).is_ok(),
+            valid,
+            "Link::new {url:?} {label:?}"
+        );
+        let link = json!({"url": url, "label": label});
+        assert_eq!(
+            validator.is_valid(&link),
+            valid,
+            "the schema {url:?} {label:?}"
+        );
+        let figures = json!({"figures": [{"id": "x", "value": 1, "link": link}]});
+        let read = read_figures(figures.to_string().as_bytes());
+        assert_eq!(read.is_ok(), valid, "read_figures {url:?} {label:?}");
+    }
+}
+
+/// A figure's `measured_at`, read as a result file's is, accepts exactly the shared cases.
+#[test]
+fn a_measured_at_is_read_as_every_shared_case_states() {
+    for case in measured_values()["measured_at"].as_array().unwrap() {
+        let text = case["text"].as_str().unwrap();
+        let figures = json!({"figures": [{"id": "x", "value": 1, "measured_at": text}]});
+        let read = read_figures(figures.to_string().as_bytes());
+        assert_eq!(
+            read.is_ok(),
+            case["valid"].as_bool().unwrap(),
+            "{text:?}: {read:?}"
+        );
     }
 }
 

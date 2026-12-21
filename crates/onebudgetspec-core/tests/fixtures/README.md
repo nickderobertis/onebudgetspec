@@ -7,3 +7,7 @@ usable results despite workflow failure. No host job timestamp becomes a measure
 journeys expand it to 100 catalog budgets across 20 unique base commits. Run ids, URLs,
 scalar values, CPU counts and timestamps in these fixtures are synthetic. Repository/ref
 mismatches, missing rows and attempts are changed explicitly by each journey.
+
+`measured-values.json` lists links and `measured_at` texts, each marked as the binary
+accepts or refuses it. `tests/measured.rs` holds `Link::new`, the `Link` schema and
+`read_figures` to it, and each SDK's reporter tests hold their checks to it.

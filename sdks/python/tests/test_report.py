@@ -229,3 +229,56 @@ def test_a_measured_time_as_a_datetime_is_written_as_rfc_3339(
     monkeypatch.setenv(RESULT_ENV, str(result_file))
     report(1, measured_at=datetime(2026, 3, 4, 5, 6, 7, tzinfo=UTC))
     assert json.loads(result_file.read_text())["measured_at"] == "2026-03-04T05:06:07+00:00"
+
+
+#: The cases the binary's own tests hold its link and ``measured_at`` readers to.
+MEASURED_VALUES = json.loads(
+    (
+        Path(__file__).resolve().parents[3]
+        / "crates/onebudgetspec-core/tests/fixtures/measured-values.json"
+    ).read_text(encoding="utf-8")
+)
+
+
+@pytest.mark.parametrize(
+    "case", MEASURED_VALUES["links"], ids=lambda case: f"{case['url']!r} {case['label']!r}"
+)
+def test_a_link_is_accepted_exactly_as_the_binary_accepts_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: dict[str, object]
+) -> None:
+    """Every shared link case is written as given where the binary reads it, else refused."""
+    result_file = tmp_path / "result.json"
+    result_file.write_text("untouched")
+    monkeypatch.setenv(RESULT_ENV, str(result_file))
+    link = {"url": case["url"], "label": case["label"]}
+    if case["valid"]:
+        report(1, link=link)  # ty: ignore[invalid-argument-type]
+        assert json.loads(result_file.read_text())["link"] == link
+    else:
+        with pytest.raises(ValueError, match="link"):
+            report(1, link=link)  # ty: ignore[invalid-argument-type]
+        assert result_file.read_text() == "untouched"
+
+
+@pytest.mark.parametrize(
+    "case", MEASURED_VALUES["measured_at"], ids=lambda case: repr(case["text"])
+)
+def test_a_measured_time_is_accepted_exactly_as_the_binary_accepts_it_and_kept_as_given(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: dict[str, object]
+) -> None:
+    """A time the binary reads is written character for character, fraction and all.
+
+    Any other is refused, nothing written.
+    """
+    result_file = tmp_path / "result.json"
+    result_file.write_text("untouched")
+    monkeypatch.setenv(RESULT_ENV, str(result_file))
+    text = case["text"]
+    assert isinstance(text, str)
+    if case["valid"]:
+        report(1, measured_at=text)
+        assert json.loads(result_file.read_text())["measured_at"] == text
+    else:
+        with pytest.raises(ValueError, match="measured_at"):
+            report(1, measured_at=text)
+        assert result_file.read_text() == "untouched"
