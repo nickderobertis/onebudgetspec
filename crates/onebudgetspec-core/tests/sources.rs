@@ -1540,7 +1540,7 @@ fn a_claim_too_long_to_say_until_when_is_refused_and_leaves_the_key_free() {
 }
 
 #[test]
-fn keys_naming_hidden_files_directories_or_too_long_a_file_are_kept_apart_in_the_host_directory() {
+fn keys_a_file_system_would_merge_refuse_or_hide_are_kept_apart_in_the_host_directory() {
     let dir = tempfile::tempdir().unwrap();
     let cache = HostCache::new(dir.path());
     let long = "k".repeat(400);
@@ -1552,6 +1552,26 @@ fn keys_naming_hidden_files_directories_or_too_long_a_file_are_kept_apart_in_the
         format!("{long}/one"),
         format!("{long}/two"),
         "é/ünicode".to_owned(),
+        // Windows drops a trailing dot or space, so these would be `k` or `.`.
+        "k".to_owned(),
+        "k.".to_owned(),
+        "k..".to_owned(),
+        "k ".to_owned(),
+        // A disk that folds letter case holds these in one file.
+        "A".to_owned(),
+        "a".to_owned(),
+        "Key".to_owned(),
+        "kEY".to_owned(),
+        // Windows names devices by these, in any case and with any extension.
+        "CON".to_owned(),
+        "con".to_owned(),
+        "NUL".to_owned(),
+        "nul.json".to_owned(),
+        "PRN".to_owned(),
+        "aux".to_owned(),
+        "COM1".to_owned(),
+        "lpt9".to_owned(),
+        "CONIN$".to_owned(),
     ];
     for (at, key) in keys.iter().enumerate() {
         cache.put(key, at.to_string().as_bytes()).unwrap();
@@ -1572,12 +1592,56 @@ fn keys_naming_hidden_files_directories_or_too_long_a_file_are_kept_apart_in_the
     for name in &names {
         assert!(!name.starts_with('.'), "{name} is hidden");
         assert!(name.len() <= 180, "{name} is too long for a file system");
+        assert!(
+            !name.ends_with(['.', ' ']),
+            "{name} would lose its end on Windows"
+        );
+    }
+    // What a disk that folds case, or Windows, would make of each name stays distinct.
+    let mut folded: Vec<String> = names
+        .iter()
+        .map(|name| name.to_lowercase().trim_end_matches(['.', ' ']).to_owned())
+        .collect();
+    folded.sort();
+    folded.dedup();
+    assert_eq!(
+        folded.len(),
+        names.len(),
+        "names that fold together: {names:?}"
+    );
+    for name in &names {
+        let stem = name.split('.').next().unwrap_or_default().to_lowercase();
+        let device = matches!(
+            stem.as_str(),
+            "con" | "prn" | "aux" | "nul" | "conin$" | "conout$"
+        ) || ((stem.starts_with("com") || stem.starts_with("lpt"))
+            && stem.len() == 4
+            && stem.as_bytes()[3].is_ascii_digit());
+        assert!(!device, "{name} is a device's name on Windows");
     }
     let outside: Vec<_> = fs::read_dir(dir.path())
         .unwrap()
         .map(|entry| entry.unwrap().file_name())
         .collect();
     assert_eq!(outside, ["layout-1"], "nothing escapes the layout");
+}
+
+#[test]
+fn a_value_is_replaced_while_another_reader_has_its_file_open() {
+    let dir = tempfile::tempdir().unwrap();
+    let cache = HostCache::new(dir.path());
+    cache.put("k", b"old").unwrap();
+    let file = dir.path().join("layout-1").join("values").join("k");
+    // Held open as another process reading the cache would, and let go a moment later:
+    // Windows refuses to replace it until then, and the put waits rather than failing.
+    let reader = fs::File::open(&file).unwrap();
+    let letting_go = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        drop(reader);
+    });
+    cache.put("k", b"new").unwrap();
+    letting_go.join().unwrap();
+    assert_eq!(cache.get("k").unwrap(), Some(b"new".to_vec()));
 }
 
 /// A program that answers `{}` and exits without reading its request, after writing

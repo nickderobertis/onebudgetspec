@@ -371,29 +371,41 @@ fn new_mark() -> Mark {
 /// as `%` and its two hex digits; a name too long for a file system keeps its start and adds
 /// a hash of the whole key.
 fn file_name(key: &str) -> String {
+    // Only lowercase letters, digits, `_` and `-` stand for themselves, and every other
+    // byte is `%` and two lowercase hex digits, so a name is all lowercase and holds no
+    // dot: a disk that folds letter case, or drops a trailing dot or space as Windows
+    // does, still gives distinct keys distinct files, and no name is hidden or `..`.
     let mut name = String::with_capacity(key.len());
     for byte in key.bytes() {
-        if byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-') {
+        if byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'_' | b'-') {
             name.push(char::from(byte));
         } else {
-            let _ = write!(name, "%{byte:02X}");
+            let _ = write!(name, "%{byte:02x}");
         }
     }
-    // A leading dot would hide the file, and `.` or `..` would name a directory.
-    if name.starts_with('.') {
-        name.replace_range(..1, "%2E");
+    // Windows refuses a device's name, such as `con` or `nul`, as a file's.
+    if is_device_name(&name) {
+        let first = name.remove(0);
+        name.insert_str(0, &format!("%{:02x}", u32::from(first)));
     }
     if name.len() > 180 {
         let hash = key.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
             (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
         });
-        let mut cut = 150;
-        while !name.is_char_boundary(cut) {
-            cut -= 1;
-        }
-        name = format!("{}~{hash:016x}", &name[..cut]);
+        // The name is ASCII, so any cut falls between characters.
+        name = format!("{}~{hash:016x}", &name[..150]);
     }
     name
+}
+
+/// Whether Windows takes `name` for a device rather than a file.
+fn is_device_name(name: &str) -> bool {
+    matches!(
+        name,
+        "con" | "prn" | "aux" | "nul" | "conin%24" | "conout%24"
+    ) || ((name.starts_with("com") || name.starts_with("lpt"))
+        && name.len() == 4
+        && name.as_bytes()[3].is_ascii_digit())
 }
 
 /// Write `bytes` to `path` whole or not at all, creating its directory.
@@ -408,8 +420,27 @@ pub(crate) fn write_atomically(path: &Path, bytes: &[u8]) -> io::Result<()> {
         .prefix(".onebudgetspec-")
         .tempfile_in(directory)?;
     file.write_all(bytes)?;
-    file.persist(path).map_err(|error| error.error)?;
-    Ok(())
+    // Windows refuses for a moment to replace a file another process has open, as a
+    // reader of this cache may; the replacement is tried again until it is let go.
+    let mut tries = 1;
+    loop {
+        match file.persist(path) {
+            Ok(_) => return Ok(()),
+            Err(error) if cfg!(windows) && tries < 100 && refused_while_open(&error.error) => {
+                file = error.file;
+                tries += 1;
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            Err(error) => return Err(error.error),
+        }
+    }
+}
+
+/// Whether Windows refused to replace a file because another process has it open.
+fn refused_while_open(error: &io::Error) -> bool {
+    // ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION and ERROR_LOCK_VIOLATION.
+    error.kind() == io::ErrorKind::PermissionDenied
+        || matches!(error.raw_os_error(), Some(5 | 32 | 33))
 }
 
 /// A cache that is a program: one JSON request on its stdin, one JSON answer on its stdout,
@@ -693,8 +724,11 @@ mod tests {
 
     #[test]
     fn a_key_is_one_safe_file_name() {
-        assert_eq!(file_name("v1/entry/a b"), "v1%2Fentry%2Fa%20b");
-        assert_eq!(file_name(".."), "%2E.");
+        assert_eq!(file_name("v1/entry/a b"), "v1%2fentry%2fa%20b");
+        assert_eq!(file_name(".."), "%2e%2e");
+        assert_eq!(file_name("A"), "%41");
+        assert_eq!(file_name("nul"), "%6eul");
+        assert_eq!(file_name("com1"), "%63om1");
         let long = file_name(&"x/".repeat(200));
         assert!(long.len() < 200 && long.contains('~'), "{long}");
         assert_ne!(long, file_name(&"x/".repeat(201)));

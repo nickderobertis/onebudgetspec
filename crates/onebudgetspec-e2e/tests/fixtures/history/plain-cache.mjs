@@ -6,6 +6,18 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 
+// Windows refuses for a moment to replace a file another process is reading; try again.
+const replace = (from, to) => {
+  for (let tries = 1; ; tries += 1) {
+    try {
+      return renameSync(from, to);
+    } catch (error) {
+      if (tries === 100 || !["EPERM", "EACCES", "EBUSY"].includes(error.code)) throw error;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+    }
+  }
+};
+
 const root = process.argv[2];
 const request = JSON.parse(readFileSync(0, "utf8"));
 mkdirSync(root, { recursive: true });
@@ -17,7 +29,7 @@ if (request.op === "get") {
   );
 } else if (request.op === "put") {
   writeFileSync(`${path}.${process.pid}`, request.value);
-  renameSync(`${path}.${process.pid}`, path);
+  replace(`${path}.${process.pid}`, path);
   process.stdout.write("{}");
 } else {
   process.stderr.write(`plain-cache: no ${request.op}\n`);

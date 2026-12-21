@@ -574,9 +574,20 @@ if (!valid) {
 }
 mkdirSync(root, { recursive: true });
 const file = join(root, createHash("sha256").update(request.key).digest("hex"));
+// Windows refuses for a moment to replace a file another process is reading; try again.
+const replace = (from, to) => {
+  for (let tries = 1; ; tries += 1) {
+    try {
+      return renameSync(from, to);
+    } catch (error) {
+      if (tries === 100 || !["EPERM", "EACCES", "EBUSY"].includes(error.code)) throw error;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+    }
+  }
+};
 const write = (path, text) => {
   writeFileSync(`${path}.${process.pid}`, text);
-  renameSync(`${path}.${process.pid}`, path); // whole or not at all
+  replace(`${path}.${process.pid}`, path); // whole or not at all
 };
 const holder = () => {
   try {
