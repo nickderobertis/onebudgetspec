@@ -7,15 +7,15 @@ use std::collections::BTreeMap;
 
 use chrono::{DateTime, Utc};
 use onebudgetspec_core::history::{
-    AnalysisSettings, Base, BudgetHistory, BudgetState, Commit, HistoryPack, PACK_FILE,
-    PACK_LIMIT_BYTES, Regression, RegressionState, SavedRuns, Window, analyse, pack_append,
-    pack_append_shrinking_toward, row,
+    AnalysisSettings, Base, BudgetHistory, BudgetState, Commit, EarlierLeftOut, HistoryPack,
+    PACK_FILE, PACK_LIMIT_BYTES, PACK_RUNS, Reading, Regression, RegressionState, SavedRuns,
+    Window, analyse, pack_append, pack_append_shrinking_toward, row,
 };
 use onebudgetspec_core::measured::MeasuredRun;
 use onebudgetspec_core::testing::{
     BudgetScenario, Event, Generated, ReplayTimes, Replays, Scenario, analyse_every_run,
 };
-use onebudgetspec_core::{Direction, Host};
+use onebudgetspec_core::{Direction, Host, Verdict};
 
 const UNIT: &str = "owner/repo";
 
@@ -2522,4 +2522,209 @@ fn figures_near_the_largest_finite_number_are_carried_and_judged_alike() {
     let closed = regressions(only(&fixed)).last().copied().cloned().unwrap();
     assert_eq!(closed.state, RegressionState::Fixed, "{closed:?}");
     assert_eq!(closed.opened_at, still.opened_at);
+}
+
+#[test]
+fn a_failed_result_a_file_states_no_reason_for_reads_back_as_a_measurement_error() {
+    let mut scenario = Scenario::new(41, 4);
+    scenario
+        .budgets
+        .push(BudgetScenario::new("quiet-failure", 10.0, 1.0));
+    let generated = scenario.generate();
+    // Another writer of the file states the third run's result with no value and, as the
+    // file allows, no `extra` and so no reason.
+    let mut written: serde_json::Value = serde_json::to_value(packed(&generated, 4)).unwrap();
+    let result = written["runs"][2]["results"][0].as_array_mut().unwrap();
+    result[1] = serde_json::Value::Null;
+    result.truncate(4);
+    assert_eq!(written["reasons"], serde_json::json!([]));
+    let file: HistoryPack = serde_json::from_value(written).unwrap();
+    let read = file.run(2).unwrap();
+    let result = &read.run.results.results[0];
+    assert_eq!(
+        (result.verdict, result.actual, result.error.as_deref()),
+        (Verdict::Error, None, Some("measurement error"))
+    );
+    assert_eq!(reread(&file), file);
+    let history = analyse(
+        &generated.base,
+        &from_file(&file),
+        None,
+        &AnalysisSettings::default(),
+    );
+    let budget = history.budget("budgets.yaml", "quiet-failure").unwrap();
+    let absent: Vec<&Reading> = budget
+        .stretches
+        .iter()
+        .flat_map(|stretch| &stretch.points)
+        .map(|point| &point.reading)
+        .filter(|reading| matches!(reading, Reading::Absent { .. }))
+        .collect();
+    assert_eq!(
+        absent,
+        [&Reading::Absent {
+            reason: "measurement error".into()
+        }]
+    );
+}
+
+#[test]
+fn a_file_built_on_one_that_left_out_steps_or_whole_histories_keeps_their_counts_and_judgement() {
+    let (generated, open) = stage_open();
+    let commits = oldest_first(&generated);
+    let mut before_newest = generated.clone();
+    let newest = before_newest.runs.pop().unwrap();
+    // The third stage, older steps of calm budgets, and the fourth, a calm budget's whole
+    // earlier history, each reached by the file before the newest run.
+    for (stage, reaches) in [
+        (
+            3,
+            (|dropped: &onebudgetspec_core::history::Dropped| dropped.steps > 0)
+                as fn(&onebudgetspec_core::history::Dropped) -> bool,
+        ),
+        (4, |dropped| dropped.budgets > 0),
+    ] {
+        let limit = largest(&before_newest, reaches);
+        let left = within(&before_newest, limit).history;
+        let continued = pack_append(
+            Some(&reread(&left)),
+            std::slice::from_ref(&newest),
+            &commits,
+        )
+        .unwrap();
+        assert!(continued.notes.is_empty(), "{:?}", continued.notes);
+        let file = reread(&continued.history);
+        assert_eq!(file.len(), left.len() + 1);
+        assert_eq!(file.run(file.len() - 1).unwrap(), as_kept(&newest));
+        let history = analyse(
+            &generated.base,
+            &from_file(&file),
+            None,
+            &AnalysisSettings::default(),
+        );
+        let mut partly = 0;
+        let mut whole = 0;
+        for id in IDS {
+            let kept = file.left_out("budgets.yaml", id);
+            assert_eq!(
+                kept,
+                left.left_out("budgets.yaml", id),
+                "stage {stage} {id}"
+            );
+            let said = history.budget("budgets.yaml", id).unwrap().left_out;
+            match said {
+                Some(EarlierLeftOut::Partly(counts)) => {
+                    partly += 1;
+                    assert!(!emptied(&file, id), "stage {stage} {id}");
+                    assert_eq!(Some(counts), kept, "stage {stage} {id}");
+                    assert_eq!(said.unwrap().counts(), counts);
+                }
+                Some(EarlierLeftOut::Whole(counts)) => {
+                    whole += 1;
+                    assert!(emptied(&file, id), "stage {stage} {id}");
+                    assert_eq!(Some(counts), kept, "stage {stage} {id}");
+                    assert_eq!(said.unwrap().counts(), counts);
+                }
+                None => assert_eq!(kept, None, "stage {stage} {id}"),
+                Some(other) => panic!("stage {stage} {id}: {other:?}"),
+            }
+        }
+        match stage {
+            3 => assert!(partly > 0 && whole == 0, "{partly} {whole}"),
+            _ => assert_eq!(whole, 1, "{partly} {whole}"),
+        }
+        assert_open_kept(&generated, &open, &file);
+    }
+}
+
+#[test]
+fn a_file_holding_no_run_reads_judges_nothing_and_takes_runs_as_a_first_file_does() {
+    let mut scenario = Scenario::new(43, 6);
+    scenario
+        .budgets
+        .push(BudgetScenario::new("first", 10.0, 1.0));
+    let generated = scenario.generate();
+    let commits = oldest_first(&generated);
+    let empty: HistoryPack = serde_json::from_value(serde_json::json!({
+        "schema_version": 1,
+        "repository": "owner/repo",
+        "base_ref": "main",
+        "commits": [],
+        "budgets": [],
+        "catalogs": [],
+        "reasons": [],
+        "links": [],
+        "carried": [],
+        "earlier": [],
+        "runs": [],
+    }))
+    .unwrap();
+    assert!(empty.is_empty() && empty.runs().is_empty());
+    let history = analyse(
+        &generated.base,
+        &from_file(&empty),
+        None,
+        &AnalysisSettings::default(),
+    );
+    assert!(history.commits.is_empty() && history.budgets.is_empty());
+    let unchanged = pack_append(Some(&empty), &[], &commits).unwrap();
+    assert!(unchanged.notes.is_empty());
+    assert_eq!(reread(&unchanged.history), empty);
+    // A file of no run is the smallest there is, so a limit it passes leaves it as it is.
+    let tight = pack_append_shrinking_toward(Some(&empty), &[], &commits, 1).unwrap();
+    assert!(tight.notes.is_empty() && tight.history.dropped().is_none());
+    assert_eq!(tight.history, empty);
+    let filled = pack_append(Some(&empty), &generated.runs, &commits).unwrap();
+    assert_eq!(
+        filled,
+        pack_append(None, &generated.runs, &commits).unwrap()
+    );
+    assert_eq!(filled.history.len(), 6);
+}
+
+#[test]
+fn a_carried_step_whose_line_passes_the_largest_finite_number_is_saved_without_it() {
+    // 40 measurements alternating between 0 and 2e307 before the 200 the file holds, in the
+    // step the held runs go on with: their mean and deviation are finite, but how they lie
+    // along their order, about 40 / 4 times 2e307, is not.
+    let commits = PACK_RUNS + 40;
+    let mut scenario = Scenario::new(47, commits);
+    let mut budget = BudgetScenario::new("huge", 1.0, 1.0);
+    budget.threshold = f64::MAX;
+    budget.figures = (0..commits)
+        .map(|at| if at % 2 == 0 { 0.0 } else { 2e307 })
+        .collect();
+    scenario.budgets.push(budget);
+    let generated = scenario.generate();
+    let built = packed(&generated, commits);
+    assert_eq!(built.len(), PACK_RUNS);
+    let file = reread(&built);
+    assert_eq!(file, built);
+    let written: serde_json::Value = serde_json::to_value(&built).unwrap();
+    let steps = written["carried"][0]["steps"].as_array().unwrap();
+    assert!(!steps.is_empty(), "{written:#}");
+    for step in steps {
+        let step = step.as_array().unwrap();
+        assert!(step.len() < 12, "a line is written: {step:?}");
+        assert!(step[4].as_f64().unwrap().is_finite() && step[5].as_f64().unwrap().is_finite());
+    }
+    let read = analyse(
+        &generated.base,
+        &from_file(&file),
+        None,
+        &AnalysisSettings::default(),
+    );
+    let every = analyse_every_run(
+        &generated.base,
+        &generated.saved(),
+        &AnalysisSettings::default(),
+    );
+    let (one, other) = (
+        read.budget("budgets.yaml", "huge").unwrap(),
+        every.budget("budgets.yaml", "huge").unwrap(),
+    );
+    assert_eq!(
+        one.newest().map(|stretch| &stretch.baseline),
+        other.newest().map(|stretch| &stretch.baseline)
+    );
 }
