@@ -65,7 +65,8 @@ pub use super::carried::LeftOut;
 pub const PACK_FILE: &str = "budget-history.json";
 /// The most runs it holds one by one: one per base commit.
 pub const PACK_RUNS: usize = HISTORY_COMMITS;
-/// The size a reader reads one file up to, 64 MB, which [`pack_append`] keeps under.
+/// The size a reader reads one file up to, 64 MB, which [`pack_append`] shrinks the file
+/// toward.
 pub const PACK_LIMIT_BYTES: usize = 64_000_000;
 /// The newest steps of a budget always kept, unbroken.
 pub const NEWEST_STEPS: usize = 10;
@@ -845,7 +846,9 @@ impl Decoding<'_> {
     }
 }
 
-/// Append `runs` to `previous`, the file before, keeping it under [`PACK_LIMIT_BYTES`].
+/// Append `runs` to `previous`, the file before, shrinking it toward [`PACK_LIMIT_BYTES`] as
+/// [`pack_append_shrinking_toward`] does. One run alone is under it wherever that run's own
+/// saved run could be read, so in practice the file is.
 ///
 /// `commits` is the base branch's commits, oldest first: each run is placed by its commit
 /// there, a commit already held keeps its newest attempt (the highest attempt, then the
@@ -864,14 +867,16 @@ pub fn pack_append(
     runs: &[MeasuredRun],
     commits: &[Commit],
 ) -> Result<Packed, PackError> {
-    pack_append_within(previous, runs, commits, PACK_LIMIT_BYTES)
+    pack_append_shrinking_toward(previous, runs, commits, PACK_LIMIT_BYTES)
 }
 
-/// [`pack_append`], keeping the file under `limit` bytes instead.
+/// [`pack_append`], shrinking the file toward `limit` bytes instead: leaving out, stage by
+/// stage, until it is under `limit` or nothing but the newest run is left, which is then
+/// the smallest file there is and is returned whole even where it is larger than `limit`.
 ///
 /// # Errors
 /// As [`pack_append`].
-pub fn pack_append_within(
+pub fn pack_append_shrinking_toward(
     previous: Option<&HistoryPack>,
     runs: &[MeasuredRun],
     commits: &[Commit],

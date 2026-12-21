@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 
 use onebudgetspec_core::Host;
 use onebudgetspec_core::history::{
-    Commit, HistoryPack, PACK_LIMIT_BYTES, PACK_RUNS, pack_append_within,
+    Commit, HistoryPack, PACK_LIMIT_BYTES, PACK_RUNS, pack_append_shrinking_toward,
 };
 use onebudgetspec_core::measured::MeasuredRun;
 use onebudgetspec_core::testing::{BudgetScenario, Scenario};
@@ -83,7 +83,8 @@ fn packed(scenario: &Scenario, limit: usize, last: usize) -> (HistoryPack, Vec<S
         let chunk: Vec<MeasuredRun> = runs.by_ref().take(CHUNK).collect();
         done += chunk.len();
         let limit = if done == COMMITS { last } else { limit };
-        let packed = pack_append_within(history.as_ref(), &chunk, &commits, limit).unwrap();
+        let packed =
+            pack_append_shrinking_toward(history.as_ref(), &chunk, &commits, limit).unwrap();
         if done == COMMITS {
             return (packed.history, packed.notes);
         }

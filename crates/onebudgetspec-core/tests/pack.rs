@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use chrono::{DateTime, Utc};
 use onebudgetspec_core::history::{
     AnalysisSettings, Base, BudgetHistory, BudgetState, Commit, HistoryPack, PACK_FILE, Regression,
-    RegressionState, SavedRuns, Window, analyse, pack_append, pack_append_within, row,
+    RegressionState, SavedRuns, Window, analyse, pack_append, pack_append_shrinking_toward, row,
 };
 use onebudgetspec_core::measured::MeasuredRun;
 use onebudgetspec_core::testing::{
@@ -253,12 +253,32 @@ fn a_compact_file_of_a_few_budgets_reads_back_whole_beside_13_carried_steps_each
             .is_some_and(|e| e.samples.len() == 3)
     }));
 
+    assert!(!file.is_empty());
+    assert_eq!(file.len(), 200);
+    assert_eq!(file.run(199).unwrap(), as_kept(held[199]));
+    assert!(file.run(200).is_none());
+
     // Each budget carries 13 older steps and counts the rest; nothing went for size.
     for id in ["sampled", "timed", "linked"] {
         let counts = file.carried("budgets.yaml", id).unwrap();
         assert_eq!(counts.steps, 13, "{id} {counts:?}");
         assert!(counts.left_out.steps > 0, "{id} {counts:?}");
+        assert_eq!(file.left_out("budgets.yaml", id), Some(counts.left_out));
     }
+    assert!(file.left_out("budgets.yaml", "missing").is_none());
+    // The commits the carried steps name, each older than the oldest run's, in the branch's
+    // order.
+    let earlier = file.earlier();
+    assert!(!earlier.is_empty());
+    let places: Vec<usize> = earlier
+        .iter()
+        .map(|commit| commits.iter().position(|c| c == commit).unwrap())
+        .collect();
+    assert!(
+        places.windows(2).all(|pair| pair[0] < pair[1]),
+        "{places:?}"
+    );
+    assert!(places.iter().all(|place| *place < oldest), "{places:?}");
     let history = analyse(
         &generated.base,
         &from_file(&file),
@@ -317,7 +337,7 @@ fn stage_history() -> Generated {
 }
 
 fn within(generated: &Generated, limit: usize) -> onebudgetspec_core::history::Packed {
-    pack_append_within(None, &generated.runs, &oldest_first(generated), limit).unwrap()
+    pack_append_shrinking_toward(None, &generated.runs, &oldest_first(generated), limit).unwrap()
 }
 
 fn size_of(history: &HistoryPack) -> usize {
@@ -2145,7 +2165,7 @@ fn files_built_one_from_another_under_a_limit_that_leaves_out_runs_keep_every_op
     let commits = oldest_first(&generated);
     let mut history: Option<HistoryPack> = None;
     for runs in generated.runs.chunks(20) {
-        let packed = pack_append_within(history.as_ref(), runs, &commits, limit).unwrap();
+        let packed = pack_append_shrinking_toward(history.as_ref(), runs, &commits, limit).unwrap();
         let file = &packed.history;
         assert!(size_of(file) <= limit, "{} > {limit}", size_of(file));
         assert_eq!(reread(file), *file);
@@ -2242,6 +2262,105 @@ fn the_newest_runs_settings_are_kept_and_fold_the_runs_that_leave() {
         &settings,
     );
     assert!(history.rejected.is_empty(), "{:?}", history.rejected);
+}
+
+/// A setting's name, how a run states it, and the settings a reader restores from it.
+type Stated<'a> = (
+    &'a str,
+    &'a dyn Fn(&mut onebudgetspec_core::measured::SavedAnalysis),
+    AnalysisSettings,
+);
+
+#[test]
+fn each_setting_the_newest_run_states_is_restored_from_the_file_alone() {
+    let total = 300;
+    let mut scenario = Scenario::new(55, total);
+    scenario.budgets.push(shaped(
+        "open",
+        total,
+        |at| if at < 30 { 100.0 } else { 106.0 },
+    ));
+    let generated = scenario.generate();
+    let commits = oldest_first(&generated);
+    let defaults = AnalysisSettings::default();
+    let stating = |state: &dyn Fn(&mut onebudgetspec_core::measured::SavedAnalysis)| {
+        let mut analysis = onebudgetspec_core::measured::SavedAnalysis::default();
+        state(&mut analysis);
+        let runs: Vec<MeasuredRun> = generated
+            .runs
+            .iter()
+            .cloned()
+            .map(|mut run| {
+                run.analysis = Some(analysis.clone());
+                run
+            })
+            .collect();
+        let mut history: Option<HistoryPack> = None;
+        for chunk in runs.chunks(30) {
+            history = Some(
+                pack_append(history.as_ref(), chunk, &commits)
+                    .unwrap()
+                    .history,
+            );
+        }
+        (runs, reread(&history.unwrap()))
+    };
+    let setting = |change: &dyn Fn(&mut AnalysisSettings)| {
+        let mut settings = defaults;
+        change(&mut settings);
+        settings
+    };
+    let cases: [Stated<'_>; 4] = [
+        (
+            "confidence",
+            &|a| a.confidence = Some(0.99),
+            setting(&|s| s.confidence = 0.99),
+        ),
+        (
+            "min_measurements",
+            &|a| a.min_measurements = Some(7),
+            setting(&|s| s.min_measurements = 7),
+        ),
+        (
+            "min_measurements_after",
+            &|a| a.min_measurements_after = Some(4),
+            setting(&|s| s.min_measurements_after = 4),
+        ),
+        (
+            "noise_floor_percent",
+            &|a| a.noise_floor_percent = Some(1.5),
+            setting(&|s| s.noise_floor_percent = 1.5),
+        ),
+    ];
+    for (key, state, expected) in cases {
+        let (runs, file) = stating(state);
+        // That one setting is read back from the file, every other its default.
+        assert_eq!(file.settings(), expected, "{key}");
+        let restored = file.settings();
+        let history = alike(
+            &generated_with(&generated, &runs),
+            runs.len(),
+            &file,
+            &restored,
+        );
+        let open = regressions(only(&history))
+            .last()
+            .copied()
+            .cloned()
+            .unwrap();
+        assert!(open.is_open(), "{key} {open:?}");
+        // Under the settings it was packed with, its steps are the reader's own; under the
+        // defaults they are the saved ones, but where only `confidence` differs.
+        assert_eq!(open.saved_steps, None, "{key}");
+        let under_defaults = analyse(&generated.base, &from_file(&file), None, &defaults);
+        let other = regressions(only(&under_defaults))
+            .last()
+            .copied()
+            .cloned()
+            .unwrap();
+        let expected_saved = (key != "confidence").then_some(true);
+        assert_eq!(other.saved_steps, expected_saved, "{key}");
+    }
 }
 
 /// `generated` with its runs replaced by `runs`.
