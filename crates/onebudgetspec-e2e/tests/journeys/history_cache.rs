@@ -177,6 +177,35 @@ fn derived_file(setup: &Setup) -> std::path::PathBuf {
         .expect("a derived file")
 }
 
+/// The derived file `current`, each time changed in one way that leaves it JSON of the
+/// right shape but not one this cache could have written: another layout, runs or budgets
+/// out of order, a run beyond the commits, a reading out of order, a limit that is not a
+/// number, and a declaration of another budget.
+fn semantic_damages(current: &Value) -> Vec<Value> {
+    let changed = |change: &dyn Fn(&mut Value)| {
+        let mut damaged = current.clone();
+        change(&mut damaged);
+        assert_ne!(&damaged, current, "the damage changes the file");
+        damaged
+    };
+    let reversed = |value: &mut Value| {
+        value.as_array_mut().expect("an array").reverse();
+    };
+    let commits = current["commits"].as_array().expect("commits").len();
+    vec![
+        changed(&|file| file["layout"] = json!(2)),
+        changed(&|file| reversed(&mut file["positions"])),
+        changed(&|file| file["positions"][0] = json!(commits)),
+        changed(&|file| reversed(&mut file["budgets"])),
+        changed(&|file| reversed(&mut file["budgets"][0]["reads"])),
+        // The bits of a NaN.
+        changed(&|file| {
+            file["budgets"][0]["versions"][0]["threshold"] = json!(0x7ff8_0000_0000_0000_u64);
+        }),
+        changed(&|file| file["budgets"][0]["versions"][0]["listed"]["id"] = json!("another")),
+    ]
+}
+
 #[test]
 fn a_derived_file_missing_damaged_or_behind_is_rebuilt_into_the_same_answer() {
     // 420 commits of a budget that steps every 10: its compact history carries its older
@@ -202,11 +231,17 @@ fn a_derived_file_missing_damaged_or_behind_is_rebuilt_into_the_same_answer() {
 
     let asked = host.requests().len();
     let path = derived_file(&setup);
-    for damage in [
+    let current: Value = serde_json::from_slice(&fs::read(&path).expect("read")).expect("JSON");
+    let mut damages = vec![
         None,
         Some(b"{\"layout\": 1, \"built".to_vec()),
         Some(behind),
-    ] {
+    ];
+    // Whole JSON whose parts disagree, each read as no derived file at all.
+    for damage in semantic_damages(&current) {
+        damages.push(Some(serde_json::to_vec(&damage).expect("JSON")));
+    }
+    for damage in damages {
         match damage {
             None => fs::remove_file(&path).expect("removed"),
             Some(bytes) => fs::write(&path, bytes).expect("written"),
