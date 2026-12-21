@@ -513,13 +513,15 @@ impl Scenario {
         last: &mut Option<Saved>,
     ) -> Option<Taken> {
         let (declared, factor) = budget.declared(at)?;
+        // A result starts inside its run, which completes half an hour after its commit,
+        // however many budgets measure before it.
         let started = commit.committed_at
             + Duration::minutes(10)
-            + Duration::seconds(10 * i64::try_from(index).unwrap_or(0));
-        let drawn = budget.mean + budget.noise_sd * (budget.offset(at) + draws.noise);
+            + Duration::seconds(10 * i64::try_from(index % 100).unwrap_or(0));
+        let level = budget.mean + budget.noise_sd * (budget.offset(at) + draws.noise);
         let given = budget.figures.get(at).or(budget.figures.last()).copied();
         let mut fresh = Saved {
-            value: given.unwrap_or(drawn) * factor,
+            value: given.unwrap_or(level) * factor,
             started_at: started,
             ended_at: started + Duration::seconds(5),
             measured_at: None,

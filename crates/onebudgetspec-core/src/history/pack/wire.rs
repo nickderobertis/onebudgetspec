@@ -296,39 +296,25 @@ array_wire! {
     }
 }
 
-/// The commits a change is suspected of: indexes into `earlier`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct SuspectsWire {
-    /// How many there are.
-    pub total: u32,
-    /// At most 20 of them, the newest, oldest first.
-    pub commits: Vec<usize>,
+array_wire! {
+    /// The commits a change is suspected of.
+    SuspectsWire = "[total, commits]: how many commits there are, and at most 20 of them, the newest, oldest first, as indexes into `earlier`" {
+        total: u32,
+        commits: Vec<usize>
+    }
 }
 
-/// The move into an older step.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct MoveWire {
-    /// How many commits are suspected of it.
-    pub total: u32,
-    /// At most 20 of them, the newest, oldest first: indexes into `earlier`.
-    pub commits: Vec<usize>,
-    /// When it began.
-    pub begins: DateTime<Utc>,
-    /// For a gradual move, its first and last commit: indexes into `earlier`, the last one
-    /// counted on into `commits` past `earlier`'s end where the move's line ends there.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub span: Option<[usize; 2]>,
-    /// For a gradual move, the time of the first measurement its line was fitted to.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub began_at: Option<DateTime<Utc>>,
-    /// Whether the step before it is no longer held; absent when it is.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub gap: bool,
-    /// Across such a gap, the substantial shift into it the saved settings claimed.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub claimed: Option<f64>,
+array_wire! {
+    /// The move into an older step.
+    MoveWire = "[total, commits, begins?, span?, began_at?, gap?, claimed?]: how many commits are suspected of it and at most 20 of them, the newest, oldest first, as indexes into `earlier`; `begins` when it began, left out where that is the commit time of the first commit named or of `span`'s first; `span` a gradual move's first and last commit, the last counted on into `commits` past `earlier`'s end where its line ends there; `began_at` the time of the first measurement that line was fitted to; `gap` true where the step before it is no longer held; `claimed`, across such a gap, the substantial shift into it the saved settings claimed" {
+        total: u32,
+        commits: Vec<usize>;
+        begins: DateTime<Utc>,
+        span: [usize; 2],
+        began_at: DateTime<Utc>,
+        gap: bool,
+        claimed: f64
+    }
 }
 
 /// How much a compact history left out so that it stays under its size limit.

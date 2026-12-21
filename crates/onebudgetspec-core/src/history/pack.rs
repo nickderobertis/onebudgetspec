@@ -48,7 +48,9 @@ use wire::{
     RemeasuredWire, ResultWire, StepWire, SuspectsWire,
 };
 
-use super::carried::{CarriedBudget, CarriedChange, CarriedLimit, CarriedStep, CarriedStretch, MoveIn};
+use super::carried::{
+    CarriedBudget, CarriedChange, CarriedLimit, CarriedStep, CarriedStretch, MoveIn,
+};
 use super::{
     AnalysisSettings, Base, Commit, Context, HISTORY_COMMITS, MarkAt, Read, Span, Suspects, Taken,
     Worked, sample_range, steps, stretches,
@@ -189,7 +191,9 @@ impl HistoryPack {
     /// Every run, oldest first.
     #[must_use]
     pub fn runs(&self) -> Vec<MeasuredRun> {
-        (0..self.len()).filter_map(|index| self.run(index)).collect()
+        (0..self.len())
+            .filter_map(|index| self.run(index))
+            .collect()
     }
 
     /// What it left out for size, when it left out anything.
@@ -320,68 +324,32 @@ fn completed(text: &str) -> Result<DateTime<Utc>, String> {
 /// `analysis`.
 fn expand(wire: &PackWire, run: &PackRunWire, newest: bool) -> Result<MeasuredRun, String> {
     let done = completed(&run.completed_at)?;
-    let commit = wire.commits.get(run.commit).ok_or("a run's commit is not listed")?;
+    let commit = wire
+        .commits
+        .get(run.commit)
+        .ok_or("a run's commit is not listed")?;
     let catalog: Vec<&ListedWire> = wire
         .catalogs
         .get(run.catalog)
         .ok_or("a run's catalog is not listed")?
         .iter()
-        .map(|entry| wire.budgets.get(*entry).ok_or("a catalog's budget is not listed"))
+        .map(|entry| {
+            wire.budgets
+                .get(*entry)
+                .ok_or("a catalog's budget is not listed")
+        })
         .collect::<Result<_, _>>()?;
-    let declared: Vec<(ListedBudget, BudgetExtras)> =
-        catalog.iter().map(|entry| (*entry).clone().split()).collect();
+    let declared: Vec<(ListedBudget, BudgetExtras)> = catalog
+        .iter()
+        .map(|entry| (*entry).clone().split())
+        .collect();
     let mut results = Vec::with_capacity(run.results.len());
     let mut extras = Vec::new();
     for result in &run.results {
         let (budget, _) = declared
             .get(result.budget)
             .ok_or("a result's budget is not in its run's catalog")?;
-        let started = done - Duration::nanoseconds(result.start);
-        let extra = result.extra.clone().unwrap_or_default();
-        let error = extra
-            .error
-            .map(|reason| wire.reasons.get(reason).cloned().ok_or("a reason is not listed"))
-            .transpose()?;
-        let mut checked = CheckResult {
-            id: budget.id.clone(),
-            file: budget.file.clone(),
-            labels: budget.labels.clone(),
-            unit: budget.unit.clone(),
-            direction: budget.direction,
-            threshold: budget.threshold,
-            verdict: Verdict::Error,
-            actual: None,
-            headroom: None,
-            headroom_percent: None,
-            detail: None,
-            error: None,
-            started_at: started,
-            ended_at: started + Duration::nanoseconds(result.length),
-            host: Host {
-                load1: None,
-                cpus: 0,
-                mem_available_mib: None,
-                conditions: BTreeMap::new(),
-            },
-        };
-        match result.value {
-            Some(value) => {
-                let (verdict, headroom, percent) = judge(budget.direction, budget.threshold, value);
-                checked.verdict = verdict;
-                checked.actual = Some(value);
-                checked.headroom = Some(headroom);
-                checked.headroom_percent = percent;
-            }
-            None => checked.error = Some(error.unwrap_or_else(|| "measurement error".into())),
-        }
-        let link = extra
-            .link
-            .map(|link| wire.links.get(link).cloned().ok_or("a link is not listed"))
-            .transpose()?;
-        let mut kept = Extras::default();
-        kept.samples = extra.samples;
-        kept.measured_at = extra.measured_at;
-        kept.link = link;
+        let (checked, kept) = result_of(wire, budget, result, done)?;
         extras.push((budget.file.clone(), budget.id.clone(), kept));
         results.push(checked);
     }
@@ -431,6 +399,69 @@ fn expand(wire: &PackWire, run: &PackRunWire, newest: bool) -> Result<MeasuredRu
         measured.analysis.clone_from(&wire.analysis);
     }
     Ok(measured)
+}
+
+/// One packed result of `budget` as the check result and extras it was packed from, its
+/// run completed at `done`.
+fn result_of(
+    wire: &PackWire,
+    budget: &ListedBudget,
+    result: &ResultWire,
+    done: DateTime<Utc>,
+) -> Result<(CheckResult, Extras), String> {
+    let started = done - Duration::nanoseconds(result.start);
+    let extra = result.extra.clone().unwrap_or_default();
+    let error = extra
+        .error
+        .map(|reason| {
+            wire.reasons
+                .get(reason)
+                .cloned()
+                .ok_or("a reason is not listed")
+        })
+        .transpose()?;
+    let mut checked = CheckResult {
+        id: budget.id.clone(),
+        file: budget.file.clone(),
+        labels: budget.labels.clone(),
+        unit: budget.unit.clone(),
+        direction: budget.direction,
+        threshold: budget.threshold,
+        verdict: Verdict::Error,
+        actual: None,
+        headroom: None,
+        headroom_percent: None,
+        detail: None,
+        error: None,
+        started_at: started,
+        ended_at: started + Duration::nanoseconds(result.length),
+        host: Host {
+            load1: None,
+            cpus: 0,
+            mem_available_mib: None,
+            conditions: BTreeMap::new(),
+        },
+    };
+    match result.value {
+        Some(value) => {
+            let (verdict, headroom, percent) = judge(budget.direction, budget.threshold, value);
+            checked.verdict = verdict;
+            checked.actual = Some(value);
+            checked.headroom = Some(headroom);
+            checked.headroom_percent = percent;
+        }
+        None => checked.error = Some(error.unwrap_or_else(|| "measurement error".into())),
+    }
+    let link = extra
+        .link
+        .map(|link| wire.links.get(link).cloned().ok_or("a link is not listed"))
+        .transpose()?;
+    let kept = Extras {
+        samples: extra.samples,
+        measured_at: extra.measured_at,
+        link,
+    };
+    Ok((checked, kept))
 }
 
 /// Every index of `wire` held to its table, every number finite, and every run read back
@@ -485,6 +516,21 @@ fn validate(wire: &PackWire) -> Result<(), String> {
             return Err("an unavailable budget names something not listed".into());
         }
     }
+    validate_carried(wire)?;
+    for (index, run) in wire.runs.iter().enumerate() {
+        let newest = index + 1 == wire.runs.len();
+        let expanded = expand(wire, run, newest)?;
+        comparison::validate_run(&expanded.run)?;
+        if expanded.run.repository != wire.repository {
+            return Err("a run of another repository".into());
+        }
+    }
+    Ok(())
+}
+
+/// Every index the carried histories of `wire` name held to its table, and every number
+/// finite.
+fn validate_carried(wire: &PackWire) -> Result<(), String> {
     let earlier = wire.earlier.len();
     let suspects_ok = |suspects: &SuspectsWire| suspects.commits.iter().all(|c| *c < earlier);
     let limit_ok = |limit: &LimitWire| {
@@ -512,6 +558,9 @@ fn validate(wire: &PackWire) -> Result<(), String> {
                             first < earlier && last < earlier + wire.commits.len()
                         })
                         && into.claimed.is_none_or(f64::is_finite)
+                        && (into.begins.is_some()
+                            || !into.commits.is_empty()
+                            || into.span.is_some())
                 })
         });
         let remeasured_ok = item.remeasured.iter().all(|change| {
@@ -529,14 +578,6 @@ fn validate(wire: &PackWire) -> Result<(), String> {
             return Err("a carried history names something not listed or is not finite".into());
         }
     }
-    for (index, run) in wire.runs.iter().enumerate() {
-        let newest = index + 1 == wire.runs.len();
-        let expanded = expand(wire, run, newest)?;
-        comparison::validate_run(&expanded.run)?;
-        if expanded.run.repository != wire.repository {
-            return Err("a run of another repository".into());
-        }
-    }
     Ok(())
 }
 
@@ -546,108 +587,153 @@ fn decode(
     wire: &PackWire,
     order: &dyn Fn(usize) -> usize,
 ) -> BTreeMap<(String, String), CarriedBudget> {
-    // An index past `earlier` names one of `commits`: a gradual move's line can end there.
-    let commit = |index: usize| {
+    let decoding = Decoding { wire, order };
+    wire.carried
+        .iter()
+        .map(|item| {
+            let carried = decoding.item(item);
+            let key = (carried.budget.0.file.clone(), carried.budget.0.id.clone());
+            (key, carried)
+        })
+        .collect()
+}
+
+/// A file's carried histories being read, their commits placed in commit order by `order`.
+struct Decoding<'w> {
+    wire: &'w PackWire,
+    order: &'w dyn Fn(usize) -> usize,
+}
+
+impl Decoding<'_> {
+    /// Commit `index`: of `earlier`, or past its end of `commits`, where a gradual move's
+    /// line can end.
+    fn commit(&self, index: usize) -> Commit {
+        let wire = self.wire;
         wire.earlier.get(index).map_or_else(
             || commit_of(&wire.commits[index - wire.earlier.len()]),
             commit_of,
         )
-    };
-    let suspects = |stated: &SuspectsWire| Suspects {
-        commits: stated.commits.iter().map(|index| commit(*index)).collect(),
-        total: stated.total,
-        span: None,
-    };
-    let limit = |stated: &LimitWire| CarriedLimit {
-        from: stated.from,
-        to: stated.to,
-        at: stated.at,
-        commits: suspects(&stated.suspects),
-        level: stated.level,
-        order: stated.suspects.commits.last().map_or(0, |last| order(*last)),
-    };
-    let declared = |entry: usize| wire.budgets[entry].clone().split();
-    let mut found = BTreeMap::new();
-    for item in &wire.carried {
-        let budget = declared(item.budget);
+    }
+
+    fn suspects(&self, stated: &SuspectsWire) -> Suspects {
+        Suspects {
+            commits: stated
+                .commits
+                .iter()
+                .map(|index| self.commit(*index))
+                .collect(),
+            total: stated.total,
+            span: None,
+        }
+    }
+
+    fn limit(&self, stated: &LimitWire) -> CarriedLimit {
+        CarriedLimit {
+            from: stated.from,
+            to: stated.to,
+            at: stated.at,
+            commits: self.suspects(&stated.suspects),
+            level: stated.level,
+            order: stated
+                .suspects
+                .commits
+                .last()
+                .map_or(0, |last| (self.order)(*last)),
+        }
+    }
+
+    fn declared(&self, entry: usize) -> (ListedBudget, BudgetExtras) {
+        self.wire.budgets[entry].clone().split()
+    }
+
+    fn step(&self, step: &StepWire) -> CarriedStep {
+        let into = step.suspects.as_ref().map(|into| MoveIn {
+            // Left out, it is the commit time of the first commit named.
+            begins: into.begins.unwrap_or_else(|| {
+                into.commits
+                    .first()
+                    .or(into.span.as_ref().map(|[first, _]| first))
+                    .map_or(DateTime::<Utc>::MIN_UTC, |index| {
+                        self.commit(*index).committed_at
+                    })
+            }),
+            suspects: Suspects {
+                commits: into
+                    .commits
+                    .iter()
+                    .map(|index| self.commit(*index))
+                    .collect(),
+                total: into.total,
+                span: into.span.map(|[first, last]| Span {
+                    first: self.commit(first),
+                    last: self.commit(last),
+                }),
+            },
+            began_at: into.began_at,
+            gap: into.gap.unwrap_or(false),
+            claimed: into.claimed,
+        });
+        CarriedStep {
+            first: self.commit(step.first),
+            last: self.commit(step.last),
+            order: (self.order)(step.first),
+            from: step.from,
+            to: step.to,
+            mean: step.mean,
+            sd: step.sd,
+            measurements: step.measurements,
+            gradual: step.gradual.map(|[amount, sd]| (amount, sd)),
+            limit: step.limit,
+            accepted: step.accepted.as_ref().map(|limit| self.limit(limit)),
+            into,
+            line: step.line,
+        }
+    }
+
+    fn item(&self, item: &CarriedWire) -> CarriedBudget {
+        let budget = self.declared(item.budget);
         let changes: Vec<CarriedChange> = item
             .remeasured
             .iter()
             .map(|change| CarriedChange {
                 at: change.at,
-                commits: suspects(&change.suspects),
-                order: order(change.commit),
-                from: declared(change.from),
-                to: declared(change.to),
+                commits: self.suspects(&change.suspects),
+                order: (self.order)(change.commit),
+                from: self.declared(change.from),
+                to: self.declared(change.to),
             })
             .collect();
         // Each change of what is measured begins a stretch; the declaration a stretch last
         // states is the one the change after it left, or for the newest, the item's own.
-        let mut stretches: Vec<CarriedStretch> = Vec::with_capacity(changes.len() + 1);
-        let first = changes
-            .first()
-            .map_or_else(|| budget.clone(), |change| change.from.clone());
-        stretches.push(CarriedStretch {
-            budget: first.0,
-            extras: first.1,
-            began: None,
-            steps: Vec::new(),
-            limits: Vec::new(),
-        });
-        for (index, change) in changes.iter().enumerate() {
-            let last = changes
-                .get(index + 1)
-                .map_or_else(|| budget.clone(), |change| change.from.clone());
-            stretches.push(CarriedStretch {
-                budget: last.0,
-                extras: last.1,
-                began: Some(change.clone()),
-                steps: Vec::new(),
-                limits: Vec::new(),
-            });
-        }
+        let last_of = |index: usize| {
+            changes
+                .get(index)
+                .map_or_else(|| budget.clone(), |change| change.from.clone())
+        };
+        let mut stretches: Vec<CarriedStretch> = (0..=changes.len())
+            .map(|index| {
+                let (declared, extras) = last_of(index);
+                CarriedStretch {
+                    budget: declared,
+                    extras,
+                    began: index.checked_sub(1).map(|before| changes[before].clone()),
+                    steps: Vec::new(),
+                    limits: Vec::new(),
+                }
+            })
+            .collect();
         let stretch_of = |at: usize| {
             changes
                 .iter()
                 .rposition(|change| change.order <= at)
                 .map_or(0, |index| index + 1)
         };
-        let mut limits: Vec<CarriedLimit> = item.limits.iter().map(limit).collect();
-        limits.extend(item.loosest.as_ref().map(limit));
+        let mut limits: Vec<CarriedLimit> = item.limits.iter().map(|l| self.limit(l)).collect();
+        limits.extend(item.loosest.as_ref().map(|l| self.limit(l)));
         for step in &item.steps {
-            let into = step.suspects.as_ref().map(|into| MoveIn {
-                begins: into.begins,
-                suspects: Suspects {
-                    commits: into.commits.iter().map(|index| commit(*index)).collect(),
-                    total: into.total,
-                    span: into.span.map(|[first, last]| Span {
-                        first: commit(first),
-                        last: commit(last),
-                    }),
-                },
-                began_at: into.began_at,
-                gap: into.gap,
-                claimed: into.claimed,
-            });
-            let accepted = step.accepted.as_ref().map(limit);
-            limits.extend(accepted.clone());
-            let carried = CarriedStep {
-                first: commit(step.first),
-                last: commit(step.last),
-                order: order(step.first),
-                from: step.from,
-                to: step.to,
-                mean: step.mean,
-                sd: step.sd,
-                measurements: step.measurements,
-                gradual: step.gradual.map(|[amount, sd]| (amount, sd)),
-                limit: step.limit,
-                accepted,
-                into,
-                line: step.line,
-            };
-            let at = stretch_of(carried.order);
-            stretches[at].steps.push(carried);
+            let carried = self.step(step);
+            limits.extend(carried.accepted.clone());
+            stretches[stretch_of(carried.order)].steps.push(carried);
         }
         limits.sort_by(|left, right| {
             (left.order, left.at)
@@ -662,19 +748,14 @@ fn decode(
                 && later.to.total_cmp(&earlier.to).is_eq()
         });
         for carried in limits {
-            let at = stretch_of(carried.order);
-            stretches[at].limits.push(carried);
+            stretches[stretch_of(carried.order)].limits.push(carried);
         }
-        found.insert(
-            (budget.0.file.clone(), budget.0.id.clone()),
-            CarriedBudget {
-                budget,
-                stretches,
-                left_out: item.left_out.unwrap_or_default(),
-            },
-        );
+        CarriedBudget {
+            budget,
+            stretches,
+            left_out: item.left_out.unwrap_or_default(),
+        }
     }
-    found
 }
 
 /// Append `runs` to `previous`, the file before, keeping it under [`PACK_LIMIT_BYTES`].
@@ -812,6 +893,10 @@ impl ModelRun {
         (self.attempt, self.completed, &self.run_id)
     }
 }
+
+/// A budget's place in one run: the run, its catalog position, its result and its
+/// unavailable entry.
+type Slot<'m> = (&'m ModelRun, usize, Option<usize>, Option<usize>);
 
 /// Everything a compact history is written from.
 struct Model {
@@ -960,9 +1045,15 @@ impl Model {
     /// Add `run`, refusing one that is not valid or not of this branch.
     fn add(&mut self, run: &MeasuredRun) -> Result<(), PackError> {
         let stated = &run.run;
-        comparison::validate_run(stated)
-            .map_err(|reason| refused(format!("the run of {} is not valid: {reason}", stated.head_sha)))?;
-        let repository = self.repository.get_or_insert_with(|| stated.repository.clone());
+        comparison::validate_run(stated).map_err(|reason| {
+            refused(format!(
+                "the run of {} is not valid: {reason}",
+                stated.head_sha
+            ))
+        })?;
+        let repository = self
+            .repository
+            .get_or_insert_with(|| stated.repository.clone());
         if *repository != stated.repository {
             return Err(refused(format!(
                 "the run of {} states the repository {}, not {repository}",
@@ -987,7 +1078,10 @@ impl Model {
             .catalog
             .iter()
             .map(|budget| {
-                let extras = run.budget_extras(&budget.file, &budget.id).cloned().unwrap_or_default();
+                let extras = run
+                    .budget_extras(&budget.file, &budget.id)
+                    .cloned()
+                    .unwrap_or_default();
                 self.intern(budget, &extras)
             })
             .collect();
@@ -997,38 +1091,16 @@ impl Model {
             .enumerate()
             .map(|(index, budget)| ((budget.file.as_str(), budget.id.as_str()), index))
             .collect();
-        let nanoseconds = |from: DateTime<Utc>, to: DateTime<Utc>| {
-            (to - from).num_nanoseconds().ok_or_else(|| {
-                refused(format!(
-                    "the run of {} holds a time too far from its completion",
-                    stated.head_sha
-                ))
-            })
-        };
-        let mut results = Vec::with_capacity(stated.results.results.len());
-        for result in &stated.results.results {
-            let budget = place[&(result.file.as_str(), result.id.as_str())];
-            let extras = run.extras(&result.file, &result.id).cloned().unwrap_or_default();
-            let value = (result.verdict != Verdict::Error).then_some(result.actual).flatten();
-            results.push(ModelResult {
-                budget,
-                value,
-                start: nanoseconds(result.started_at, done)?,
-                length: nanoseconds(result.started_at, result.ended_at)?,
-                error: if value.is_none() {
-                    result.error.clone()
-                } else {
-                    None
-                },
-                samples: extras.samples,
-                measured_at: extras.measured_at,
-                link: extras.link,
-            });
-        }
+        let results = model_results(run, &place, done)?;
         let unavailable = stated
             .unavailable
             .iter()
-            .map(|gap| (place[&(gap.file.as_str(), gap.id.as_str())], gap.reason.clone()))
+            .map(|gap| {
+                (
+                    place[&(gap.file.as_str(), gap.id.as_str())],
+                    gap.reason.clone(),
+                )
+            })
             .collect();
         let packed = ModelRun {
             order,
@@ -1074,7 +1146,11 @@ impl Model {
 
     /// The analysis settings of the newest run.
     fn settings(&self) -> (AnalysisSettings, Option<SavedAnalysis>) {
-        let analysis = self.runs.values().next_back().and_then(|run| run.analysis.clone());
+        let analysis = self
+            .runs
+            .values()
+            .next_back()
+            .and_then(|run| run.analysis.clone());
         (settings_of(analysis.as_ref()), analysis)
     }
 
@@ -1097,8 +1173,7 @@ impl Model {
             })
             .collect();
         // Each budget's place in every run: the run, its catalog position, its result.
-        let mut slots: BTreeMap<(&str, &str), Vec<(&ModelRun, usize, Option<usize>, Option<usize>)>> =
-            BTreeMap::new();
+        let mut slots: BTreeMap<(&str, &str), Vec<Slot<'_>>> = BTreeMap::new();
         for run in self.runs.values() {
             let mut results: Vec<Option<usize>> = vec![None; run.catalog.len()];
             for (index, result) in run.results.iter().enumerate() {
@@ -1112,10 +1187,12 @@ impl Model {
                 let budget = &self.entries[*entry].0;
                 let key = (budget.file.as_str(), budget.id.as_str());
                 if declared.contains(&key) {
-                    slots
-                        .entry(key)
-                        .or_default()
-                        .push((run, position, results[position], gaps[position]));
+                    slots.entry(key).or_default().push((
+                        run,
+                        position,
+                        results[position],
+                        gaps[position],
+                    ));
                 }
             }
         }
@@ -1209,9 +1286,7 @@ impl Model {
         let held = self.held(0).len();
         // Each stage reaches as far as the smallest number that fits; the size falls as each
         // number grows, so the search halves its range each time.
-        plan.links = smallest(1, held - 1, |links| {
-            fits(&Plan { links, ..plan }, &carried)
-        });
+        plan.links = smallest(1, held - 1, |links| fits(&Plan { links, ..plan }, &carried));
         if fits(&plan, &carried) {
             return self.done(&plan, &carried);
         }
@@ -1307,7 +1382,11 @@ impl Model {
         };
         let mut runs = Vec::with_capacity(held.len());
         for (index, run) in held.iter().enumerate() {
-            let catalog: Vec<usize> = run.catalog.iter().map(|e| entry(*e, &mut budgets)).collect();
+            let catalog: Vec<usize> = run
+                .catalog
+                .iter()
+                .map(|e| entry(*e, &mut budgets))
+                .collect();
             let next = catalogs.len();
             let catalog = *catalog_index.entry(catalog.clone()).or_insert_with(|| {
                 catalogs.push(catalog);
@@ -1333,7 +1412,10 @@ impl Model {
                         None => None,
                     };
                     let extra = ExtraWire {
-                        error: result.error.as_deref().map(|text| reason(text, &mut reasons)),
+                        error: result
+                            .error
+                            .as_deref()
+                            .map(|text| reason(text, &mut reasons)),
                         samples: result.samples.clone(),
                         measured_at: result.measured_at,
                         link,
@@ -1401,12 +1483,19 @@ impl Model {
             .map(|order| commit_wire(&self.universe[*order]))
             .collect();
         // A commit of `commits` a carried history names is counted on past `earlier`.
-        for order in named.iter().filter(|order| **order >= first_order && !held.is_empty()) {
+        for order in named
+            .iter()
+            .filter(|order| **order >= first_order && !held.is_empty())
+        {
             earlier_index.insert(*order, older + order - first_order);
         }
         let carried_wire: Vec<CarriedWire> = items
             .into_iter()
-            .map(|item| item.wire(&earlier_index, &mut |index| entry(index, &mut budgets)))
+            .map(|item| {
+                item.wire(&earlier_index, &self.universe, &mut |index| {
+                    entry(index, &mut budgets)
+                })
+            })
             .collect();
         let commits = if held.is_empty() {
             Vec::new()
@@ -1432,6 +1521,52 @@ impl Model {
             dropped: Some(dropped),
         }
     }
+}
+
+/// The results of `run`, completed at `done`, each by its position in the run's catalog,
+/// which `place` gives.
+fn model_results(
+    run: &MeasuredRun,
+    place: &HashMap<(&str, &str), usize>,
+    done: DateTime<Utc>,
+) -> Result<Vec<ModelResult>, PackError> {
+    let stated = &run.run;
+    let nanoseconds = |from: DateTime<Utc>, to: DateTime<Utc>| {
+        (to - from).num_nanoseconds().ok_or_else(|| {
+            refused(format!(
+                "the run of {} holds a time too far from its completion",
+                stated.head_sha
+            ))
+        })
+    };
+    stated
+        .results
+        .results
+        .iter()
+        .map(|result| {
+            let extras = run
+                .extras(&result.file, &result.id)
+                .cloned()
+                .unwrap_or_default();
+            let value = (result.verdict != Verdict::Error)
+                .then_some(result.actual)
+                .flatten();
+            Ok(ModelResult {
+                budget: place[&(result.file.as_str(), result.id.as_str())],
+                value,
+                start: nanoseconds(result.started_at, done)?,
+                length: nanoseconds(result.started_at, result.ended_at)?,
+                error: if value.is_none() {
+                    result.error.clone()
+                } else {
+                    None
+                },
+                samples: extras.samples,
+                measured_at: extras.measured_at,
+                link: extras.link,
+            })
+        })
+        .collect()
 }
 
 /// The smallest number from `low` to `high` for which `fits` holds, else `high`; `fits` is
@@ -1503,7 +1638,10 @@ fn older_steps(carried: &[Selection]) -> Vec<(usize, usize)> {
         })
         .collect();
     older.sort_by(|left, right| left.partial_cmp(right).unwrap_or(std::cmp::Ordering::Equal));
-    older.into_iter().map(|(.., index, step)| (index, step)).collect()
+    older
+        .into_iter()
+        .map(|(.., index, step)| (index, step))
+        .collect()
 }
 
 /// The order stage 4 leaves out whole budgets' earlier history in: those with no open
@@ -1701,7 +1839,10 @@ impl Selection {
             limits: if emptied {
                 Vec::new()
             } else {
-                self.newest_limits.iter().map(|index| with_level(*index)).collect()
+                self.newest_limits
+                    .iter()
+                    .map(|index| with_level(*index))
+                    .collect()
             },
             loosest: self.loosest.filter(|_| !emptied).map(with_level),
             remeasured: remeasured_kept
@@ -1742,6 +1883,7 @@ impl ItemModel {
     fn wire(
         self,
         earlier: &HashMap<usize, usize>,
+        universe: &[Commit],
         entry: &mut dyn FnMut(usize) -> usize,
     ) -> CarriedWire {
         let at = |order: usize| earlier.get(&order).copied().unwrap_or(0);
@@ -1773,14 +1915,23 @@ impl ItemModel {
                     limit: step.limit,
                     line: step.line,
                     accepted: accepted.map(limit),
-                    suspects: into.map(|into| MoveWire {
-                        total: into.total,
-                        commits: all(&into.commits),
-                        begins: into.begins,
-                        span: into.span.map(|[first, last]| [at(first), at(last)]),
-                        began_at: into.began_at,
-                        gap: into.gap,
-                        claimed: into.claimed,
+                    suspects: into.map(|into| {
+                        // When it began is left out where the first commit it names says it.
+                        let named = into
+                            .commits
+                            .first()
+                            .or(into.span.as_ref().map(|[first, _]| first));
+                        let said =
+                            named.is_some_and(|order| universe[*order].committed_at == into.begins);
+                        MoveWire {
+                            total: into.total,
+                            commits: all(&into.commits),
+                            begins: (!said).then_some(into.begins),
+                            span: into.span.map(|[first, last]| [at(first), at(last)]),
+                            began_at: into.began_at,
+                            gap: into.gap.then_some(true),
+                            claimed: into.claimed,
+                        }
                     }),
                 })
                 .collect(),
@@ -1853,16 +2004,20 @@ fn select(
         let begins_dropped =
             stretch.carried.is_some() || stretch.positions.first().is_some_and(|p| *p > boundary);
         if index > 0 && begins_dropped {
-            let (at, commits, commit) = match stretch.carried.as_ref().and_then(|c| c.began.as_ref()) {
-                Some(began) => (began.at, began.commits.clone(), began.order),
-                None => {
-                    let first = &points[0].commit;
-                    (
-                        first.committed_at,
-                        stretch.stretch.began.clone().unwrap_or_else(super::no_suspects),
-                        order_of(&first.sha),
-                    )
-                }
+            let began = stretch.carried.as_ref().and_then(|c| c.began.as_ref());
+            let (at, commits, commit) = if let Some(began) = began {
+                (began.at, began.commits.clone(), began.order)
+            } else {
+                let first = &points[0].commit;
+                (
+                    first.committed_at,
+                    stretch
+                        .stretch
+                        .began
+                        .clone()
+                        .unwrap_or_else(super::no_suspects),
+                    order_of(&first.sha),
+                )
             };
             remeasured.push(RemeasureModel {
                 from: entry(&worked[index - 1].last),
@@ -1878,7 +2033,10 @@ fn select(
             let (point, _, at) = stretch.distinct[distinct];
             (order_of(&points[point].commit.sha), at)
         };
-        let block_step = stretch.carried.as_ref().and_then(|c| c.steps.get(stretch.whole));
+        let block_step = stretch
+            .carried
+            .as_ref()
+            .and_then(|c| c.steps.get(stretch.whole));
         let values = |from: usize, to: usize| -> steps::Block {
             let held: Vec<f64> = stretch.distinct[from.max(held_from) - held_from..to - held_from]
                 .iter()
@@ -1925,9 +2083,9 @@ fn select(
                             |b| b.limit,
                         ),
                         accepted: None,
-                        into: block_step.and_then(|b| b.into.as_ref()).map(|into| {
-                            moved(into, &orders, &order_of)
-                        }),
+                        into: block_step
+                            .and_then(|b| b.into.as_ref())
+                            .map(|into| moved(into, &orders, &order_of)),
                         line: block.line,
                     },
                 ));
@@ -1935,7 +2093,10 @@ fn select(
         } else {
             for step_index in 0..stretch.stretch.steps.len() {
                 let carried = match stretch.ranges[step_index] {
-                    None => stretch.carried.as_ref().and_then(|c| c.steps.get(step_index)),
+                    None => stretch
+                        .carried
+                        .as_ref()
+                        .and_then(|c| c.steps.get(step_index)),
                     Some(_) if step_index == stretch.whole => block_step,
                     Some(_) => None,
                 };
@@ -1993,9 +2154,10 @@ fn select(
                             begins,
                             total: suspects.total,
                             commits: orders(&suspects),
-                            span: suspects.span.as_ref().map(|span| {
-                                [order_of(&span.first.sha), order_of(&span.last.sha)]
-                            }),
+                            span: suspects
+                                .span
+                                .as_ref()
+                                .map(|span| [order_of(&span.first.sha), order_of(&span.last.sha)]),
                             began_at,
                             gap: false,
                             claimed,
@@ -2026,7 +2188,10 @@ fn select(
         }
         // How its measurements lie along their order is kept for the step the held runs
         // begin again only: the newest carried step of a stretch they go on with.
-        let goes_on = stretch.positions.iter().any(|position| *position <= boundary);
+        let goes_on = stretch
+            .positions
+            .iter()
+            .any(|position| *position <= boundary);
         let newest = candidates.len().checked_sub(1);
         for (at, (_, candidate)) in candidates.iter_mut().enumerate() {
             if !goes_on || Some(at) != newest {
@@ -2114,7 +2279,8 @@ fn select(
             }
         }
     }
-    let newest_limits: Vec<usize> = (limits.len().saturating_sub(NEWEST_LIMITS)..limits.len()).collect();
+    let newest_limits: Vec<usize> =
+        (limits.len().saturating_sub(NEWEST_LIMITS)..limits.len()).collect();
     // For a regression open where the carried steps end, the loosest limit since it opened.
     let loosest = last_mark.and_then(|(stretch_index, mark)| {
         let stretch = &worked[stretch_index];

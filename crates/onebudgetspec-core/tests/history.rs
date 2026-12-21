@@ -647,7 +647,12 @@ fn more_than_200_commits_out_of_order_fold_the_older_into_what_a_compact_history
     let packed = pack_append(None, &generated.runs, &oldest_first).unwrap();
     let mut compact = onebudgetspec_core::history::SavedRuns::new();
     compact.add_pack(PACK_FILE, packed.history);
-    let compact = analyse(&generated.base, &compact, None, &AnalysisSettings::default());
+    let compact = analyse(
+        &generated.base,
+        &compact,
+        None,
+        &AnalysisSettings::default(),
+    );
     assert_eq!(all.commits.len(), 200);
     assert_eq!(all.commits, compact.commits);
     assert_eq!(all.commits[0], *generated.commit(60));

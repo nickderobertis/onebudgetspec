@@ -2,11 +2,11 @@
 //! runs, it reads back as the runs it holds, and `history::analyse` handed it alone, or
 //! handed every run or a folder of them, judges each budget as a reader that saw every run
 //! does, under any settings.
-#![allow(dead_code, unused_imports)] // TEMPORARY while the suite is written
 
 use std::collections::BTreeMap;
 
 use chrono::{DateTime, Utc};
+use onebudgetspec_core::Host;
 use onebudgetspec_core::history::{
     AnalysisSettings, BudgetHistory, BudgetState, Commit, HistoryPack, PACK_FILE, Regression,
     RegressionState, SavedRuns, Window, analyse, pack_append, pack_append_within, row,
@@ -15,7 +15,6 @@ use onebudgetspec_core::measured::MeasuredRun;
 use onebudgetspec_core::testing::{
     BudgetScenario, Event, Generated, ReplayTimes, Replays, Scenario, analyse_every_run,
 };
-use onebudgetspec_core::{Direction, Host};
 
 const UNIT: &str = "owner/repo";
 
@@ -51,15 +50,6 @@ fn from_file(history: &HistoryPack) -> SavedRuns {
     saved
 }
 
-/// Every run saved as its own document in a folder, read as they are.
-fn folder(generated: &Generated) -> SavedRuns {
-    let mut saved = SavedRuns::new();
-    for (name, bytes) in generated.documents() {
-        saved.read(name, &bytes);
-    }
-    saved
-}
-
 /// Whether two figures are the same up to the rounding of summing them in another order.
 fn same(left: f64, right: f64) -> bool {
     (left - right).abs() <= 1e-9 * left.abs().max(right.abs()).max(1.0)
@@ -85,7 +75,10 @@ struct Judged {
 fn judged(regression: &Regression) -> Judged {
     let names = |suspects: Option<&onebudgetspec_core::history::Suspects>| {
         suspects.map_or_else(Vec::new, |suspects| {
-            shas(&suspects.commits).iter().map(|s| (*s).to_owned()).collect()
+            shas(&suspects.commits)
+                .iter()
+                .map(|s| (*s).to_owned())
+                .collect()
         })
     };
     Judged {
@@ -122,26 +115,25 @@ fn assert_same_judgement(left: &BudgetHistory, right: &BudgetHistory) {
         "{ours:#?}\n{theirs:#?}"
     );
     for (one, other) in ours.iter().zip(&theirs) {
-        assert!(same(one.normal.mean, other.normal.mean), "{one:?} {other:?}");
-        assert!(same(one.normal.noise, other.normal.noise), "{one:?} {other:?}");
+        assert!(
+            same(one.normal.mean, other.normal.mean),
+            "{one:?} {other:?}"
+        );
+        assert!(
+            same(one.normal.noise, other.normal.noise),
+            "{one:?} {other:?}"
+        );
         assert!(same(one.amount, other.amount), "{one:?} {other:?}");
-        assert!(same(one.noise_ratio, other.noise_ratio), "{one:?} {other:?}");
+        assert!(
+            same(one.noise_ratio, other.noise_ratio),
+            "{one:?} {other:?}"
+        );
     }
     let baseline = |budget: &BudgetHistory| budget.newest().and_then(|s| s.level()).map(|s| s.mean);
     match (baseline(left), baseline(right)) {
         (Some(one), Some(other)) => assert!(same(one, other), "{one} {other}"),
         (one, other) => assert_eq!(one, other),
     }
-}
-
-/// The history of `generated` from the compact file alone, from every run handed over one
-/// by one, and from a folder of them, under `settings`.
-fn three_ways(generated: &Generated, file: &HistoryPack, settings: &AnalysisSettings) -> [onebudgetspec_core::history::History; 3] {
-    [
-        analyse(&generated.base, &from_file(file), None, settings),
-        analyse(&generated.base, &generated.saved(), None, settings),
-        analyse(&generated.base, &folder(generated), None, settings),
-    ]
 }
 
 /// A budget at about 100 whose noise is held to the floor: steady for 20 commits, a slow
@@ -237,7 +229,9 @@ fn a_compact_file_of_a_few_budgets_reads_back_whole_beside_13_carried_steps_each
     assert!(file.dropped().is_none());
 
     // The newest 200 measured commits' runs, in the branch's order, each as it was.
-    let held: Vec<&MeasuredRun> = generated.runs[generated.runs.len() - 200..].iter().collect();
+    let held: Vec<&MeasuredRun> = generated.runs[generated.runs.len() - 200..]
+        .iter()
+        .collect();
     let read = file.runs();
     assert_eq!(read.len(), 200);
     for (kept, run) in read.iter().zip(&held) {
@@ -246,9 +240,18 @@ fn a_compact_file_of_a_few_budgets_reads_back_whole_beside_13_carried_steps_each
     let oldest = generated.measured[generated.runs.len() - 200];
     assert_eq!(file.commits(), commits[oldest..].to_vec());
     assert_eq!(file.commits().len(), total - oldest);
-    assert!(read.iter().any(|run| !run.run.results.results.iter().all(|r| r.error.is_none())));
-    assert!(read.iter().any(|run| run.extras("budgets.yaml", "timed").is_some_and(|e| e.measured_at.is_some())));
-    assert!(read.iter().all(|run| run.extras("budgets.yaml", "sampled").is_some_and(|e| e.samples.len() == 3)));
+    assert!(
+        read.iter()
+            .any(|run| !run.run.results.results.iter().all(|r| r.error.is_none()))
+    );
+    assert!(read.iter().any(|run| {
+        run.extras("budgets.yaml", "timed")
+            .is_some_and(|e| e.measured_at.is_some())
+    }));
+    assert!(read.iter().all(|run| {
+        run.extras("budgets.yaml", "sampled")
+            .is_some_and(|e| e.samples.len() == 3)
+    }));
 
     // Each budget carries 13 older steps and counts the rest; nothing went for size.
     for id in ["sampled", "timed", "linked"] {
@@ -256,8 +259,17 @@ fn a_compact_file_of_a_few_budgets_reads_back_whole_beside_13_carried_steps_each
         assert_eq!(counts.steps, 13, "{id} {counts:?}");
         assert!(counts.left_out.steps > 0, "{id} {counts:?}");
     }
-    let history = analyse(&generated.base, &from_file(&file), None, &AnalysisSettings::default());
-    let oracle = analyse_every_run(&generated.base, &generated.saved(), &AnalysisSettings::default());
+    let history = analyse(
+        &generated.base,
+        &from_file(&file),
+        None,
+        &AnalysisSettings::default(),
+    );
+    let oracle = analyse_every_run(
+        &generated.base,
+        &generated.saved(),
+        &AnalysisSettings::default(),
+    );
     assert_eq!(history.commits.len(), 200);
     assert!(history.dropped.is_none());
     for (budget, truth) in history.budgets.iter().zip(&oracle.budgets) {
@@ -295,7 +307,9 @@ fn stage_history() -> Generated {
     };
     let small = shaped("open-small", 120, |at| if at < 60 { 100.0 } else { 105.0 });
     let large = shaped("open-large", 120, |at| if at < 50 { 100.0 } else { 109.0 });
-    scenario.budgets.extend([calm("calm-a"), calm("calm-b"), small, large]);
+    scenario
+        .budgets
+        .extend([calm("calm-a"), calm("calm-b"), small, large]);
     for budget in &mut scenario.budgets {
         budget.link = true;
     }
@@ -335,7 +349,9 @@ fn largest(
 const IDS: [&str; 4] = ["calm-a", "calm-b", "open-large", "open-small"];
 
 fn carried_steps(history: &HistoryPack, id: &str) -> usize {
-    history.carried("budgets.yaml", id).map_or(0, |counts| counts.steps)
+    history
+        .carried("budgets.yaml", id)
+        .map_or(0, |counts| counts.steps)
 }
 
 fn emptied(history: &HistoryPack, id: &str) -> bool {
@@ -347,7 +363,11 @@ fn emptied(history: &HistoryPack, id: &str) -> bool {
 /// What every stage must hold however far it reached: the file is under `limit` and reads
 /// back, its newest run is whole, the links, runs and budgets `dropped` counts are really
 /// missing and its notes say so, and the history is judged on the runs it holds.
-fn assert_left_out_truly(generated: &Generated, packed: &onebudgetspec_core::history::Packed, limit: usize) {
+fn assert_left_out_truly(
+    generated: &Generated,
+    packed: &onebudgetspec_core::history::Packed,
+    limit: usize,
+) {
     let file = &packed.history;
     assert!(size_of(file) <= limit, "{} > {limit}", size_of(file));
     assert_eq!(reread(file), *file);
@@ -359,8 +379,12 @@ fn assert_left_out_truly(generated: &Generated, packed: &onebudgetspec_core::his
     let mut missing = 0;
     for (kept, run) in file.runs().iter().zip(held) {
         for result in &run.run.results.results {
-            let had = run.extras(&result.file, &result.id).and_then(|e| e.link.as_ref());
-            let has = kept.extras(&result.file, &result.id).and_then(|e| e.link.as_ref());
+            let had = run
+                .extras(&result.file, &result.id)
+                .and_then(|e| e.link.as_ref());
+            let has = kept
+                .extras(&result.file, &result.id)
+                .and_then(|e| e.link.as_ref());
             if had.is_some() && has.is_none() {
                 missing += 1;
             }
@@ -375,7 +399,11 @@ fn assert_left_out_truly(generated: &Generated, packed: &onebudgetspec_core::his
         (dropped.steps, "older step"),
         (u32::try_from(gone).unwrap(), "the earlier history of"),
     ] {
-        let said: Vec<&String> = packed.notes.iter().filter(|note| note.contains(kind)).collect();
+        let said: Vec<&String> = packed
+            .notes
+            .iter()
+            .filter(|note| note.contains(kind))
+            .collect();
         if count == 0 {
             assert!(said.is_empty(), "{:?}", packed.notes);
         } else {
@@ -390,36 +418,65 @@ fn assert_left_out_truly(generated: &Generated, packed: &onebudgetspec_core::his
             assert_eq!(numbers, count, "{:?}", packed.notes);
         }
     }
-    let history = analyse(&generated.base, &from_file(file), None, &AnalysisSettings::default());
+    let history = analyse(
+        &generated.base,
+        &from_file(file),
+        None,
+        &AnalysisSettings::default(),
+    );
     assert_eq!(history.commits.len(), file.len());
     assert_eq!(history.dropped, Some(dropped));
 }
 
-#[test]
-fn each_stage_of_leaving_out_is_reached_in_turn_and_stops_as_soon_as_the_file_fits() {
+/// The open regressions of the stage history, as `history` judges them.
+fn open_judged(history: &onebudgetspec_core::history::History) -> [Regression; 2] {
+    ["open-large", "open-small"].map(|id| {
+        let budget = history.budget("budgets.yaml", id).unwrap();
+        let regression = regressions(budget).last().copied().cloned().unwrap();
+        assert!(regression.is_open(), "{regression:?}");
+        regression
+    })
+}
+
+/// The stage history, and its open regressions as the file holding all of it judges them.
+fn stage_open() -> (Generated, [Regression; 2]) {
     let generated = stage_history();
     let whole = within(&generated, usize::MAX);
     assert!(whole.history.dropped().is_none() && whole.notes.is_empty());
     assert_eq!(whole.history.len(), 120);
-    let full = analyse(&generated.base, &from_file(&whole.history), None, &AnalysisSettings::default());
-    let open_judged = |history: &onebudgetspec_core::history::History| {
-        ["open-large", "open-small"].map(|id| {
-            let budget = history.budget("budgets.yaml", id).unwrap();
-            let regression = regressions(budget).last().copied().cloned().unwrap();
-            assert!(regression.is_open(), "{regression:?}");
-            regression
-        })
-    };
+    let full = analyse(
+        &generated.base,
+        &from_file(&whole.history),
+        None,
+        &AnalysisSettings::default(),
+    );
     let open = open_judged(&full);
-    let assert_open_kept = |file: &HistoryPack| {
-        let history = analyse(&generated.base, &from_file(file), None, &AnalysisSettings::default());
-        for (kept, before) in open_judged(&history).iter().zip(&open) {
-            assert_eq!(judged(kept), judged(before));
-            assert!(same(kept.amount, before.amount) && same(kept.noise_ratio, before.noise_ratio), "{kept:?}\n{before:?}\n{}", file.len());
-            assert!(same(kept.normal.mean, before.normal.mean));
-        }
-    };
+    (generated, open)
+}
 
+/// That `file` keeps each open regression's opening, date, size and suspects.
+fn assert_open_kept(generated: &Generated, open: &[Regression; 2], file: &HistoryPack) {
+    let history = analyse(
+        &generated.base,
+        &from_file(file),
+        None,
+        &AnalysisSettings::default(),
+    );
+    for (kept, before) in open_judged(&history).iter().zip(open) {
+        assert_eq!(judged(kept), judged(before));
+        assert!(
+            same(kept.amount, before.amount) && same(kept.noise_ratio, before.noise_ratio),
+            "{kept:?}\n{before:?}\n{}",
+            file.len()
+        );
+        assert!(same(kept.normal.mean, before.normal.mean));
+    }
+}
+
+#[test]
+fn the_first_stage_leaves_out_only_links_of_results_oldest_runs_first() {
+    let (generated, open) = stage_open();
+    let whole = within(&generated, usize::MAX);
     // 1: only links of results, oldest runs first.
     let limit = size_of(&whole.history) - 1;
     let packed = within(&generated, limit);
@@ -431,12 +488,19 @@ fn each_stage_of_leaving_out_is_reached_in_turn_and_stops_as_soon_as_the_file_fi
         .history
         .runs()
         .iter()
-        .map(|run| run.extras("budgets.yaml", "calm-a").is_some_and(|e| e.link.is_some()))
+        .map(|run| {
+            run.extras("budgets.yaml", "calm-a")
+                .is_some_and(|e| e.link.is_some())
+        })
         .collect();
     let first_linked = linked.iter().position(|has| *has).unwrap();
     assert!(first_linked > 0 && linked[first_linked..].iter().all(|has| *has));
-    assert_open_kept(&packed.history);
+    assert_open_kept(&generated, &open, &packed.history);
+}
 
+#[test]
+fn the_second_stage_then_leaves_out_the_oldest_runs_whose_results_join_the_carried_history() {
+    let (generated, open) = stage_open();
     // 2: then the oldest runs, whose results join the carried history.
     let limit = largest(&generated, |dropped| dropped.runs > 0);
     let packed = within(&generated, limit);
@@ -444,11 +508,19 @@ fn each_stage_of_leaving_out_is_reached_in_turn_and_stops_as_soon_as_the_file_fi
     let dropped = packed.history.dropped().unwrap();
     assert!(dropped.runs > 0 && dropped.links > 0);
     assert_eq!((dropped.steps, dropped.budgets), (0, 0));
-    assert!(packed.history.runs()[..packed.history.len() - 1]
-        .iter()
-        .all(|run| IDS.iter().all(|id| run.extras("budgets.yaml", id).is_none_or(|e| e.link.is_none()))));
-    assert_open_kept(&packed.history);
+    assert!(
+        packed.history.runs()[..packed.history.len() - 1]
+            .iter()
+            .all(|run| IDS.iter().all(|id| run
+                .extras("budgets.yaml", id)
+                .is_none_or(|e| e.link.is_none())))
+    );
+    assert_open_kept(&generated, &open, &packed.history);
+}
 
+#[test]
+fn the_third_stage_then_leaves_out_older_steps_of_budgets_with_no_open_regression() {
+    let (generated, open) = stage_open();
     // 3: then older steps of budgets with no open regression, oldest first.
     let limit = largest(&generated, |dropped| dropped.steps > 0);
     let packed = within(&generated, limit);
@@ -465,14 +537,21 @@ fn each_stage_of_leaving_out_is_reached_in_turn_and_stops_as_soon_as_the_file_fi
         .sum();
     assert_eq!(lost, dropped.steps as usize);
     for id in ["open-large", "open-small"] {
-        assert_eq!(carried_steps(&packed.history, id), carried_steps(&before.history, id));
+        assert_eq!(
+            carried_steps(&packed.history, id),
+            carried_steps(&before.history, id)
+        );
     }
     // The newest carried step of each calm budget stays: it is its baseline.
     for id in ["calm-a", "calm-b"] {
         assert!(carried_steps(&packed.history, id) >= 1);
     }
-    assert_open_kept(&packed.history);
+    assert_open_kept(&generated, &open, &packed.history);
+}
 
+#[test]
+fn the_fourth_stage_then_leaves_out_whole_budgets_history_calm_ones_first_then_the_smallest_open() {
+    let (generated, open) = stage_open();
     // 4: then whole budgets' earlier history, those with none open first, then the smallest
     // open one, and those left judge as before.
     let limit = largest(&generated, |dropped| dropped.budgets > 0);
@@ -480,24 +559,54 @@ fn each_stage_of_leaving_out_is_reached_in_turn_and_stops_as_soon_as_the_file_fi
     assert_left_out_truly(&generated, &packed, limit);
     assert_eq!(packed.history.dropped().unwrap().budgets, 1);
     assert!(emptied(&packed.history, "calm-a"));
-    assert!(packed.notes.iter().any(|note| note.contains("1 budget that is not worse")), "{:?}", packed.notes);
-    assert_open_kept(&packed.history);
+    assert!(
+        packed
+            .notes
+            .iter()
+            .any(|note| note.contains("1 budget that is not worse")),
+        "{:?}",
+        packed.notes
+    );
+    assert_open_kept(&generated, &open, &packed.history);
     let limit = largest(&generated, |dropped| dropped.budgets > 2);
     let packed = within(&generated, limit);
     assert_left_out_truly(&generated, &packed, limit);
     assert_eq!(packed.history.dropped().unwrap().budgets, 3);
-    assert!(["calm-a", "calm-b", "open-small"].iter().all(|id| emptied(&packed.history, id)));
+    assert!(
+        ["calm-a", "calm-b", "open-small"]
+            .iter()
+            .all(|id| emptied(&packed.history, id))
+    );
     assert!(!emptied(&packed.history, "open-large"));
-    assert!(packed.notes.iter().any(|note| note.contains("1 budget that is still worse")), "{:?}", packed.notes);
-    let history = analyse(&generated.base, &from_file(&packed.history), None, &AnalysisSettings::default());
-    let kept = regressions(history.budget("budgets.yaml", "open-large").unwrap()).last().copied().cloned().unwrap();
+    assert!(
+        packed
+            .notes
+            .iter()
+            .any(|note| note.contains("1 budget that is still worse")),
+        "{:?}",
+        packed.notes
+    );
+    let history = analyse(
+        &generated.base,
+        &from_file(&packed.history),
+        None,
+        &AnalysisSettings::default(),
+    );
+    let kept = regressions(history.budget("budgets.yaml", "open-large").unwrap())
+        .last()
+        .copied()
+        .cloned()
+        .unwrap();
     assert_eq!(judged(&kept), judged(&open[0]));
     assert!(same(kept.amount, open[0].amount));
     // A budget that goes on from its one held run says why it is learning.
     let window = Window::ending(generated.base.commits[0].committed_at);
     let shown = row(&history, UNIT, "budgets.yaml", "open-small", &window).unwrap();
     assert_eq!(shown.state, BudgetState::Learning);
-    assert_eq!(shown.reason.as_deref(), Some("earlier history left out for size"));
+    assert_eq!(
+        shown.reason.as_deref(),
+        Some("earlier history left out for size")
+    );
 }
 
 /// Each step of a budget's newest stretch: its first and last commit and its measurements.
@@ -522,11 +631,13 @@ fn a_gradual_move_across_the_oldest_run_held_is_carried_alike_built_one_run_at_a
     // Steady, then a slow worsening over 40 commits that the window's edge passes through
     // one run at a time, then steady again.
     let mut scenario = Scenario::new(41, 330);
-    scenario.budgets.push(shaped("creeping", 330, |at| match at {
-        0..30 => 100.0,
-        30..70 => 100.0 + 6.0 * real(at - 30) / 40.0,
-        _ => 106.0,
-    }));
+    scenario
+        .budgets
+        .push(shaped("creeping", 330, |at| match at {
+            0..30 => 100.0,
+            30..70 => 100.0 + 6.0 * real(at - 30) / 40.0,
+            _ => 106.0,
+        }));
     let generated = scenario.generate();
     let one_by_one = packed(&generated, 1);
     let at_once = pack_append(None, &generated.runs, &oldest_first(&generated))
@@ -536,16 +647,29 @@ fn a_gradual_move_across_the_oldest_run_held_is_carried_alike_built_one_run_at_a
     let oracle = analyse_every_run(&generated.base, &generated.saved(), &settings);
     let truth = step_places(&oracle.budgets[0]);
     assert!(
-        oracle.budgets[0].newest().unwrap().changes.iter().any(|found| found.change.kind
-            == onebudgetspec_core::history::ChangeKind::Gradual),
+        oracle.budgets[0]
+            .newest()
+            .unwrap()
+            .changes
+            .iter()
+            .any(|found| found.change.kind == onebudgetspec_core::history::ChangeKind::Gradual),
         "{truth:?}"
     );
     for file in [&one_by_one, &at_once] {
         let history = analyse(&generated.base, &from_file(file), None, &settings);
         assert_eq!(step_places(&history.budgets[0]), truth);
         assert_same_judgement(&history.budgets[0], &oracle.budgets[0]);
-        for (step, other) in history.budgets[0].newest().unwrap().steps.iter().zip(&oracle.budgets[0].newest().unwrap().steps) {
-            assert!(same(step.mean, other.mean) && same(step.sd, other.sd), "{step:?} {other:?}");
+        for (step, other) in history.budgets[0]
+            .newest()
+            .unwrap()
+            .steps
+            .iter()
+            .zip(&oracle.budgets[0].newest().unwrap().steps)
+        {
+            assert!(
+                same(step.mean, other.mean) && same(step.sd, other.sd),
+                "{step:?} {other:?}"
+            );
         }
     }
 }
@@ -560,7 +684,8 @@ fn files_at(generated: &Generated, chunk: usize, at: &[usize]) -> Vec<HistoryPac
     for stop in at {
         while done < *stop {
             let end = (done + chunk).min(*stop);
-            let packed = pack_append(history.as_ref(), &generated.runs[done..end], &commits).unwrap();
+            let packed =
+                pack_append(history.as_ref(), &generated.runs[done..end], &commits).unwrap();
             assert!(packed.notes.is_empty(), "{:?}", packed.notes);
             history = Some(packed.history);
             done = end;
@@ -597,8 +722,16 @@ fn alike(
         for (budget, theirs) in one.budgets.iter().zip(&other.budgets) {
             assert_same_judgement(budget, theirs);
             assert_eq!(
-                budget.stretches.iter().map(|s| s.steps.len()).collect::<Vec<_>>(),
-                theirs.stretches.iter().map(|s| s.steps.len()).collect::<Vec<_>>()
+                budget
+                    .stretches
+                    .iter()
+                    .map(|s| s.steps.len())
+                    .collect::<Vec<_>>(),
+                theirs
+                    .stretches
+                    .iter()
+                    .map(|s| s.steps.len())
+                    .collect::<Vec<_>>()
             );
         }
     }
@@ -606,7 +739,11 @@ fn alike(
 }
 
 /// What a reader holding every one of the first `runs` runs one by one gives.
-fn every_run(generated: &Generated, runs: usize, settings: &AnalysisSettings) -> onebudgetspec_core::history::History {
+fn every_run(
+    generated: &Generated,
+    runs: usize,
+    settings: &AnalysisSettings,
+) -> onebudgetspec_core::history::History {
     let mut every = SavedRuns::new();
     for run in &generated.runs[..runs] {
         every.add(run.run.head_sha.clone(), run.clone());
@@ -624,11 +761,16 @@ fn sha(generated: &Generated, at: usize) -> String {
 }
 
 #[test]
-fn a_regression_closed_by_a_change_of_unit_or_command_reads_alike_from_every_run_a_file_or_a_folder() {
+fn a_regression_closed_by_a_change_of_unit_or_command_reads_alike_from_every_run_a_file_or_a_folder()
+ {
     // Opened and changed inside the 200 runs; opened before them; both before them.
     for (opens, changes, total) in [(60, 140, 200), (30, 150, 330), (30, 90, 330)] {
         for unit in [true, false] {
-            let mut budget = shaped("remeasured", total, |at| if at < opens { 100.0 } else { 106.0 });
+            let mut budget = shaped(
+                "remeasured",
+                total,
+                |at| if at < opens { 100.0 } else { 106.0 },
+            );
             budget.events.push(if unit {
                 Event::Unit {
                     at: changes,
@@ -657,7 +799,10 @@ fn a_regression_closed_by_a_change_of_unit_or_command_reads_alike_from_every_run
             };
             assert_eq!(closed.state, RegressionState::MeasuredDifferently);
             assert_eq!(judged(closed).suspects, vec![sha(&generated, opens)]);
-            assert_eq!(closed.closed_at, Some(generated.commit(changes).committed_at));
+            assert_eq!(
+                closed.closed_at,
+                Some(generated.commit(changes).committed_at)
+            );
             assert_eq!(judged(closed).closed_by, vec![sha(&generated, changes)]);
             let remeasured = after.remeasured.as_ref().unwrap();
             assert_eq!(remeasured.at, generated.commit(changes).committed_at);
@@ -707,7 +852,11 @@ fn a_regression_opened_before_the_oldest_run_follows_the_readers_settings() {
     let total = 300;
     let mut scenario = Scenario::new(55, total);
     // Open since 30; accepted by a loosening at 60; open since 30 and fixed at 280.
-    scenario.budgets.push(shaped("open", total, |at| if at < 30 { 100.0 } else { 106.0 }));
+    scenario.budgets.push(shaped(
+        "open",
+        total,
+        |at| if at < 30 { 100.0 } else { 106.0 },
+    ));
     let mut accepted = shaped("accepted", total, |at| if at < 30 { 100.0 } else { 106.0 });
     accepted.threshold = 104.0;
     accepted.events.push(Event::Limit {
@@ -749,13 +898,23 @@ fn a_regression_opened_before_the_oldest_run_follows_the_readers_settings() {
     strict.min_noise_ratio = 7.0;
     let history = alike(&generated, total, &file, &strict);
     assert!(regression(&history, "open").is_none_or(|r| !r.is_open()));
-    let shown = row(&history, UNIT, "budgets.yaml", "open", &Window::ending(generated.base.commits[0].committed_at)).unwrap();
+    let shown = row(
+        &history,
+        UNIT,
+        "budgets.yaml",
+        "open",
+        &Window::ending(generated.base.commits[0].committed_at),
+    )
+    .unwrap();
     assert_ne!(shown.state, BudgetState::Worse);
     let mut floored = defaults;
     floored.noise_floor_percent = 1.5;
     let history = alike(&generated, total, &file, &floored);
     let smaller = regression(&history, "open").unwrap();
-    assert!(smaller.is_open() && smaller.noise_ratio < open.noise_ratio - 1.0, "{smaller:?} {open:?}");
+    assert!(
+        smaller.is_open() && smaller.noise_ratio < open.noise_ratio - 1.0,
+        "{smaller:?} {open:?}"
+    );
     assert_eq!(smaller.saved_steps, Some(true));
     assert_eq!(judged(&smaller).suspects, judged(&open).suspects);
     let again = alike(&generated, total, &file, &defaults);
@@ -769,7 +928,10 @@ fn a_regression_opened_before_the_oldest_run_follows_the_readers_settings() {
     let taken_too = regression(&history, "accepted").unwrap();
     assert_eq!(judged(&taken_too).closed_by, judged(&taken).closed_by);
     assert_eq!(taken_too.saved_steps, Some(true));
-    assert_eq!(judged(&regression(&history, "fixed").unwrap()).closed_by, judged(&mended).closed_by);
+    assert_eq!(
+        judged(&regression(&history, "fixed").unwrap()).closed_by,
+        judged(&mended).closed_by
+    );
     // Only `confidence` finds no step, so it alone leaves the steps the reader's own.
     let mut sure = defaults;
     sure.confidence = 0.99;
@@ -832,7 +994,11 @@ fn a_regression_keeps_its_opening_however_many_later_steps_make_it_worse() {
         ("small", small_levels, 500, 540, 80),
     ] {
         let mut budget = shaped(name, total, |at| {
-            if at >= fix { 100.0 } else { levels.get(at).copied().unwrap_or(*levels.last().unwrap()) }
+            if at >= fix {
+                100.0
+            } else {
+                levels.get(at).copied().unwrap_or(*levels.last().unwrap())
+            }
         });
         budget.threshold = 104.0;
         budget.events.push(Event::Limit {
@@ -850,7 +1016,11 @@ fn a_regression_keeps_its_opening_however_many_later_steps_make_it_worse() {
         assert!(history.commits[0].committed_at > generated.commit(opens + 30).committed_at);
         let truth = every_run(&generated, before_fix, &defaults);
         assert_same_judgement(only(&history), only(&truth));
-        let open = regressions(only(&history)).last().copied().cloned().unwrap();
+        let open = regressions(only(&history))
+            .last()
+            .copied()
+            .cloned()
+            .unwrap();
         assert!(open.is_open(), "{name} {open:?}");
         assert!((open.normal.mean - 100.0).abs() < 0.2, "{name} {open:?}");
         if name == "sudden" {
@@ -865,7 +1035,11 @@ fn a_regression_keeps_its_opening_however_many_later_steps_make_it_worse() {
         // Each setting gives one answer from the file, every run and a folder alike.
         for settings in each_setting() {
             let changed = alike(&generated, before_fix, &files[0], &settings);
-            let theirs = regressions(only(&changed)).last().copied().cloned().unwrap();
+            let theirs = regressions(only(&changed))
+                .last()
+                .copied()
+                .cloned()
+                .unwrap();
             assert!(theirs.is_open(), "{name} {settings:?} {theirs:?}");
         }
         let again = alike(&generated, before_fix, &files[0], &defaults);
@@ -899,7 +1073,11 @@ fn assert_bounded(file: &HistoryPack, id: &str, limits_before: usize, remeasured
     let counts = file.carried("budgets.yaml", id).unwrap();
     assert!(counts.steps <= 13 && counts.limits <= 10, "{counts:?}");
     let kept = counts.limits + usize::from(counts.loosest) + counts.accepted;
-    assert_eq!(counts.left_out.limits as usize, limits_before - kept, "{counts:?}");
+    assert_eq!(
+        counts.left_out.limits as usize,
+        limits_before - kept,
+        "{counts:?}"
+    );
     assert_eq!(
         counts.left_out.remeasured as usize,
         remeasured_before - counts.remeasured,
@@ -919,48 +1097,83 @@ fn before(events: &[Event], before: usize) -> usize {
 }
 
 #[test]
-fn what_a_file_keeps_of_limits_and_measurements_stays_bounded_and_the_judgement_does_not_change() {
+fn thirty_loosenings_that_never_hold_an_open_regression_leave_it_open_until_one_does() {
     let defaults = AnalysisSettings::default();
     // 30 loosenings after it opened, the loosest the first, none holding its level, then one
     // that does.
     let mut loosened = shaped("loosened", 340, |at| if at < 40 { 100.0 } else { 130.0 });
     loosened.threshold = 120.0;
-    loosened.events.push(Event::Limit { at: 50, threshold: 128.0 });
+    loosened.events.push(Event::Limit {
+        at: 50,
+        threshold: 128.0,
+    });
     for turn in 0..29 {
-        loosened.events.push(Event::Limit { at: 53 + 6 * turn, threshold: 110.0 });
+        loosened.events.push(Event::Limit {
+            at: 53 + 6 * turn,
+            threshold: 110.0,
+        });
         loosened.events.push(Event::Limit {
             at: 56 + 6 * turn,
             threshold: 111.0 + 0.1 * real(turn),
         });
     }
-    loosened.events.push(Event::Limit { at: 320, threshold: 110.0 });
-    loosened.events.push(Event::Limit { at: 325, threshold: 140.0 });
+    loosened.events.push(Event::Limit {
+        at: 320,
+        threshold: 110.0,
+    });
+    loosened.events.push(Event::Limit {
+        at: 325,
+        threshold: 140.0,
+    });
     let mut scenario = Scenario::new(61, 340);
     scenario.budgets.push(loosened.clone());
     let generated = scenario.generate();
     let files = files_at(&generated, 20, &[310, 340]);
     let history = alike(&generated, 310, &files[0], &defaults);
     assert_same_newest(only(&history), only(&every_run(&generated, 310, &defaults)));
-    let open = regressions(only(&history)).last().copied().cloned().unwrap();
+    let open = regressions(only(&history))
+        .last()
+        .copied()
+        .cloned()
+        .unwrap();
     assert!(open.is_open(), "{open:?}");
     assert_eq!(judged(&open).suspects, vec![sha(&generated, 40)]);
-    assert!(files[0].carried("budgets.yaml", "loosened").unwrap().loosest);
+    assert!(
+        files[0]
+            .carried("budgets.yaml", "loosened")
+            .unwrap()
+            .loosest
+    );
     assert_bounded(&files[0], "loosened", before(&loosened.events, 110), 0);
     let history = alike(&generated, 340, &files[1], &defaults);
     assert_same_newest(only(&history), only(&every_run(&generated, 340, &defaults)));
-    let taken = regressions(only(&history)).last().copied().cloned().unwrap();
+    let taken = regressions(only(&history))
+        .last()
+        .copied()
+        .cloned()
+        .unwrap();
     assert_eq!(taken.state, RegressionState::Accepted);
     assert_eq!(judged(&taken).closed_by, vec![sha(&generated, 325)]);
     assert_eq!(judged(&taken).limit, Some((110.0, 140.0)));
     assert_eq!(taken.opened_at, open.opened_at);
+}
 
+#[test]
+fn thirty_limit_changes_after_the_loosening_that_accepted_a_regression_leave_it_accepted() {
+    let defaults = AnalysisSettings::default();
     // Accepted by a loosening, then 30 limit changes inside the same step.
     let mut accepted = shaped("accepted", 330, |at| if at < 40 { 100.0 } else { 130.0 });
     accepted.threshold = 120.0;
-    accepted.events.push(Event::Limit { at: 50, threshold: 140.0 });
+    accepted.events.push(Event::Limit {
+        at: 50,
+        threshold: 140.0,
+    });
     for turn in 0..30 {
         let threshold = if turn % 2 == 0 { 145.0 } else { 150.0 };
-        accepted.events.push(Event::Limit { at: 53 + 3 * turn, threshold });
+        accepted.events.push(Event::Limit {
+            at: 53 + 3 * turn,
+            threshold,
+        });
     }
     let mut scenario = Scenario::new(63, 330);
     scenario.budgets.push(accepted.clone());
@@ -968,12 +1181,20 @@ fn what_a_file_keeps_of_limits_and_measurements_stays_bounded_and_the_judgement_
     let [file] = files_at(&generated, 20, &[330]).try_into().unwrap();
     let history = alike(&generated, 330, &file, &defaults);
     assert_same_newest(only(&history), only(&every_run(&generated, 330, &defaults)));
-    let taken = regressions(only(&history)).last().copied().cloned().unwrap();
+    let taken = regressions(only(&history))
+        .last()
+        .copied()
+        .cloned()
+        .unwrap();
     assert_eq!(taken.state, RegressionState::Accepted);
     assert_eq!(judged(&taken).closed_by, vec![sha(&generated, 50)]);
     assert_eq!(judged(&taken).limit, Some((120.0, 140.0)));
     assert_bounded(&file, "accepted", before(&accepted.events, 130), 0);
+}
 
+#[test]
+fn a_loosening_among_steps_no_longer_held_before_an_opening_accepts_nothing() {
+    let defaults = AnalysisSettings::default();
     // Opened only after steps no longer held, with a loosening among them that came before
     // the opening and so accepts nothing.
     let gap_levels: Vec<f64> = std::iter::repeat_n(100.0, 20)
@@ -985,30 +1206,54 @@ fn what_a_file_keeps_of_limits_and_measurements_stays_bounded_and_the_judgement_
         .chain(std::iter::repeat_n(104.2, 15))
         .chain(rising(104.2, 1.04, 11, 15))
         .collect();
-    let mut gapped = shaped("gapped", 495, |at| gap_levels.get(at).copied().unwrap_or(*gap_levels.last().unwrap()));
+    let mut gapped = shaped("gapped", 495, |at| {
+        gap_levels
+            .get(at)
+            .copied()
+            .unwrap_or(*gap_levels.last().unwrap())
+    });
     gapped.threshold = 103.0;
-    gapped.events.push(Event::Limit { at: 92, threshold: 105.0 });
+    gapped.events.push(Event::Limit {
+        at: 92,
+        threshold: 105.0,
+    });
     let mut scenario = Scenario::new(65, 495);
     scenario.budgets.push(gapped.clone());
     let generated = scenario.generate();
     let [file] = files_at(&generated, 20, &[495]).try_into().unwrap();
     let history = alike(&generated, 495, &file, &defaults);
     assert_same_newest(only(&history), only(&every_run(&generated, 495, &defaults)));
-    let open = regressions(only(&history)).last().copied().cloned().unwrap();
+    let open = regressions(only(&history))
+        .last()
+        .copied()
+        .cloned()
+        .unwrap();
     assert!(open.is_open(), "{open:?}");
     assert_eq!(judged(&open).suspects, vec![sha(&generated, 115)]);
     let counts = file.carried("budgets.yaml", "gapped").unwrap();
     assert_eq!(counts.steps, 13);
     assert!(counts.left_out.steps >= 3, "{counts:?}");
     assert_bounded(&file, "gapped", before(&gapped.events, 295), 0);
+}
 
+#[test]
+fn thirty_changes_of_unit_are_counted_and_the_newest_stretch_judged_alike() {
+    let defaults = AnalysisSettings::default();
     // The unit changes 30 times.
     let mut changing = shaped("changing", 330, |at| if at < 20 { 100.0 } else { 106.0 });
     for turn in 0..30 {
         changing.events.push(if turn % 2 == 0 {
-            Event::Unit { at: 40 + 8 * turn, unit: "ms".into(), factor: 1000.0 }
+            Event::Unit {
+                at: 40 + 8 * turn,
+                unit: "ms".into(),
+                factor: 1000.0,
+            }
         } else {
-            Event::Unit { at: 40 + 8 * turn, unit: "s".into(), factor: 1.0 }
+            Event::Unit {
+                at: 40 + 8 * turn,
+                unit: "s".into(),
+                factor: 1.0,
+            }
         });
     }
     let mut scenario = Scenario::new(67, 330);
@@ -1018,12 +1263,23 @@ fn what_a_file_keeps_of_limits_and_measurements_stays_bounded_and_the_judgement_
     let history = alike(&generated, 330, &file, &defaults);
     let truth = every_run(&generated, 330, &defaults);
     assert_same_newest(only(&history), only(&truth));
-    assert_eq!(only(&history).newest().unwrap().remeasured.as_ref().unwrap().at, generated.commit(272).committed_at);
+    assert_eq!(
+        only(&history)
+            .newest()
+            .unwrap()
+            .remeasured
+            .as_ref()
+            .unwrap()
+            .at,
+        generated.commit(272).committed_at
+    );
     assert_bounded(&file, "changing", 0, before(&changing.events, 130));
 }
 
-#[test]
-fn every_file_written_matches_the_history_pack_schema_and_one_without_line_still_loads() {
+/// A history whose compact file states every member a file can: errors, samples, times of
+/// measurement, links, an unavailable budget, accepted and loosest limits, a change of unit,
+/// a gradual move and steps no longer held; and that file.
+fn every_member() -> (Generated, HistoryPack) {
     let total = 465;
     let mut scenario = Scenario::new(71, total);
     let mut stairs = stair_budget("stairs", total);
@@ -1033,38 +1289,77 @@ fn every_file_written_matches_the_history_pack_schema_and_one_without_line_still
     stairs.replays = Some(Replays::new(0.2, ReplayTimes::MeasuredAt));
     let mut taken = shaped("taken", total, |at| if at < 40 { 100.0 } else { 130.0 });
     taken.threshold = 120.0;
-    taken.events.push(Event::Limit { at: 50, threshold: 128.0 });
-    taken.events.push(Event::Limit { at: 80, threshold: 140.0 });
+    taken.events.push(Event::Limit {
+        at: 50,
+        threshold: 128.0,
+    });
+    taken.events.push(Event::Limit {
+        at: 80,
+        threshold: 140.0,
+    });
     let mut loose = shaped("loose", total, |at| if at < 40 { 100.0 } else { 130.0 });
     loose.threshold = 120.0;
-    loose.events.push(Event::Limit { at: 50, threshold: 125.0 });
+    loose.events.push(Event::Limit {
+        at: 50,
+        threshold: 125.0,
+    });
     let mut moved = shaped("moved", total, |at| if at < 20 { 100.0 } else { 106.0 });
-    moved.events.push(Event::Unit { at: 60, unit: "ms".into(), factor: 1000.0 });
+    moved.events.push(Event::Unit {
+        at: 60,
+        unit: "ms".into(),
+        factor: 1000.0,
+    });
     let creeping = shaped("creeping", total, |at| match at {
         0..30 => 100.0,
         30..70 => 100.0 + 6.0 * real(at - 30) / 40.0,
         _ => 106.0,
     });
-    scenario.budgets.extend([stairs, taken, loose, moved, creeping]);
+    scenario
+        .budgets
+        .extend([stairs, taken, loose, moved, creeping]);
     let mut generated = scenario.generate();
     // One run could not measure one budget.
     let last = generated.runs.len() - 3;
     let run = &mut generated.runs[last].run;
     run.results.results.retain(|result| result.id != "loose");
-    run.unavailable.push(onebudgetspec_core::comparison::UnavailableBudget {
-        file: "budgets.yaml".into(),
-        id: "loose".into(),
-        reason: "the runner was busy".into(),
-    });
-    let [file] = files_at(&generated, 40, &[generated.runs.len()]).try_into().unwrap();
+    run.unavailable
+        .push(onebudgetspec_core::comparison::UnavailableBudget {
+            file: "budgets.yaml".into(),
+            id: "loose".into(),
+            reason: "the runner was busy".into(),
+        });
+    let [file] = files_at(&generated, 40, &[generated.runs.len()])
+        .try_into()
+        .unwrap();
+    (generated, file)
+}
+
+fn pack_schema() -> jsonschema::Validator {
     let bundle = onebudgetspec_core::schema_bundle();
-    let validator = jsonschema::validator_for(&bundle["roots"]["history-pack"]).unwrap();
+    jsonschema::validator_for(&bundle["roots"]["history-pack"]).unwrap()
+}
+
+#[test]
+fn every_file_written_matches_the_history_pack_schema() {
+    let (generated, file) = every_member();
+    let validator = pack_schema();
     let written = serde_json::to_value(&file).unwrap();
-    let errors: Vec<String> = validator.iter_errors(&written).map(|e| e.to_string()).collect();
+    let errors: Vec<String> = validator
+        .iter_errors(&written)
+        .map(|e| e.to_string())
+        .collect();
     assert!(errors.is_empty(), "{errors:?}");
     // Every member a file can state is stated somewhere in this one.
     let text = written.to_string();
-    for member in ["\"error\"", "\"samples\"", "\"measured_at\"", "\"link\"", "\"loosest\"", "\"left_out\"", "\"span\"", "\"gap\"", "\"unavailable\":[["] {
+    for member in [
+        "\"error\"",
+        "\"samples\"",
+        "\"measured_at\"",
+        "\"link\"",
+        "\"loosest\"",
+        "\"left_out\"",
+        "\"unavailable\":[[",
+    ] {
         assert!(text.contains(member), "{member}");
     }
     let steps = |value: &serde_json::Value| -> Vec<serde_json::Value> {
@@ -1075,14 +1370,41 @@ fn every_file_written_matches_the_history_pack_schema_and_one_without_line_still
             .flat_map(|item| item["steps"].as_array().unwrap().clone())
             .collect()
     };
-    assert!(steps(&written).iter().any(|step| step.as_array().unwrap().len() == 12));
-    assert!(steps(&written).iter().any(|step| !step[9].is_null()));
-    assert!(!written["carried"].as_array().unwrap().iter().all(|item| item["remeasured"].as_array().unwrap().is_empty()));
+    let all = steps(&written);
+    assert!(all.iter().any(|step| step.as_array().unwrap().len() == 12));
+    assert!(all.iter().any(|step| !step[9].is_null()));
+    // A gradual move's span, and a move across a step no longer held.
+    let into: Vec<&serde_json::Value> = all
+        .iter()
+        .filter_map(|step| step.get(10))
+        .filter(|m| !m.is_null())
+        .collect();
+    assert!(
+        into.iter()
+            .any(|into| into.get(3).is_some_and(|span| !span.is_null()))
+    );
+    assert!(
+        into.iter()
+            .any(|into| into.get(5) == Some(&serde_json::Value::Bool(true)))
+    );
+    assert!(
+        !written["carried"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|item| item["remeasured"].as_array().unwrap().is_empty())
+    );
     let small = within(&generated, size_of(&file) / 3).history;
     let written_small = serde_json::to_value(&small).unwrap();
     assert!(written_small.get("dropped").is_some());
     assert!(validator.is_valid(&written_small));
+}
 
+#[test]
+fn a_file_without_line_still_loads_and_a_malformed_one_is_refused_by_schema_and_reader() {
+    let (_, file) = every_member();
+    let validator = pack_schema();
+    let written = serde_json::to_value(&file).unwrap();
     // A file written before steps stated `line` loads and judges as it did without it.
     let mut older = written.clone();
     for item in older["carried"].as_array_mut().unwrap() {
@@ -1096,11 +1418,80 @@ fn every_file_written_matches_the_history_pack_schema_and_one_without_line_still
 
     // A result with a member too many is refused by the schema and by the reader alike.
     let mut wrong = written.clone();
-    wrong["runs"][0]["results"][0].as_array_mut().unwrap().extend([serde_json::json!({}), serde_json::json!(1)]);
+    wrong["runs"][0]["results"][0]
+        .as_array_mut()
+        .unwrap()
+        .extend([serde_json::json!({}), serde_json::json!(1)]);
     assert!(!validator.is_valid(&wrong));
     assert!(serde_json::from_value::<HistoryPack>(wrong).is_err());
     // So is an index past its table.
     let mut wrong = written;
     wrong["runs"][0]["catalog"] = serde_json::json!(99);
     assert!(serde_json::from_value::<HistoryPack>(wrong).is_err());
+}
+
+#[test]
+fn a_reader_rebuilds_exactly_what_a_carried_move_leaves_out() {
+    // Shifts, a gradual move and a run of unmeasured commits before a shift, all carried.
+    let total = 465;
+    let mut scenario = Scenario::new(73, total);
+    scenario.budgets.push(stair_budget("stairs", total));
+    scenario
+        .budgets
+        .push(shaped("creeping", total, |at| match at {
+            0..30 => 100.0,
+            30..70 => 100.0 + 6.0 * real(at - 30) / 40.0,
+            _ => 106.0,
+        }));
+    scenario.budgets.push(shaped("unmeasured", total, |at| {
+        if at < 80 { 100.0 } else { 106.0 }
+    }));
+    scenario.unmeasured.extend(70..80);
+    let generated = scenario.generate();
+    let [file] = files_at(&generated, 25, &[generated.runs.len()])
+        .try_into()
+        .unwrap();
+    let written = serde_json::to_value(&file).unwrap();
+    let moves: Vec<serde_json::Value> = written["carried"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|item| item["steps"].as_array().unwrap().clone())
+        .filter_map(|step| step.get(10).cloned())
+        .collect();
+    // A move leaves out when it began where the first commit it names says so.
+    assert!(
+        moves
+            .iter()
+            .any(|into| into.get(2).is_none_or(serde_json::Value::is_null))
+    );
+    let history = analyse(
+        &generated.base,
+        &from_file(&file),
+        None,
+        &AnalysisSettings::default(),
+    );
+    let truth = every_run(
+        &generated,
+        generated.runs.len(),
+        &AnalysisSettings::default(),
+    );
+    let mut compared = 0;
+    for (budget, theirs) in history.budgets.iter().zip(&truth.budgets) {
+        let (ours, theirs) = (budget.newest().unwrap(), theirs.newest().unwrap());
+        for change in &ours.changes {
+            let first = ours.steps[change.step].first.clone();
+            let same_step = theirs
+                .changes
+                .iter()
+                .find(|other| theirs.steps[other.step].first == first);
+            let other = same_step.unwrap_or_else(|| panic!("{change:?}"));
+            assert_eq!(change.begins, other.begins, "{change:?} {other:?}");
+            assert_eq!(change.suspects, other.suspects);
+            assert_eq!(change.change.began_at, other.change.began_at);
+            assert_eq!(change.change.kind, other.change.kind);
+            compared += 1;
+        }
+    }
+    assert!(compared >= 10, "{compared}");
 }

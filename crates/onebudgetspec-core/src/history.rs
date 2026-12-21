@@ -144,8 +144,9 @@ pub use regressions::{
     Level, LimitChange, MeasuredAs, Regression, RegressionState, Remeasure, Remeasured, Removed,
 };
 pub use rows::{
-    BudgetRow, BudgetState, HISTORY_LEFT_OUT, Overview, SampleRange, TREND_POINTS, Totals, TrendPoint, Unconfirmed,
-    WINDOW_DAYS, Window, compare_rows, open_regression, overview, rank, row, totals,
+    BudgetRow, BudgetState, HISTORY_LEFT_OUT, Overview, SampleRange, TREND_POINTS, Totals,
+    TrendPoint, Unconfirmed, WINDOW_DAYS, Window, compare_rows, open_regression, overview, rank,
+    row, totals,
 };
 
 use std::collections::{BTreeMap, HashMap};
@@ -813,7 +814,12 @@ pub(crate) fn analyse_holding(
     let budgets = readings(&held.runs, current.as_ref().map(|(run, _)| *run))
         .into_iter()
         .map(|((file, id), reads)| {
-            judging.budget(file, id, reads, carried.get(&(file.to_owned(), id.to_owned())))
+            judging.budget(
+                file,
+                id,
+                reads,
+                carried.get(&(file.to_owned(), id.to_owned())),
+            )
         })
         .collect();
     History {
@@ -1180,7 +1186,9 @@ impl Context<'_> {
     fn differs(&self) -> bool {
         self.saved.is_some_and(|saved| {
             let (mine, theirs) = (self.settings, saved);
-            mine.min_noise_ratio.total_cmp(&theirs.min_noise_ratio).is_ne()
+            mine.min_noise_ratio
+                .total_cmp(&theirs.min_noise_ratio)
+                .is_ne()
                 || mine.min_measurements != theirs.min_measurements
                 || mine.min_measurements_after != theirs.min_measurements_after
                 || mine
@@ -1206,7 +1214,7 @@ enum Source<'c> {
     /// Only a compact history holds it.
     Carried(&'c CarriedStretch),
     /// Runs held one by one, continuing the carried stretch given, if any.
-    Held(Gathering, Option<&'c CarriedStretch>),
+    Held(Box<Gathering>, Option<&'c CarriedStretch>),
 }
 
 /// Where a mark of a stretch lies: in a carried history, by its place in the base branch's
@@ -1281,9 +1289,7 @@ pub(in crate::history) fn stretches(
             let began = match previous {
                 Some(older) => Some(between(base, Some(older), read.position)),
                 // A change just at the oldest run a compact history holds.
-                None if !carried_stretches.is_empty() => {
-                    Some(between(base, None, read.position))
-                }
+                None if !carried_stretches.is_empty() => Some(between(base, None, read.position)),
                 None => None,
             };
             gathered.push(Gathering {
@@ -1316,7 +1322,7 @@ pub(in crate::history) fn stretches(
         let prefix = (index == 0 && joined)
             .then(|| carried_stretches.last())
             .flatten();
-        sources.push(Source::Held(gathering, prefix));
+        sources.push(Source::Held(Box::new(gathering), prefix));
     }
     let mut finished: Vec<Worked> = sources
         .into_iter()
@@ -1601,335 +1607,37 @@ fn carried_moments(stretch: &CarriedStretch, commit_related: bool) -> Vec<Moment
 /// A stretch worked out: its steps, carried and found, each point's step, its changes and
 /// its regressions, and what a compact history is cut from.
 fn finish(ctx: &Context<'_>, source: Source<'_>) -> Worked {
-    let (base, settings) = (ctx.base, ctx.settings);
-    let (gathering, prefix) = match source {
-        Source::Carried(carried) => (None, Some(carried)),
-        Source::Held(gathering, prefix) => (Some(gathering), prefix),
-    };
-    let (first, last) = match (&gathering, prefix) {
-        (Some(gathering), _) => (
-            prefix.map_or_else(|| gathering.first.clone(), CarriedStretch::first_declared),
-            (gathering.budget.clone(), gathering.extras.clone()),
-        ),
-        (None, Some(prefix)) => (
-            prefix.first_declared(),
-            (prefix.budget.clone(), prefix.extras.clone()),
-        ),
-        (None, None) => (
-            (empty_budget(), BudgetExtras::default()),
-            (empty_budget(), BudgetExtras::default()),
-        ),
-    };
-    let commit_related = last.1.commit_related;
-    let carried_steps: &[CarriedStep] = prefix.map_or(&[], |prefix| &prefix.steps);
-    // A carried stretch that runs on into held runs begins its newest carried step again.
-    let (whole, block_step) = match (gathering.is_some(), carried_steps.split_last()) {
-        (true, Some((block, whole))) => (whole, Some(block)),
-        _ => (carried_steps, None),
-    };
-    let block = block_step.map(|step| steps::Block {
-        count: step.measurements as usize,
-        mean: step.mean,
-        sd: step.sd,
-        line: step.line,
-    });
-    let held_from = block.map_or(0, |block| block.count);
-    let mut gathered = gathering.as_ref().map_or_else(
-        || Gathered {
-            points: Vec::new(),
-            positions: Vec::new(),
-            replayed: Vec::new(),
-            limits: Vec::new(),
-        },
-        |gathering| gather(base, gathering, prefix.and_then(CarriedStretch::end_limit)),
-    );
-    if !commit_related {
-        gathered = gathered.by_time();
-    }
-    let Gathered {
-        mut points,
-        positions,
-        replayed,
-        limits,
-    } = gathered;
-    let mut marks = Vec::with_capacity(points.len());
-    let mut mark_at = Vec::with_capacity(points.len());
-    let mut first_marks = Vec::new();
-    let mut block_mark = None;
-    if let Some(prefix) = prefix {
-        for moment in carried_moments(prefix, commit_related) {
-            match moment {
-                Moment::Step(index) => {
-                    let step = &prefix.steps[index];
-                    if index < whole.len() {
-                        first_marks.push(marks.len());
-                    } else {
-                        block_mark = Some(marks.len());
-                    }
-                    marks.push(Mark {
-                        time: carried_time(step, commit_related),
-                        limit: None,
-                        level: None,
-                    });
-                    mark_at.push(MarkAt::Carried(step.order));
-                }
-                Moment::Limit(limit) => {
-                    marks.push(Mark {
-                        time: limit.at,
-                        limit: Some(limit.step()),
-                        level: limit.level,
-                    });
-                    mark_at.push(MarkAt::Carried(limit.order));
-                }
-            }
-        }
-    }
-    let carried_marks = marks.len();
-    for ((point, limit), position) in points.iter().zip(limits).zip(&positions) {
-        marks.push(Mark {
-            time: if commit_related {
-                point.commit.committed_at
-            } else {
-                point.at()
-            },
-            limit,
-            level: None,
-        });
-        mark_at.push(MarkAt::Held(*position));
-    }
-    let distinct: Vec<Distinct> = points
-        .iter()
-        .enumerate()
-        .filter(|(index, _)| !replayed[*index])
-        .filter_map(|(index, point)| match point.reading {
-            Reading::Value { value, at, .. } => Some(Distinct {
-                value,
-                at,
-                point: index,
-            }),
-            Reading::Absent { .. } => None,
-        })
-        .collect();
-    let time = |point: &Point| {
-        if commit_related {
-            point.commit.committed_at
-        } else {
-            point.at()
-        }
-    };
-    let from = carried_steps
-        .first()
-        .map(|step| carried_time(step, commit_related))
-        .or_else(|| points.first().map(time))
-        .unwrap_or_default();
-    let to = points
-        .last()
-        .map(time)
-        .or_else(|| {
-            carried_steps.last().map(|step| {
-                if commit_related {
-                    step.last.committed_at
-                } else {
-                    step.to
-                }
-            })
-        })
-        .unwrap_or_default();
-    let began = match (prefix, &gathering) {
-        (Some(prefix), _) => prefix.began.as_ref().map(|began| began.commits.clone()),
-        (None, Some(gathering)) => gathering.began.clone(),
-        (None, None) => None,
-    };
-    let mut worked = Worked {
-        stretch: Stretch {
-            budget: last.0.clone(),
-            began,
-            points: Vec::new(),
-            steps: Vec::new(),
-            changes: Vec::new(),
-            baseline: Baseline::Steady,
-            from,
-            to,
-            commit_related,
-            link: last.1.link.clone(),
-            remeasured: None,
-            regressions: Vec::new(),
-        },
-        limit_unseen: false,
-        first,
-        last,
-        carried: prefix.cloned(),
-        whole: whole.len(),
-        block,
-        distinct: distinct
-            .iter()
-            .map(|distinct| (distinct.point, distinct.value, distinct.at))
-            .collect(),
-        positions,
-        ranges: Vec::new(),
-        step_limits: Vec::new(),
-        marks,
-        mark_at,
-        first_marks: Vec::new(),
-        boundaries: Vec::new(),
-        moves: Vec::new(),
-        deviations: Vec::new(),
-        standings: Vec::new(),
-        open_since: Vec::new(),
-    };
-    let measured = whole
-        .iter()
-        .map(|step| step.measurements as usize)
-        .sum::<usize>()
-        + held_from
-        + distinct.len();
-    let least = settings.min_measurements as usize;
-    let reason = settings.problem().or_else(|| {
-        (measured < least).then(|| {
-            format!("{measured} of the {least} distinct measurements a baseline needs")
-        })
-    });
-    let values: Vec<f64> = distinct.iter().map(|d| d.value).collect();
-    let segments = match reason {
-        Some(reason) => Err(reason),
-        None if values.is_empty() && block.is_none() => Ok(steps::Segments::default()),
-        None => steps::segment(block, &values, settings),
-    };
-    let segments = match segments {
+    let (mut worked, mut stage) = Finishing::begin(ctx, source);
+    let segments = match stage.segments(ctx.settings) {
         Ok(segments) => segments,
         Err(reason) => {
-            worked.stretch.points = points;
+            worked.stretch.points = std::mem::take(&mut stage.points);
             worked.stretch.baseline = Baseline::Learning { reason };
             worked.open_since = vec![None; worked.marks.len()];
             return worked;
         }
     };
-    // Each step, carried whole first, then each found among the held measurements.
-    let mut steps: Vec<Step> = whole.iter().map(|s| carried_step(s, settings)).collect();
-    let mut step_limits: Vec<f64> = whole.iter().map(|step| step.limit).collect();
-    let mut ranges: Vec<Option<(usize, usize)>> = vec![None; whole.len()];
-    let commit_of = |index: usize| points[distinct[index - held_from].point].commit.clone();
-    for segment in &segments.steps {
-        let (first, from) = match block_step {
-            Some(block) if segment.from < held_from => (block.first.clone(), block.from),
-            _ => (commit_of(segment.from), distinct[segment.from - held_from].at),
-        };
-        let (last, to) = match block_step {
-            Some(block) if segment.to <= held_from => (block.last.clone(), block.to),
-            _ => (commit_of(segment.to - 1), distinct[segment.to - 1 - held_from].at),
-        };
-        step_limits.push(match block_step {
-            Some(block) if segment.from < held_from => block.limit,
-            _ => points[distinct[segment.from - held_from].point].limit,
-        });
-        ranges.push(Some((segment.from, segment.to)));
-        steps.push(Step {
-            first: Some(first),
-            last: Some(last),
-            from,
-            to,
-            mean: segment.level.mean,
-            low: segment.level.low,
-            high: segment.level.high,
-            sd: segment.level.sd,
-            noise: segment.level.noise,
-            measurements: u32::try_from(segment.to - segment.from).unwrap_or(u32::MAX),
-        });
-    }
-    let offset = whole.len();
-    // Each point's step: a distinct measurement's own, and a replay's the one it replays.
-    let mut step = None;
-    let mut next = held_from;
-    for (index, point) in points.iter_mut().enumerate() {
-        if point.value().is_none() {
-            continue;
-        }
-        if !replayed[index] {
-            step = segments
-                .steps
-                .iter()
-                .position(|segment| (segment.from..segment.to).contains(&next))
-                .map(|found| offset + found);
-            next += 1;
-        }
-        point.step = step;
-    }
-    worked.stretch.points = points;
-    // Each change into a step, and whether it is shown.
-    let mut moves: Vec<(Found, bool)> = Vec::new();
-    let mut deviations: Vec<Option<f64>> = vec![None; steps.len()];
-    let carried_into = whole
-        .iter()
-        .enumerate()
-        .chain(block_step.map(|block| (offset, block)));
-    for (index, carried) in carried_into {
-        deviations[index] = carried.gradual.map(|(_, deviation)| deviation);
-        let before = index.checked_sub(1).map(|before| &steps[before]);
-        if let Some(found) = carried_move(carried, index, before, &steps[index], settings) {
-            moves.push(found);
-        }
-    }
-    let first_points: Vec<usize> = segments
-        .steps
-        .iter()
-        .map(|segment| {
-            distinct
-                .get(segment.from.max(held_from) - held_from)
-                .map_or(0, |distinct| distinct.point)
-        })
-        .collect();
-    let timing = Timing {
-        base,
-        positions: &worked.positions,
-        commit_related,
-    };
-    for found in &segments.moves {
-        if let steps::Move::Gradual {
-            step, deviation, ..
-        } = found
-        {
-            deviations[offset + step] = Some(*deviation);
-        }
-        let placed = Placed {
-            timing: &timing,
-            stretch: &worked.stretch,
-            steps: &steps,
-            distinct: &distinct,
-            block: block_step,
-            held_from,
-            offset,
-            segments: &segments.steps,
-        };
-        moves.push((placed.suspected(found), true));
-    }
-    let boundaries: Vec<(DateTime<Utc>, Suspects)> = (0..steps.len())
-        .map(|index| {
-            let carried = match block_step {
-                Some(block) if index == offset => Some(block),
-                _ => whole.get(index),
-            };
-            if let Some(carried) = carried {
-                return carried.into.as_ref().map_or_else(
-                    || (carried_time(carried, commit_related), no_suspects()),
-                    |into| (into.begins, into.suspects.clone()),
-                );
-            }
-            moves
-                .iter()
-                .find(|(found, shown)| *shown && found.step == index)
-                .map_or_else(
-                    || timing.boundary(&worked.stretch, first_points[index - offset]),
-                    |(found, _)| (found.begins, found.suspects.clone()),
-                )
-        })
-        .collect();
+    let FoundSteps {
+        steps,
+        limits: step_limits,
+        ranges,
+    } = stage.steps(&segments, ctx.settings);
+    stage.place_points(&segments);
+    worked.stretch.points = std::mem::take(&mut stage.points);
+    let StepMoves {
+        moves,
+        deviations,
+        boundaries,
+    } = stage.moves(ctx, &worked, &steps, &segments);
+    let mut first_marks = std::mem::take(&mut stage.first_marks);
     first_marks.extend(segments.steps.iter().enumerate().map(|(index, segment)| {
-        match block_mark {
+        match stage.block_mark {
             Some(mark) if index == 0 => mark,
-            _ => carried_marks + distinct[segment.from.max(held_from) - held_from].point,
+            _ => stage.carried_marks + stage.distinct[stage.held(segment.from)].point,
         }
     }));
     let all: Vec<Found> = moves.iter().map(|(found, _)| found.clone()).collect();
+    let commit_related = stage.commit_related;
     let mut followed = regressions::follow(&regressions::Timeline {
         steps: &steps,
         changes: &all,
@@ -1938,13 +1646,13 @@ fn finish(ctx: &Context<'_>, source: Source<'_>) -> Worked {
         boundaries: &boundaries,
         direction: worked.stretch.budget.direction,
         commit_related,
-        settings,
+        settings: ctx.settings,
     });
     // A regression that opened before the oldest run held one by one was opened at steps
     // the repository's own settings found, which other settings cannot find again.
     if ctx.differs() {
         for (regression, opened) in followed.regressions.iter_mut().zip(&followed.opened) {
-            if *opened < carried_marks {
+            if *opened < stage.carried_marks {
                 regression.saved_steps = Some(true);
             }
         }
@@ -1956,7 +1664,7 @@ fn finish(ctx: &Context<'_>, source: Source<'_>) -> Worked {
         .collect();
     worked.stretch.steps = steps;
     worked.stretch.regressions = std::mem::take(&mut followed.regressions);
-    worked.limit_unseen = followed.limit_unseen && prefix.is_none();
+    worked.limit_unseen = followed.limit_unseen && stage.prefix.is_none();
     if !commit_related {
         // Its figure is not caused by commits, so nothing of it names one.
         for step in &mut worked.stretch.steps {
@@ -1976,6 +1684,459 @@ fn finish(ctx: &Context<'_>, source: Source<'_>) -> Worked {
     worked.standings = followed.standings;
     worked.open_since = followed.open_since;
     worked
+}
+
+/// A stretch's steps, each one's limit when it began, and its measurements' indexes, after
+/// a block's; `None` for one carried whole.
+struct FoundSteps {
+    steps: Vec<Step>,
+    limits: Vec<f64>,
+    ranges: Vec<Option<(usize, usize)>>,
+}
+
+/// Each change into a stretch's steps and whether it is shown, each gradual move's
+/// deviation, and when the move into each step began and who is suspected of it.
+struct StepMoves {
+    moves: Vec<(Found, bool)>,
+    deviations: Vec<Option<f64>>,
+    boundaries: Vec<(DateTime<Utc>, Suspects)>,
+}
+
+/// A stretch being worked out: what it continues from a carried history, its held points
+/// and distinct measurements, and the marks the carried history begins with.
+struct Finishing<'c> {
+    prefix: Option<&'c CarriedStretch>,
+    /// The carried steps held whole, and the one its first held step begins again.
+    whole: &'c [CarriedStep],
+    block_step: Option<&'c CarriedStep>,
+    block: Option<steps::Block>,
+    held_from: usize,
+    commit_related: bool,
+    points: Vec<Point>,
+    replayed: Vec<bool>,
+    distinct: Vec<Distinct>,
+    /// The marks each carried step held whole begins at, and the block step's.
+    first_marks: Vec<usize>,
+    block_mark: Option<usize>,
+    carried_marks: usize,
+}
+
+/// The declarations a stretch's first and newest runs state.
+fn declarations(
+    gathering: Option<&Gathering>,
+    prefix: Option<&CarriedStretch>,
+) -> ((ListedBudget, BudgetExtras), (ListedBudget, BudgetExtras)) {
+    match (gathering, prefix) {
+        (Some(gathering), _) => (
+            prefix.map_or_else(|| gathering.first.clone(), CarriedStretch::first_declared),
+            (gathering.budget.clone(), gathering.extras.clone()),
+        ),
+        (None, Some(prefix)) => (
+            prefix.first_declared(),
+            (prefix.budget.clone(), prefix.extras.clone()),
+        ),
+        (None, None) => (
+            (empty_budget(), BudgetExtras::default()),
+            (empty_budget(), BudgetExtras::default()),
+        ),
+    }
+}
+
+impl<'c> Finishing<'c> {
+    /// The stretch's points, marks and distinct measurements, and its record before any
+    /// step is found.
+    fn begin(ctx: &Context<'_>, source: Source<'c>) -> (Worked, Self) {
+        let (gathering, prefix) = match source {
+            Source::Carried(carried) => (None, Some(carried)),
+            Source::Held(gathering, prefix) => (Some(*gathering), prefix),
+        };
+        let (first, last) = declarations(gathering.as_ref(), prefix);
+        let commit_related = last.1.commit_related;
+        let carried_steps: &[CarriedStep] = prefix.map_or(&[], |prefix| &prefix.steps);
+        // A carried stretch that runs on into held runs begins its newest carried step again.
+        let (whole, block_step) = match (gathering.is_some(), carried_steps.split_last()) {
+            (true, Some((block, whole))) => (whole, Some(block)),
+            _ => (carried_steps, None),
+        };
+        let block = block_step.map(|step| steps::Block {
+            count: step.measurements as usize,
+            mean: step.mean,
+            sd: step.sd,
+            line: step.line,
+        });
+        let mut gathered = gathering.as_ref().map_or_else(
+            || Gathered {
+                points: Vec::new(),
+                positions: Vec::new(),
+                replayed: Vec::new(),
+                limits: Vec::new(),
+            },
+            |gathering| {
+                gather(
+                    ctx.base,
+                    gathering,
+                    prefix.and_then(CarriedStretch::end_limit),
+                )
+            },
+        );
+        if !commit_related {
+            gathered = gathered.by_time();
+        }
+        let mut stage = Self {
+            prefix,
+            whole,
+            block_step,
+            block,
+            held_from: block.map_or(0, |block| block.count),
+            commit_related,
+            points: Vec::new(),
+            replayed: gathered.replayed,
+            distinct: Vec::new(),
+            first_marks: Vec::new(),
+            block_mark: None,
+            carried_marks: 0,
+        };
+        let (marks, mark_at) = stage.marks(&gathered.points, gathered.limits, &gathered.positions);
+        stage.distinct = distinct_of(&gathered.points, &stage.replayed);
+        stage.points = gathered.points;
+        let began = match (prefix, &gathering) {
+            (Some(prefix), _) => prefix.began.as_ref().map(|began| began.commits.clone()),
+            (None, Some(gathering)) => gathering.began.clone(),
+            (None, None) => None,
+        };
+        let (from, to) = stage.span();
+        let worked = Worked {
+            stretch: Stretch {
+                budget: last.0.clone(),
+                began,
+                points: Vec::new(),
+                steps: Vec::new(),
+                changes: Vec::new(),
+                baseline: Baseline::Steady,
+                from,
+                to,
+                commit_related,
+                link: last.1.link.clone(),
+                remeasured: None,
+                regressions: Vec::new(),
+            },
+            limit_unseen: false,
+            first,
+            last,
+            carried: prefix.cloned(),
+            whole: whole.len(),
+            block,
+            distinct: stage
+                .distinct
+                .iter()
+                .map(|distinct| (distinct.point, distinct.value, distinct.at))
+                .collect(),
+            positions: gathered.positions,
+            ranges: Vec::new(),
+            step_limits: Vec::new(),
+            marks,
+            mark_at,
+            first_marks: Vec::new(),
+            boundaries: Vec::new(),
+            moves: Vec::new(),
+            deviations: Vec::new(),
+            standings: Vec::new(),
+            open_since: Vec::new(),
+        };
+        (worked, stage)
+    }
+
+    /// Every mark: the carried history's step beginnings and changes of limit, then each
+    /// held point.
+    fn marks(
+        &mut self,
+        points: &[Point],
+        limits: Vec<Option<regressions::LimitStep>>,
+        positions: &[usize],
+    ) -> (Vec<Mark>, Vec<MarkAt>) {
+        let mut marks = Vec::with_capacity(points.len());
+        let mut mark_at = Vec::with_capacity(points.len());
+        if let Some(prefix) = self.prefix {
+            for moment in carried_moments(prefix, self.commit_related) {
+                match moment {
+                    Moment::Step(index) => {
+                        let step = &prefix.steps[index];
+                        if index < self.whole.len() {
+                            self.first_marks.push(marks.len());
+                        } else {
+                            self.block_mark = Some(marks.len());
+                        }
+                        marks.push(Mark {
+                            time: carried_time(step, self.commit_related),
+                            limit: None,
+                            level: None,
+                        });
+                        mark_at.push(MarkAt::Carried(step.order));
+                    }
+                    Moment::Limit(limit) => {
+                        marks.push(Mark {
+                            time: limit.at,
+                            limit: Some(limit.step()),
+                            level: limit.level,
+                        });
+                        mark_at.push(MarkAt::Carried(limit.order));
+                    }
+                }
+            }
+        }
+        self.carried_marks = marks.len();
+        for ((point, limit), position) in points.iter().zip(limits).zip(positions) {
+            marks.push(Mark {
+                time: if self.commit_related {
+                    point.commit.committed_at
+                } else {
+                    point.at()
+                },
+                limit,
+                level: None,
+            });
+            mark_at.push(MarkAt::Held(*position));
+        }
+        (marks, mark_at)
+    }
+
+    /// The time of the stretch's first and last point, or carried step.
+    fn span(&self) -> (DateTime<Utc>, DateTime<Utc>) {
+        let commit_related = self.commit_related;
+        let time = |point: &Point| {
+            if commit_related {
+                point.commit.committed_at
+            } else {
+                point.at()
+            }
+        };
+        let carried: &[CarriedStep] = self.prefix.map_or(&[], |prefix| &prefix.steps);
+        let from = carried
+            .first()
+            .map(|step| carried_time(step, commit_related))
+            .or_else(|| self.points.first().map(time))
+            .unwrap_or_default();
+        let to = self
+            .points
+            .last()
+            .map(time)
+            .or_else(|| {
+                carried.last().map(|step| {
+                    if commit_related {
+                        step.last.committed_at
+                    } else {
+                        step.to
+                    }
+                })
+            })
+            .unwrap_or_default();
+        (from, to)
+    }
+
+    /// The index into the held distinct measurements of measurement `index`, which is the
+    /// block's first where it is inside the block.
+    fn held(&self, index: usize) -> usize {
+        index.max(self.held_from) - self.held_from
+    }
+
+    /// The steps found among the held measurements, after the block's, or why there are
+    /// none: too few measurements, or statistics past the finite range.
+    fn segments(&self, settings: &AnalysisSettings) -> Result<steps::Segments, String> {
+        let measured = self
+            .whole
+            .iter()
+            .map(|step| step.measurements as usize)
+            .sum::<usize>()
+            + self.held_from
+            + self.distinct.len();
+        let needed = settings.min_measurements as usize;
+        if let Some(reason) = settings.problem() {
+            return Err(reason);
+        }
+        if measured < needed {
+            return Err(format!(
+                "{measured} of the {needed} distinct measurements a baseline needs"
+            ));
+        }
+        let values: Vec<f64> = self.distinct.iter().map(|d| d.value).collect();
+        if values.is_empty() && self.block.is_none() {
+            return Ok(steps::Segments::default());
+        }
+        steps::segment(self.block, &values, settings)
+    }
+
+    /// Each step, carried whole first, then each found among the held measurements, with
+    /// its limit when it began and its measurements' indexes.
+    fn steps(&self, segments: &steps::Segments, settings: &AnalysisSettings) -> FoundSteps {
+        let held_from = self.held_from;
+        let mut steps: Vec<Step> = self
+            .whole
+            .iter()
+            .map(|s| carried_step(s, settings))
+            .collect();
+        let mut step_limits: Vec<f64> = self.whole.iter().map(|step| step.limit).collect();
+        let mut ranges: Vec<Option<(usize, usize)>> = vec![None; self.whole.len()];
+        let distinct = &self.distinct;
+        let commit_of = |index: usize| {
+            self.points[distinct[index - held_from].point]
+                .commit
+                .clone()
+        };
+        for segment in &segments.steps {
+            let (first, from) = match self.block_step {
+                Some(block) if segment.from < held_from => (block.first.clone(), block.from),
+                _ => (
+                    commit_of(segment.from),
+                    distinct[segment.from - held_from].at,
+                ),
+            };
+            let (last, to) = match self.block_step {
+                Some(block) if segment.to <= held_from => (block.last.clone(), block.to),
+                _ => (
+                    commit_of(segment.to - 1),
+                    distinct[segment.to - 1 - held_from].at,
+                ),
+            };
+            step_limits.push(match self.block_step {
+                Some(block) if segment.from < held_from => block.limit,
+                _ => self.points[distinct[segment.from - held_from].point].limit,
+            });
+            ranges.push(Some((segment.from, segment.to)));
+            steps.push(Step {
+                first: Some(first),
+                last: Some(last),
+                from,
+                to,
+                mean: segment.level.mean,
+                low: segment.level.low,
+                high: segment.level.high,
+                sd: segment.level.sd,
+                noise: segment.level.noise,
+                measurements: u32::try_from(segment.to - segment.from).unwrap_or(u32::MAX),
+            });
+        }
+        FoundSteps {
+            steps,
+            limits: step_limits,
+            ranges,
+        }
+    }
+
+    /// Each point's step: a distinct measurement's own, and a replay's the one it replays.
+    fn place_points(&mut self, segments: &steps::Segments) {
+        let offset = self.whole.len();
+        let mut step = None;
+        let mut next = self.held_from;
+        for (index, point) in self.points.iter_mut().enumerate() {
+            if point.value().is_none() {
+                continue;
+            }
+            if !self.replayed[index] {
+                step = segments
+                    .steps
+                    .iter()
+                    .position(|segment| (segment.from..segment.to).contains(&next))
+                    .map(|found| offset + found);
+                next += 1;
+            }
+            point.step = step;
+        }
+    }
+
+    /// Each change into a step and whether it is shown, each gradual move's deviation, and
+    /// when the move into each step began and who is suspected of it.
+    fn moves(
+        &self,
+        ctx: &Context<'_>,
+        worked: &Worked,
+        steps: &[Step],
+        segments: &steps::Segments,
+    ) -> StepMoves {
+        let (offset, held_from, block_step) = (self.whole.len(), self.held_from, self.block_step);
+        let mut moves: Vec<(Found, bool)> = Vec::new();
+        let mut deviations: Vec<Option<f64>> = vec![None; steps.len()];
+        let carried_into = self
+            .whole
+            .iter()
+            .enumerate()
+            .chain(block_step.map(|block| (offset, block)));
+        for (index, carried) in carried_into {
+            deviations[index] = carried.gradual.map(|(_, deviation)| deviation);
+            let before = index.checked_sub(1).map(|before| &steps[before]);
+            if let Some(found) = carried_move(carried, index, before, &steps[index], ctx.settings) {
+                moves.push(found);
+            }
+        }
+        let timing = Timing {
+            base: ctx.base,
+            positions: &worked.positions,
+            commit_related: self.commit_related,
+        };
+        for found in &segments.moves {
+            if let steps::Move::Gradual {
+                step, deviation, ..
+            } = found
+            {
+                deviations[offset + step] = Some(*deviation);
+            }
+            let placed = Placed {
+                timing: &timing,
+                stretch: &worked.stretch,
+                steps,
+                distinct: &self.distinct,
+                block: block_step,
+                held_from,
+                offset,
+                segments: &segments.steps,
+            };
+            moves.push((placed.suspected(found), true));
+        }
+        let boundaries = (0..steps.len())
+            .map(|index| {
+                let carried = match block_step {
+                    Some(block) if index == offset => Some(block),
+                    _ => self.whole.get(index),
+                };
+                if let Some(carried) = carried {
+                    return carried.into.as_ref().map_or_else(
+                        || (carried_time(carried, self.commit_related), no_suspects()),
+                        |into| (into.begins, into.suspects.clone()),
+                    );
+                }
+                let first = segments.steps[index - offset].from;
+                let first_point = self.distinct.get(self.held(first)).map_or(0, |d| d.point);
+                moves
+                    .iter()
+                    .find(|(found, shown)| *shown && found.step == index)
+                    .map_or_else(
+                        || timing.boundary(&worked.stretch, first_point),
+                        |(found, _)| (found.begins, found.suspects.clone()),
+                    )
+            })
+            .collect();
+        StepMoves {
+            moves,
+            deviations,
+            boundaries,
+        }
+    }
+}
+
+/// The distinct measurements of `points`: each with a value that replays none before it.
+fn distinct_of(points: &[Point], replayed: &[bool]) -> Vec<Distinct> {
+    points
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| !replayed[*index])
+        .filter_map(|(index, point)| match point.reading {
+            Reading::Value { value, at, .. } => Some(Distinct {
+                value,
+                at,
+                point: index,
+            }),
+            Reading::Absent { .. } => None,
+        })
+        .collect()
 }
 
 /// A declaration with nothing in it, for a stretch with no source, which never occurs.
