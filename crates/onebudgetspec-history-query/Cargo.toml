@@ -1,0 +1,16 @@
+[package]
+name = "onebudgetspec-history-query"
+description = "Ranked budgets over ten times today's data, listed from a filled cache by the release binary."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dev-dependencies]
+onebudgetspec-e2e = { path = "../onebudgetspec-e2e" }
+serde_json.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true

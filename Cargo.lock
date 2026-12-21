@@ -864,6 +864,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "onebudgetspec-history-query"
+version = "0.3.2"
+dependencies = [
+ "onebudgetspec-e2e",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "onebudgetspec-history-scale"
 version = "0.3.2"
 dependencies = [

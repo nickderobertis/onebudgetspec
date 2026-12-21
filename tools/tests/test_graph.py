@@ -267,3 +267,35 @@ def test_no_other_change_to_the_sdk_selects_the_full_size_case(
     selected = _affected(changed, tmp_path)
     assert "onebudgetspec-core" in selected
     assert "onebudgetspec-history-scale" not in selected
+
+
+@pytest.mark.parametrize(
+    "changed",
+    [
+        f"{CORE}/src/history/query.rs",
+        f"{CORE}/src/history/derived.rs",
+        f"{CORE}/src/config.rs",
+        "crates/onebudgetspec/src/cli.rs",
+        "crates/onebudgetspec-e2e/src/history.rs",
+        "crates/onebudgetspec-e2e/src/bin/onebudgetspec-e2e-scale.rs",
+        "crates/onebudgetspec-history-query/tests/history_query.rs",
+    ],
+)
+def test_a_change_to_the_history_query_or_its_sources_selects_the_query_at_scale(
+    changed: str, tmp_path: Path
+) -> None:
+    assert "onebudgetspec-history-query" in _affected(changed, tmp_path)
+
+
+@pytest.mark.parametrize(
+    "changed",
+    [
+        f"{CORE}/src/load.rs",
+        f"{CORE}/src/text.rs",
+        "crates/onebudgetspec-e2e/tests/journeys/history.rs",
+        "crates/onebudgetspec-e2e/tests/journeys/output_streams.rs",
+    ],
+)
+def test_no_other_change_selects_the_query_at_scale(changed: str, tmp_path: Path) -> None:
+    selected = _affected(changed, tmp_path)
+    assert "onebudgetspec-history-query" not in selected

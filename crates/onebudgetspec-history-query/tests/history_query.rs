@@ -4,7 +4,8 @@
 //! directory of their own, as a person runs the binary; the writer fills a host cache as a
 //! provider would. Five `history list --json` runs each answer the first 50 rows with no
 //! provider request, and the median of their wall seconds is recorded with its detail in
-//! `telemetry/history-query.json`, which the `history-query-seconds` budget reads.
+//! `crates/onebudgetspec-e2e/telemetry/history-query.json`, which the
+//! `history-query-seconds` budget registered beside it reads.
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -14,9 +15,8 @@ use std::time::{Duration, Instant};
 use onebudgetspec_e2e::history::{
     Host, SCALE_BUDGETS, SCALE_COMMITS, SCALE_REPOSITORIES, provider_command, scale_repository,
 };
+use onebudgetspec_e2e::peak::wait_measured;
 use serde_json::{Value, json};
-
-use crate::output_streams::run_measured;
 
 /// The runs whose median is recorded.
 const RUNS: usize = 5;
@@ -151,10 +151,10 @@ fn ranked_budgets_over_ten_times_today_s_data_are_listed_from_the_cache_alone() 
     let mut answer = Value::Null;
     for _ in 0..RUNS {
         let started = Instant::now();
-        let (run, measured) = run_measured(&mut ask());
+        let measured = wait_measured(ask().spawn().expect("the binary runs"));
         seconds.push(started.elapsed());
-        assert_eq!(run.status, 0, "{}", run.stderr);
-        answer = serde_json::from_str(&run.stdout).expect("a history-list");
+        assert_eq!(measured.status, 0, "{}", measured.stderr);
+        answer = serde_json::from_str(&measured.stdout).expect("a history-list");
         peak = peak.max(measured.mib);
     }
     assert!(
@@ -209,7 +209,7 @@ fn ranked_budgets_over_ten_times_today_s_data_are_listed_from_the_cache_alone() 
         "platform": std::env::consts::OS,
         "cpus": std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get),
     });
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("telemetry/history-query.json");
+    let path = workspace().join("crates/onebudgetspec-e2e/telemetry/history-query.json");
     std::fs::create_dir_all(path.parent().expect("a directory")).expect("made");
     std::fs::write(&path, serde_json::to_vec_pretty(&telemetry).expect("JSON")).expect("written");
 }

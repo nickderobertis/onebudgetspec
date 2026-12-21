@@ -5,6 +5,7 @@
 //! and histories generated to fill it.
 
 pub mod history;
+pub mod peak;
 
 /// `json` as biome formats a committed file at `path`, from the workspace root, so a
 /// fixture a journey writes again passes `just format-check` with no further step.

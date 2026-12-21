@@ -53,6 +53,11 @@ ALLOWED: dict[ProjectType, set[ProjectType]] = {
 _SCALE_REASON = "selected by the compact history's own sources, named as its inputs"
 WITHOUT_EDGE: dict[ProjectName, dict[ProjectName, str]] = {
     ProjectName("onebudgetspec-history-scale"): {ProjectName("onebudgetspec-core"): _SCALE_REASON},
+    ProjectName("onebudgetspec-history-query"): {
+        ProjectName(
+            "onebudgetspec-e2e"
+        ): "selected by the history query's own sources, named as its inputs"
+    },
 }
 
 

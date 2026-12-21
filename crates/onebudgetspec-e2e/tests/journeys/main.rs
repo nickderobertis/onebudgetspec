@@ -22,7 +22,6 @@ mod history_cache;
 mod history_claims;
 mod history_export;
 mod history_judged;
-mod history_scale;
 mod history_text;
 mod host;
 mod invalid_files;

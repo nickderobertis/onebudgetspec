@@ -6,6 +6,7 @@
 
 use std::process::{Command, Stdio};
 
+use onebudgetspec_e2e::peak::{Measured, wait_measured};
 use regex::Regex;
 use serde_json::{Value, json};
 
@@ -238,108 +239,16 @@ const LOUDEST: &str = "const fs = require(\"fs\"); const b = Buffer.alloc(104857
     b[end] = 32; b.fill(46, end + 1, at + 63); b[at + 63] = 10; } put(fd); } \
     fs.writeFileSync(process.env.ONEBUDGETSPEC_RESULT, JSON.stringify({ value: 2 }));";
 
-/// What the platform reports of the waited `check` process's peak memory, in MiB, and which
-/// reading that is.
-pub(crate) struct Peak {
-    pub(crate) mib: f64,
-    pub(crate) reading: &'static str,
-}
-
 /// Run `command` to its end, reading both streams, and take its peak memory as the budget
-/// `onebudgetspec-check-output-peak-memory` measures it: `wait4`'s `ru_maxrss`, the larger
-/// of the process's own peak and its reaped children's.
-#[cfg(unix)]
-pub(crate) fn run_measured(command: &mut Command) -> (Run, Peak) {
-    let mut child = crate::common::spawn(command);
-    let (stdout, stderr) = drain(&mut child);
-    let pid = libc::pid_t::try_from(child.id()).expect("a pid fits pid_t");
-    let mut status = 0;
-    // SAFETY: an all-zero rusage is a valid value for wait4 to overwrite.
-    let mut usage: libc::rusage = unsafe { std::mem::zeroed() };
-    // SAFETY: the pid is this process's own unreaped child, and both out-pointers are live
-    // locals; `child` is never waited on afterwards, since this reaps it.
-    let reaped = unsafe { libc::wait4(pid, &raw mut status, 0, &raw mut usage) };
-    assert_eq!(reaped, pid, "wait4 reaps check");
-    assert!(libc::WIFEXITED(status), "check exited: {status}");
-    // Linux reports KiB and macOS bytes.
-    let kib = if cfg!(target_os = "macos") {
-        1024.0
-    } else {
-        1.0
-    };
-    #[allow(clippy::cast_precision_loss)] // A peak in bytes is far below 2^52.
-    let mib = usage.ru_maxrss as f64 / kib / 1024.0;
+/// `onebudgetspec-check-output-peak-memory` measures it.
+fn run_measured(command: &mut Command) -> (Run, Measured) {
+    let measured = wait_measured(crate::common::spawn(command));
     let run = Run {
-        status: libc::WEXITSTATUS(status),
-        stdout: stdout.join().unwrap(),
-        stderr: stderr.join().unwrap(),
+        status: measured.status,
+        stdout: measured.stdout.clone(),
+        stderr: measured.stderr.clone(),
     };
-    (
-        run,
-        Peak {
-            mib,
-            reading: "wait4 ru_maxrss: the larger of check's own peak and its reaped measuring command's",
-        },
-    )
-}
-
-/// Run `command` to its end, reading both streams, and take its peak memory as the budget
-/// `onebudgetspec-check-output-peak-memory` measures it: `PeakWorkingSetSize` of the `check`
-/// process alone, read after it exits and before its handle closes.
-#[cfg(windows)]
-pub(crate) fn run_measured(command: &mut Command) -> (Run, Peak) {
-    use std::os::windows::io::AsRawHandle;
-    use windows_sys::Win32::System::ProcessStatus::{
-        GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS,
-    };
-    let mut child = crate::common::spawn(command);
-    let (stdout, stderr) = drain(&mut child);
-    let status = child.wait().expect("check is waited on");
-    // SAFETY: an all-zero PROCESS_MEMORY_COUNTERS is a valid value for the call to fill.
-    let mut counters: PROCESS_MEMORY_COUNTERS = unsafe { std::mem::zeroed() };
-    let size = u32::try_from(size_of::<PROCESS_MEMORY_COUNTERS>()).expect("a small struct");
-    counters.cb = size;
-    // SAFETY: the handle is the exited child's, still open while `child` lives, and
-    // `counters` is a live local of the size passed.
-    let read = unsafe { GetProcessMemoryInfo(child.as_raw_handle(), &raw mut counters, size) };
-    assert_ne!(read, 0, "{}", std::io::Error::last_os_error());
-    #[allow(clippy::cast_precision_loss)] // A peak in bytes is far below 2^52.
-    let mib = counters.PeakWorkingSetSize as f64 / 1024.0 / 1024.0;
-    let run = Run {
-        status: status.code().expect("an exit status"),
-        stdout: stdout.join().unwrap(),
-        stderr: stderr.join().unwrap(),
-    };
-    (
-        run,
-        Peak {
-            mib,
-            reading: "GetProcessMemoryInfo PeakWorkingSetSize: check alone, without the measuring command",
-        },
-    )
-}
-
-/// Read the child's stdout and stderr to their ends on threads of their own.
-fn drain(
-    child: &mut std::process::Child,
-) -> (
-    std::thread::JoinHandle<String>,
-    std::thread::JoinHandle<String>,
-) {
-    let mut stdout = child.stdout.take().unwrap();
-    let mut stderr = child.stderr.take().unwrap();
-    (
-        std::thread::spawn(move || {
-            let mut text = String::new();
-            std::io::Read::read_to_string(&mut stdout, &mut text).unwrap();
-            text
-        }),
-        std::thread::spawn(move || {
-            let mut bytes = Vec::new();
-            std::io::Read::read_to_end(&mut stderr, &mut bytes).unwrap();
-            String::from_utf8_lossy(&bytes).into_owned()
-        }),
-    )
+    (run, measured)
 }
 
 /// Over a budget whose command prints 128 MiB to each stream, the check completes, prints
