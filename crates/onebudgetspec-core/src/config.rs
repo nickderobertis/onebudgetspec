@@ -127,6 +127,30 @@ pub struct CountSetting {
     pub name: Option<String>,
 }
 
+/// A resolved `repositories`, `provider` or `cache`: its value as a settings file states it,
+/// every default written out, its layer, and what stated it, as a `Setting` holds them.
+#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+// The schema states what `SettingDocument::agreed` holds a read setting to: it is neither a
+// default naming a source nor another layer naming none or an empty one.
+#[schemars(extend("not" = {"anyOf": [
+    {"type": "object", "required": ["layer", "name"],
+     "properties": {"layer": {"const": "default"}, "name": {"type": "string"}}},
+    {"type": "object", "required": ["layer"], "properties": {"layer": {"not": {"const": "default"}}},
+     "not": {"type": "object", "required": ["name"], "properties": {"name": {"type": "string", "minLength": 1}}}}
+]}))]
+struct SourceSetting {
+    /// The value in force, as `repositories`, `provider` or `cache` is written in a settings
+    /// file.
+    value: Value,
+    /// The layer it came from.
+    layer: Layer,
+    /// The flag's path, the variable or the file's name, never a directory; absent for a
+    /// default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    name: Option<String>,
+}
+
 // llmlint: ignore-end[invalid_states_unrepresentable]
 
 /// A setting as written, before its layer and name are held to agree.
@@ -274,17 +298,7 @@ impl Analysis {
     /// `config show` prints them, joined by `; `.
     #[must_use]
     pub fn describe(&self) -> String {
-        let configuration = Configuration {
-            schema_version: SCHEMA_VERSION,
-            analysis: self.clone(),
-            saved: SavedAnalysis::default(),
-            history: HistorySetup::default(),
-        };
-        configuration
-            .render_text()
-            .lines()
-            .collect::<Vec<_>>()
-            .join("; ")
+        self.lines().join("; ")
     }
 
     /// The values alone.
@@ -302,20 +316,122 @@ impl Analysis {
 
 /// Every setting in force, as `config show` prints it.
 #[non_exhaustive]
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 #[schemars(title = "config-show")]
 pub struct Configuration {
     /// Always `1`.
     #[schemars(schema_with = "crate::model::schema_version_schema")]
-    #[serde(deserialize_with = "supported_schema_version")]
     pub schema_version: u32,
     /// The numbers history is judged by.
     pub analysis: Analysis,
+    /// The repositories whose history is read; empty for the repository of the working
+    /// directory alone.
+    #[serde(default = "SourceSetting::default_repositories")]
+    repositories: SourceSetting,
+    /// The program that answers version control and CI questions.
+    #[serde(default = "SourceSetting::default_provider")]
+    provider: SourceSetting,
+    /// The cache every program of a host shares.
+    #[serde(default = "SourceSetting::default_cache")]
+    cache: SourceSetting,
     #[serde(skip)]
     saved: SavedAnalysis,
     #[serde(skip)]
     history: HistorySetup,
+}
+
+impl SourceSetting {
+    /// `key`'s value `value`, from `origin`, else the default.
+    fn new(value: &setup::Stated, origin: Option<&Origin>) -> Self {
+        Self {
+            value: value.shown(),
+            layer: origin.map_or(Layer::Default, |origin| origin.layer),
+            name: origin.map(|origin| origin.name.clone()),
+        }
+    }
+
+    /// The default of the key at `index` of [`setup::KEYS`].
+    fn default_at(index: usize) -> Self {
+        Self::new(&HistorySetup::default().stated()[index], None)
+    }
+
+    fn default_repositories() -> Self {
+        Self::default_at(0)
+    }
+
+    fn default_provider() -> Self {
+        Self::default_at(1)
+    }
+
+    fn default_cache() -> Self {
+        Self::default_at(2)
+    }
+}
+
+impl<'de> Deserialize<'de> for SourceSetting {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let (value, layer, name) = SettingDocument::<Value>::deserialize(deserializer)?.agreed()?;
+        Ok(Self { value, layer, name })
+    }
+}
+
+/// A `config-show` document as written, before its history settings are checked.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ConfigurationDocument {
+    #[serde(deserialize_with = "supported_schema_version")]
+    schema_version: u32,
+    analysis: Analysis,
+    // A document an earlier release wrote shows none of these: each is then its default.
+    #[serde(default = "SourceSetting::default_repositories")]
+    repositories: SourceSetting,
+    #[serde(default = "SourceSetting::default_provider")]
+    provider: SourceSetting,
+    #[serde(default = "SourceSetting::default_cache")]
+    cache: SourceSetting,
+}
+
+impl<'de> Deserialize<'de> for Configuration {
+    /// A shown configuration, each history setting read as a settings file's would be, and
+    /// a default holding the default value.
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let document = ConfigurationDocument::deserialize(deserializer)?;
+        let defaults = HistorySetup::default().stated();
+        let mut stated = Vec::with_capacity(setup::KEYS.len());
+        let mut shown = Vec::with_capacity(setup::KEYS.len());
+        for ((key, setting), default) in setup::KEYS
+            .into_iter()
+            .zip([document.repositories, document.provider, document.cache])
+            .zip(defaults)
+        {
+            let value = setup::check(key, setting.value)
+                .map_err(|reason| serde::de::Error::custom(format!("{key} {reason}")))?;
+            if setting.layer == Layer::Default && value != default {
+                return Err(serde::de::Error::custom(format!(
+                    "{key} is shown as the default but is not the default"
+                )));
+            }
+            shown.push(SourceSetting {
+                value: value.shown(),
+                layer: setting.layer,
+                name: setting.name,
+            });
+            stated.push(value);
+        }
+        let [repositories, provider, cache]: [SourceSetting; 3] = shown
+            .try_into()
+            .map_err(|_| serde::de::Error::custom("three history settings"))?;
+        Ok(Self {
+            schema_version: document.schema_version,
+            analysis: document.analysis,
+            repositories,
+            provider,
+            cache,
+            saved: SavedAnalysis::default(),
+            history: setup::setup(stated),
+        })
+    }
 }
 
 /// A `schema_version` this release writes, refusing any other.
@@ -347,10 +463,38 @@ impl Configuration {
         &self.history
     }
 
-    /// One line per key: its path, its value, and the layer and name that stated it.
+    /// One line per key: its path, its value, and the layer and name that stated it; the
+    /// history settings' values as a settings file states them, in JSON.
     #[must_use]
     pub fn render_text(&self) -> String {
-        let analysis = &self.analysis;
+        let sources = setup::KEYS
+            .into_iter()
+            .zip([&self.repositories, &self.provider, &self.cache])
+            .map(|(key, setting)| {
+                let value = serde_json::to_string(&setting.value).unwrap_or_default();
+                line(key, &value, setting.layer, setting.name.as_ref())
+            });
+        self.analysis
+            .lines()
+            .into_iter()
+            .chain(sources)
+            .map(|line| line + "\n")
+            .collect()
+    }
+}
+
+/// `key = value (layer: name)`, or `(layer)` for a default.
+fn line(key: &str, value: &str, layer: Layer, name: Option<&String>) -> String {
+    match name {
+        Some(name) => format!("{key} = {value} ({}: {name})", layer.as_str()),
+        None => format!("{key} = {value} ({})", layer.as_str()),
+    }
+}
+
+impl Analysis {
+    /// Each key's line, as `config show` prints it.
+    fn lines(&self) -> Vec<String> {
+        let analysis = self;
         let lines = [
             (
                 "min_noise_ratio",
@@ -385,9 +529,8 @@ impl Configuration {
         ];
         lines
             .into_iter()
-            .map(|(key, value, layer, name)| match name {
-                Some(name) => format!("analysis.{key} = {value} ({}: {name})\n", layer.as_str()),
-                None => format!("analysis.{key} = {value} ({})\n", layer.as_str()),
+            .map(|(key, value, layer, name)| {
+                line(&format!("{SECTION}.{key}"), &value, layer, name.as_ref())
             })
             .collect()
     }
@@ -663,6 +806,18 @@ fn resolve_layers(
         },
     };
     let defaults = history::AnalysisSettings::default();
+    // Each history key as the layer that stated it gives it, else its default.
+    let shown = |index: usize| {
+        let key = setup::KEYS[index];
+        stated
+            .sources
+            .iter()
+            .find(|(value, _)| value.key() == key)
+            .map_or_else(
+                || SourceSetting::default_at(index),
+                |(value, origin)| SourceSetting::new(value, Some(origin)),
+            )
+    };
     Ok(Configuration {
         schema_version: SCHEMA_VERSION,
         analysis: Analysis {
@@ -675,6 +830,9 @@ fn resolve_layers(
             ),
             noise_floor_percent: number(Key::NoiseFloorPercent, defaults.noise_floor_percent),
         },
+        repositories: shown(0),
+        provider: shown(1),
+        cache: shown(2),
         saved,
         history: setup::setup(stated.sources.into_iter().map(|(value, _)| value)),
     })
@@ -1097,4 +1255,69 @@ pub fn user_config_directory(sources: &Sources) -> Option<PathBuf> {
     } else {
         home.join(".config")
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use serde_json::Value;
+
+    use super::{Configuration, Key, SECTION, Sources, resolve, setup};
+    use crate::history::HistorySetup;
+
+    /// Every key `resolve` accepts, by its dotted path.
+    fn accepted() -> BTreeSet<String> {
+        Key::ALL
+            .iter()
+            .map(|key| format!("{SECTION}.{}", key.name()))
+            .chain(setup::KEYS.iter().map(|key| (*key).to_owned()))
+            .collect()
+    }
+
+    /// `config show` prints every setting the configuration accepts, in its JSON and its
+    /// text, each with its value and where it came from, and nothing else: a key added to
+    /// what is accepted and left out of what is shown fails here.
+    #[test]
+    fn config_show_shows_every_setting_the_configuration_accepts() {
+        let directory = std::env::temp_dir();
+        let shown = resolve(&Sources::new(&directory)).expect("resolved");
+        let json = serde_json::to_value(&shown).expect("JSON");
+        let mut in_json = BTreeSet::new();
+        for (key, value) in json.as_object().expect("an object") {
+            match (key.as_str(), value) {
+                ("schema_version", _) => {}
+                (SECTION, Value::Object(section)) => {
+                    for (inner, setting) in section {
+                        assert!(setting.get("layer").is_some(), "{inner} names its layer");
+                        in_json.insert(format!("{SECTION}.{inner}"));
+                    }
+                }
+                (key, setting) => {
+                    assert!(
+                        setting.get("value").is_some() && setting.get("layer").is_some(),
+                        "{key} shows its value and layer: {setting}"
+                    );
+                    in_json.insert(key.to_owned());
+                }
+            }
+        }
+        assert_eq!(in_json, accepted(), "the JSON shows every setting");
+        let in_text: BTreeSet<String> = shown
+            .render_text()
+            .lines()
+            .map(|line| line.split(" = ").next().unwrap_or_default().to_owned())
+            .collect();
+        assert_eq!(in_text, accepted(), "the text shows every setting");
+        // Every history setting is one of the keys, in their order.
+        let keys: Vec<&str> = HistorySetup::default()
+            .stated()
+            .iter()
+            .map(setup::Stated::key)
+            .collect();
+        assert_eq!(keys, setup::KEYS);
+        // What is shown reads back as what was resolved.
+        let read: Configuration = serde_json::from_value(json).expect("read back");
+        assert_eq!(read.history(), shown.history());
+    }
 }

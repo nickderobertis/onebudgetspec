@@ -433,7 +433,8 @@ and the flag, variable or file that set it. `ONEBUDGETSPEC_RESULT`, `_BUDGET_ID`
 `onebudgetspec config show` prints every key, its value and where it came from (`--json`:
 the `config-show` root, each key `{value, layer, name?}`, `layer` one of `flag`,
 `environment`, `project`, `user` and `default`, and `name` the flag's path, the variable or
-the file's name):
+the file's name). `repositories`, `provider` and `cache` are shown as a settings file states
+them, every default written out, in JSON:
 
 ```text
 analysis.min_noise_ratio = 4 (project: onebudgetspec.yaml)
@@ -441,6 +442,9 @@ analysis.confidence = 0.997 (default)
 analysis.min_measurements = 8 (flag: analysis.min_measurements)
 analysis.min_measurements_after = 3 (default)
 analysis.noise_floor_percent = 1 (default)
+repositories = [] (default)
+provider = ["onebudgetspec-provider"] (default)
+cache = {"from":"host"} (default)
 ```
 
 The `analysis` section holds the numbers a repository's budget history is judged by. They

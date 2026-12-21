@@ -6,7 +6,7 @@
 use std::path::PathBuf;
 
 use serde::Deserialize;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use super::cache::Program;
 use super::provider::DEFAULT_PROVIDER;
@@ -210,6 +210,55 @@ impl Stated {
             Self::Provider(_) => "provider",
             Self::Cache(_) => "cache",
         }
+    }
+}
+
+impl Stated {
+    /// This value as a settings file states it, every default written out: what `config
+    /// show` prints, and what [`check`] reads back as this value.
+    pub(crate) fn shown(&self) -> Value {
+        let program = |command: &Program| {
+            std::iter::once(command.program())
+                .chain(command.arguments().iter().map(String::as_str))
+                .map(str::to_owned)
+                .collect::<Vec<String>>()
+        };
+        match self {
+            Self::Repositories(units) => Value::Array(
+                units
+                    .iter()
+                    .map(|unit| {
+                        let measurements = match &unit.measurements {
+                            Measurements::Ci { history, artifact } => {
+                                json!({"from": "ci", "history": history, "artifact": artifact})
+                            }
+                            Measurements::Folder { path } => {
+                                json!({"from": "folder", "path": path.to_string_lossy()})
+                            }
+                        };
+                        json!({
+                            "repository": unit.repository,
+                            "base_ref": unit.base_ref,
+                            "measurements": measurements,
+                        })
+                    })
+                    .collect(),
+            ),
+            Self::Provider(command) => json!(program(command)),
+            Self::Cache(CacheChoice::Host) => json!({"from": "host"}),
+            Self::Cache(CacheChoice::Program { command }) => json!({"command": program(command)}),
+        }
+    }
+}
+
+impl HistorySetup {
+    /// Each key's value, in [`KEYS`] order.
+    pub(crate) fn stated(&self) -> [Stated; 3] {
+        [
+            Stated::Repositories(self.repositories.clone()),
+            Stated::Provider(self.provider.clone()),
+            Stated::Cache(self.cache.clone()),
+        ]
     }
 }
 

@@ -2,7 +2,7 @@
 // Do not edit: re-run the generator. The client validates every report against these.
 
 /** The version of the schema bundle these types were generated from. */
-export const SCHEMA_BUNDLE_VERSION = 8;
+export const SCHEMA_BUNDLE_VERSION = 9;
 
 /** Every root the schema bundle carries, which the client requires of one. */
 export const BUNDLE_ROOTS: readonly string[] = [
@@ -3763,12 +3763,66 @@ export const reportSchemas = {
         required: ["value", "layer"],
         type: "object",
       },
+      SourceSetting: {
+        additionalProperties: false,
+        description:
+          "A resolved `repositories`, `provider` or `cache`: its value as a settings file states it,\nevery default written out, its layer, and what stated it, as a `Setting` holds them.",
+        not: {
+          anyOf: [
+            {
+              properties: { layer: { const: "default" }, name: { type: "string" } },
+              required: ["layer", "name"],
+              type: "object",
+            },
+            {
+              not: {
+                properties: { name: { minLength: 1, type: "string" } },
+                required: ["name"],
+                type: "object",
+              },
+              properties: { layer: { not: { const: "default" } } },
+              required: ["layer"],
+              type: "object",
+            },
+          ],
+        },
+        properties: {
+          layer: { $ref: "#/$defs/Layer", description: "The layer it came from." },
+          name: {
+            description:
+              "The flag's path, the variable or the file's name, never a directory; absent for a\ndefault.",
+            type: ["string", "null"],
+          },
+          value: {
+            description:
+              "The value in force, as `repositories`, `provider` or `cache` is written in a settings\nfile.",
+          },
+        },
+        required: ["value", "layer"],
+        type: "object",
+      },
     },
     $schema: "https://json-schema.org/draft/2020-12/schema",
     additionalProperties: false,
     description: "Every setting in force, as `config show` prints it.",
     properties: {
       analysis: { $ref: "#/$defs/Analysis", description: "The numbers history is judged by." },
+      cache: {
+        $ref: "#/$defs/SourceSetting",
+        default: { layer: "default", value: { from: "host" } },
+        description: "The cache every program of a host shares.",
+      },
+      provider: {
+        $ref: "#/$defs/SourceSetting",
+        default: { layer: "default", value: ["onebudgetspec-provider"] },
+        description: "The program that answers version control and CI questions.",
+      },
+      repositories: {
+        $ref: "#/$defs/SourceSetting",
+        default: { layer: "default", value: [] },
+        description:
+          "The repositories whose history is read; empty for the repository of the working\ndirectory alone.",
+      },
       schema_version: { const: 1, description: "Always `1`.", type: "integer" },
     },
     required: ["schema_version", "analysis"],

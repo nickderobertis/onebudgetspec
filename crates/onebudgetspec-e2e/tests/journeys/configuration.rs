@@ -399,7 +399,66 @@ fn config_show_text_names_each_key_its_value_and_where_it_came_from() {
          analysis.confidence = 0.95 (flag: analysis.confidence)\n\
          analysis.min_measurements = 6 (user: config.yaml)\n\
          analysis.min_measurements_after = 3 (default)\n\
-         analysis.noise_floor_percent = 2 (environment: ONEBUDGETSPEC_ANALYSIS__NOISE_FLOOR_PERCENT)\n"
+         analysis.noise_floor_percent = 2 (environment: ONEBUDGETSPEC_ANALYSIS__NOISE_FLOOR_PERCENT)\n\
+         repositories = [] (default)\n\
+         provider = [\"onebudgetspec-provider\"] (default)\n\
+         cache = {\"from\":\"host\"} (default)\n"
+    );
+}
+
+#[test]
+fn config_show_names_where_history_comes_from_its_value_and_its_layer() {
+    let layers = Layers::new();
+    layers.project(
+        "repositories:\n  - repository: example.test/owner/widgets\n  - repository: example.test/owner/quiet\n    base_ref: trunk\n    measurements: {from: folder, path: results}\n",
+    );
+    layers.user("cache: {command: [user-cache]}\n");
+    let sets = vec!["provider=[my-provider, --verbose]".to_owned()];
+    let extra = [(
+        "ONEBUDGETSPEC_CACHE".to_owned(),
+        "{command: [shared-cache, --flag]}".to_owned(),
+    )];
+    // The JSON, which the library resolves alike, holds each with its layer and source.
+    layers.show(&sets, None, &extra);
+    let mut args: Vec<String> = vec!["config".into(), "show".into(), "--json".into()];
+    args.extend(sets.iter().map(|set| format!("--set={set}")));
+    let shown = layers.run(&args, &extra).json();
+    assert_eq!(
+        shown["repositories"],
+        json!({
+            "value": [
+                {"repository": "example.test/owner/widgets", "base_ref": "main",
+                 "measurements": {"from": "ci", "history": "budget-history", "artifact": "budget-results"}},
+                {"repository": "example.test/owner/quiet", "base_ref": "trunk",
+                 "measurements": {"from": "folder", "path": "results"}},
+            ],
+            "layer": "project",
+            "name": "onebudgetspec.yaml",
+        })
+    );
+    assert_eq!(
+        shown["provider"],
+        json!({"value": ["my-provider", "--verbose"], "layer": "flag", "name": "provider"})
+    );
+    assert_eq!(
+        shown["cache"],
+        json!({"value": {"command": ["shared-cache", "--flag"]}, "layer": "environment", "name": "ONEBUDGETSPEC_CACHE"})
+    );
+
+    // The text says the same, one line apiece; with the variable gone, the user file's
+    // cache is the one in force.
+    let mut args: Vec<String> = vec!["config".into(), "show".into()];
+    args.extend(sets.iter().map(|set| format!("--set={set}")));
+    let run = layers.run(&args, &[]);
+    run.expect_status(0);
+    let lines: Vec<&str> = run.stdout.lines().skip(5).collect();
+    assert_eq!(
+        lines,
+        [
+            "repositories = [{\"base_ref\":\"main\",\"measurements\":{\"artifact\":\"budget-results\",\"from\":\"ci\",\"history\":\"budget-history\"},\"repository\":\"example.test/owner/widgets\"},{\"base_ref\":\"trunk\",\"measurements\":{\"from\":\"folder\",\"path\":\"results\"},\"repository\":\"example.test/owner/quiet\"}] (project: onebudgetspec.yaml)",
+            "provider = [\"my-provider\",\"--verbose\"] (flag: provider)",
+            "cache = {\"command\":[\"user-cache\"]} (user: config.yaml)",
+        ]
     );
 }
 

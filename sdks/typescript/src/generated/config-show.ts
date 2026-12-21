@@ -6,6 +6,9 @@
  */
 export interface ConfigShow {
   analysis: Analysis;
+  cache?: SourceSetting;
+  provider?: SourceSetting1;
+  repositories?: SourceSetting2;
   /**
    * Always `1`.
    */
@@ -114,4 +117,62 @@ export interface Setting2 {
    * The value in force.
    */
   value: number;
+}
+/**
+ * The cache every program of a host shares.
+ */
+export interface SourceSetting {
+  /**
+   * The layer it came from.
+   */
+  layer: "flag" | "environment" | "project" | "user" | "default";
+  /**
+   * The flag's path, the variable or the file's name, never a directory; absent for a
+   * default.
+   */
+  name?: string | null;
+  /**
+   * The value in force, as `repositories`, `provider` or `cache` is written in a settings
+   * file.
+   */
+  value: unknown;
+}
+/**
+ * The program that answers version control and CI questions.
+ */
+export interface SourceSetting1 {
+  /**
+   * The layer it came from.
+   */
+  layer: "flag" | "environment" | "project" | "user" | "default";
+  /**
+   * The flag's path, the variable or the file's name, never a directory; absent for a
+   * default.
+   */
+  name?: string | null;
+  /**
+   * The value in force, as `repositories`, `provider` or `cache` is written in a settings
+   * file.
+   */
+  value: unknown;
+}
+/**
+ * The repositories whose history is read; empty for the repository of the working
+ * directory alone.
+ */
+export interface SourceSetting2 {
+  /**
+   * The layer it came from.
+   */
+  layer: "flag" | "environment" | "project" | "user" | "default";
+  /**
+   * The flag's path, the variable or the file's name, never a directory; absent for a
+   * default.
+   */
+  name?: string | null;
+  /**
+   * The value in force, as `repositories`, `provider` or `cache` is written in a settings
+   * file.
+   */
+  value: unknown;
 }

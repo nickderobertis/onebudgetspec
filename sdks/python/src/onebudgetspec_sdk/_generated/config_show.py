@@ -4,7 +4,7 @@
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 from typing_extensions import TypeAliasType
@@ -36,6 +36,31 @@ class Setting(BaseModel):
     value: float
     """
     The value in force.
+    """
+
+
+class SourceSetting(BaseModel):
+    """
+    A resolved `repositories`, `provider` or `cache`: its value as a settings file states it,
+    every default written out, its layer, and what stated it, as a `Setting` holds them.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    layer: Layer
+    """
+    The layer it came from.
+    """
+    name: str | None = None
+    """
+    The flag's path, the variable or the file's name, never a directory; absent for a
+    default.
+    """
+    value: Any
+    """
+    The value in force, as `repositories`, `provider` or `cache` is written in a settings
+    file.
     """
 
 
@@ -108,6 +133,23 @@ class ConfigShow(BaseModel):
     analysis: Analysis
     """
     The numbers history is judged by.
+    """
+    cache: SourceSetting = Field(
+        {"layer": "default", "value": {"from": "host"}}, validate_default=True
+    )
+    """
+    The cache every program of a host shares.
+    """
+    provider: SourceSetting = Field(
+        {"layer": "default", "value": ["onebudgetspec-provider"]}, validate_default=True
+    )
+    """
+    The program that answers version control and CI questions.
+    """
+    repositories: SourceSetting = Field({"layer": "default", "value": []}, validate_default=True)
+    """
+    The repositories whose history is read; empty for the repository of the working
+    directory alone.
     """
     schema_version: Literal[1]
     """
