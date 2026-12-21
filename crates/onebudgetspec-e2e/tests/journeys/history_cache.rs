@@ -180,7 +180,8 @@ fn derived_file(setup: &Setup) -> std::path::PathBuf {
 /// The derived file `current`, each time changed in one way that leaves it JSON of the
 /// right shape but not one this cache could have written: another layout, runs or budgets
 /// out of order, a run beyond the commits, a reading out of order, a limit that is not a
-/// number, and a declaration of another budget.
+/// number, a declaration of another budget, and a compact history of another repository or
+/// branch.
 fn semantic_damages(current: &Value) -> Vec<Value> {
     let changed = |change: &dyn Fn(&mut Value)| {
         let mut damaged = current.clone();
@@ -203,6 +204,12 @@ fn semantic_damages(current: &Value) -> Vec<Value> {
             file["budgets"][0]["versions"][0]["threshold"] = json!(0x7ff8_0000_0000_0000_u64);
         }),
         changed(&|file| file["budgets"][0]["versions"][0]["listed"]["id"] = json!("another")),
+        // The compact history it carries is of another repository, then another branch.
+        changed(&|file| {
+            assert!(file["pack"].is_object(), "it carries a compact history");
+            file["repository"] = json!("another/repository");
+        }),
+        changed(&|file| file["base_ref"] = json!("another-branch")),
     ]
 }
 

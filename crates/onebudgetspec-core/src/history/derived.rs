@@ -354,10 +354,16 @@ impl Held {
 
     /// What a derived file holds, when it is of this layout, was built from exactly
     /// `built_from` and holds together; `None` for one that is missing, unreadable, of
-    /// another layout or behind, or whose parts disagree.
+    /// another layout or behind, or whose parts disagree, its compact history among them.
     pub(super) fn from_file(bytes: &[u8], built_from: &[String]) -> Option<Self> {
         let file: DerivedFile = serde_json::from_slice(bytes).ok()?;
         if file.layout != LAYOUT || file.built_from != built_from {
+            return None;
+        }
+        // The compact history it carries is of its own repository and base branch.
+        if file.pack.as_ref().is_some_and(|pack| {
+            pack.repository() != file.repository || pack.base_ref() != file.base_ref
+        }) {
             return None;
         }
         let commits: Vec<Commit> = file.commits.into_iter().map(CommitDoc::commit).collect();
