@@ -370,7 +370,8 @@ standing comment adds a collapsed *Flags on earlier heads* section after Details
 | 0 | every selected budget is within |
 | 1 | at least one is over, and none errored |
 | 2 | the invocation or a file is invalid; nothing was run (the reason is on stderr) |
-| 3 | at least one measurement errored (its reason is that result's `error`, in the report), or the report could not be written or the `--save-results` file could not be saved (that reason is on stderr) |
+| 3 | at least one measurement errored (its reason is that result's `error`, in the report), or the report could not be written, the `--save-results` file could not be saved or the `--record` run could not be recorded, or `history refresh` could not fetch (that reason is on stderr) |
+| 4 | `--when-load-below` waited as long as `--wait-at-most` allows and the load never fell; nothing was measured or recorded (the load is on stderr) |
 
 The npm launcher adds three of its own, each with the reason on stderr: `64` on a platform
 no carrier is published for (Intel macOS among them, said so by name), `69` when the carrier package is missing or its binary
