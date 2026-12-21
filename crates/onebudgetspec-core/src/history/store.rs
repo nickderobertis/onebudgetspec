@@ -224,8 +224,8 @@ pub struct Refreshed {
 }
 
 /// Look for newer results of each of `units` and store them, then hold each one's derived
-/// file current. A change asked about by [`change_result`] that has no result yet is looked for
-/// again here.
+/// file current. A change asked about by [`change_result`] or [`held_change_result`] that has
+/// no result yet, or whose result measured nothing, is looked for again here.
 ///
 /// # Errors
 /// When the provider or the cache fails; what was stored before stays.
@@ -334,7 +334,12 @@ pub fn held_change_result(
     {
         if let Some(entry) = run_entry(&listing, head_sha) {
             let bundle = reader.whole(&entry.key, reader.entry(&entry.key)?)?;
-            return reader.run_of(&entry.key, head_sha, &bundle).map(Some);
+            let run = reader.run_of(&entry.key, head_sha, &bundle)?;
+            if !measured_anything(&run) {
+                // A later attempt may measure it: the next refresh looks again.
+                reader.remember(head_sha)?;
+            }
+            return Ok(Some(run));
         }
         reader.remember(head_sha)?;
         return Ok(None);
@@ -355,6 +360,15 @@ pub fn refreshed_at(store: &Store, unit: &Unit) -> Result<Option<DateTime<Utc>>,
         Measurements::Ci { history, .. } => reader.listing(history)?.and_then(|l| l.made_at),
         Measurements::Folder { .. } => reader.commits()?.and_then(|c| c.made_at),
     })
+}
+
+/// Whether `run` holds a value for any budget.
+fn measured_anything(run: &MeasuredRun) -> bool {
+    run.run
+        .results
+        .results
+        .iter()
+        .any(|result| result.actual.is_some())
 }
 
 /// A unit that names something a provider can be asked about, or why not.
@@ -778,11 +792,16 @@ impl Reader<'_> {
         let mut found = Vec::new();
         let mut waiting = Vec::new();
         for head_sha in pending.changes {
-            // Found only once its result reads as a valid run of that commit.
+            // Found only once its result reads as a valid run of that commit that measured
+            // something: one that measured nothing is looked for again, as a later attempt
+            // may.
             let run = run_entry(&listing, &head_sha)
                 .map(|entry| {
                     let bundle = self.whole(&entry.key, self.entry(&entry.key)?)?;
-                    Ok::<_, HistoryError>(self.run_of(&entry.key, &head_sha, &bundle).is_ok())
+                    Ok::<_, HistoryError>(
+                        self.run_of(&entry.key, &head_sha, &bundle)
+                            .is_ok_and(|run| measured_anything(&run)),
+                    )
                 })
                 .transpose()?;
             if run == Some(true) {

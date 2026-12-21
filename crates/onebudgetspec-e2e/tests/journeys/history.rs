@@ -154,7 +154,11 @@ fn sets(question: &Value) -> Vec<String> {
 
 /// Write the user file a question gives, else remove any; where the fixture reads it.
 fn user_file(fixture: &FixtureReader, question: &Value) {
-    let path = fixture.path().join("xdg").join("onebudgetspec").join("config.yaml");
+    let path = fixture
+        .path()
+        .join("xdg")
+        .join("onebudgetspec")
+        .join("config.yaml");
     match question["user_file"].as_str() {
         Some(text) => {
             fs::create_dir_all(path.parent().expect("a directory")).expect("made");

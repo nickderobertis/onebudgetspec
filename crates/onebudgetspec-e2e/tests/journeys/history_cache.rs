@@ -1148,3 +1148,174 @@ fn a_host_cache_that_cannot_be_written_is_named_by_its_directory() {
     names_the_unwritable_cache(&setup, &refresh(&setup, &["--unit", REPOSITORY]));
     assert_eq!(ops(&requests_since(&host, before)), ["entries"]);
 }
+
+/// Save a results entry of the fixture's widgets under `key`, holding `run`, newest first.
+fn save_result(fixture: &onebudgetspec_e2e::history::FixtureReader, key: &str, run: &Value) {
+    let state = fixture.host().join("widgets");
+    let directory = state.join("files").join(key);
+    fs::create_dir_all(&directory).expect("the entry's directory");
+    fs::write(
+        directory.join(RUN_FILE),
+        serde_json::to_vec(run).expect("JSON"),
+    )
+    .expect("written");
+    let listing = state.join("artifacts").join(format!("{RESULTS}.json"));
+    let mut entries: Vec<Value> =
+        serde_json::from_slice(&fs::read(&listing).expect("a listing")).expect("JSON");
+    entries.insert(
+        0,
+        json!({"key": key, "ref": "feature/later", "head_sha": run["head_sha"],
+               "created_at": "2026-01-04T00:00:00Z", "expired": false}),
+    );
+    fs::write(listing, serde_json::to_vec(&entries).expect("JSON")).expect("written");
+}
+
+fn ask_fixture(fixture: &onebudgetspec_e2e::history::FixtureReader, args: &[&str]) -> Run {
+    let environment = fixture.environment();
+    let environment: Vec<(&str, &str)> = environment
+        .iter()
+        .map(|(name, value)| (name.as_str(), value.as_str()))
+        .collect();
+    let run = run_in(fixture.path(), args, &environment);
+    assert_eq!(run.status, 0, "{args:?}: {}", run.stderr);
+    run
+}
+
+/// On a filled cache no question sends a provider request, from the binary or from another
+/// program reading the same cache through the library.
+#[test]
+fn a_filled_cache_answers_every_question_asking_nothing_from_any_program() {
+    use onebudgetspec_core::config::Sources;
+    use onebudgetspec_e2e::history::{FixtureReader, PULL_HEAD, WIDGETS};
+    let fixture = FixtureReader::new();
+    ask_fixture(&fixture, &["history", "refresh"]);
+    ask_fixture(
+        &fixture,
+        &[
+            "history", "change", "pull/7", "--unit", WIDGETS, "--head", PULL_HEAD,
+        ],
+    );
+    let filled = fixture.requests();
+    let out = fixture.path().join("export");
+    let out = out.to_string_lossy();
+    let change = format!("{WIDGETS}:pull/7:{PULL_HEAD}");
+    let window = ["--since", "2026-01-01", "--until", "2026-01-04"];
+    for question in [
+        vec!["history", "list"],
+        vec!["history", "tree", "--unit", WIDGETS],
+        vec!["history", "budget", "build-seconds", "--unit", WIDGETS],
+        vec!["history", "shifts"],
+        vec![
+            "history", "change", "pull/7", "--unit", WIDGETS, "--head", PULL_HEAD,
+        ],
+        vec!["history", "export", "--out", &out, "--change", &change],
+        vec!["config", "show", "--unit", WIDGETS],
+    ] {
+        let mut args = question.clone();
+        if question[0] == "history" && !["change", "export"].contains(&question[1]) {
+            args.extend(window);
+        }
+        ask_fixture(&fixture, &args);
+        assert_eq!(
+            fixture.requests(),
+            filled,
+            "{question:?} asked the provider"
+        );
+    }
+    // Another program, through the library.
+    let mut sources = Sources::new(fixture.path());
+    sources.environment = fixture.environment();
+    let configuration = config::resolve(&sources).expect("resolved");
+    let store = history::Store::open(
+        configuration.history(),
+        &sources.environment,
+        fixture.path(),
+    )
+    .expect("a store");
+    let reader = history::Reader::new(&store, &sources, configuration.history());
+    history::list(&reader, &history::ListQuery::new()).expect("listed");
+    history::tree(&reader, &history::TreeQuery::new(WIDGETS)).expect("a tree");
+    history::budget(
+        &reader,
+        &history::BudgetQuery::new(WIDGETS, "build-seconds"),
+    )
+    .expect("a budget");
+    history::shifts(&reader, &history::ShiftsQuery::new()).expect("shifts");
+    let change = history::ChangeQuery::new("pull/7").head(PULL_HEAD);
+    history::query::change(&reader, &history::ChangeRowsQuery::new(WIDGETS, change))
+        .expect("a change");
+    assert_eq!(
+        fixture.requests(),
+        filled,
+        "another program asked the provider"
+    );
+}
+
+/// A change first answered `pending`, then `unmeasured`, is answered with its result after a
+/// refresh that follows each result's arrival, and not before.
+#[test]
+fn a_pending_or_unmeasured_change_has_its_result_after_a_refresh_that_follows_it() {
+    use onebudgetspec_e2e::history::{FixtureReader, PULL_HEAD, WIDGETS};
+    let fixture = FixtureReader::new();
+    let head = "5555555555555555555555555555555555555555";
+    let ask_change = || {
+        ask_fixture(
+            &fixture,
+            &[
+                "history", "change", "pull/5", "--unit", WIDGETS, "--head", head, "--json",
+            ],
+        )
+        .json()
+    };
+    assert_eq!(ask_change()["state"], "pending");
+    let saved: Value = serde_json::from_slice(
+        &fs::read(
+            fixture
+                .host()
+                .join("widgets/files/results-pull-7")
+                .join(RUN_FILE),
+        )
+        .expect("the pull request's result"),
+    )
+    .expect("JSON");
+    // Its first result measured nothing.
+    let mut failed = saved.clone();
+    failed["head_sha"] = json!(head);
+    failed["run_id"] = json!("pull-5-first");
+    failed["attempt"] = json!(1);
+    for result in failed["results"]["results"]
+        .as_array_mut()
+        .expect("results")
+    {
+        result["actual"] = Value::Null;
+        result["headroom"] = Value::Null;
+        result["headroom_percent"] = Value::Null;
+        result["verdict"] = json!("error");
+        result["error"] = json!("the runner was lost");
+    }
+    save_result(&fixture, "results-pull-5-first", &failed);
+    assert_eq!(ask_change()["state"], "pending", "not before a refresh");
+    ask_fixture(&fixture, &["history", "refresh"]);
+    assert_eq!(ask_change()["state"], "unmeasured");
+    // A second attempt measured it.
+    let mut measured = saved;
+    measured["head_sha"] = json!(head);
+    measured["run_id"] = json!("pull-5-second");
+    measured["attempt"] = json!(2);
+    save_result(&fixture, "results-pull-5-second", &measured);
+    assert_eq!(ask_change()["state"], "unmeasured", "not before a refresh");
+    ask_fixture(&fixture, &["history", "refresh"]);
+    let answered = ask_change();
+    assert_eq!(answered["state"], "measured", "{answered}");
+    let pulled = ask_fixture(
+        &fixture,
+        &[
+            "history", "change", "pull/7", "--unit", WIDGETS, "--head", PULL_HEAD, "--json",
+        ],
+    )
+    .json();
+    assert_eq!(
+        answered["rows"], pulled["rows"],
+        "the same result judged alike"
+    );
+}
