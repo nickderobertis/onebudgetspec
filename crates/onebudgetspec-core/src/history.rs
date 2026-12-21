@@ -990,11 +990,15 @@ fn replays(before: &Taken, after: &Taken) -> bool {
 /// The commits after base position `older` up to and including `newer`, newest first in
 /// `base`.
 fn between(base: &Base, older: Option<usize>, newer: usize) -> Suspects {
-    let end = older.unwrap_or(newer + 1);
-    let total = end - newer;
+    // Positions out of commit order, or past the branch, suspect nothing rather than panic.
+    let end = older.unwrap_or(newer + 1).min(base.commits.len());
+    let total = end.saturating_sub(newer);
     let listed = newer..(newer + total.min(SUSPECTS_LISTED));
     Suspects {
-        commits: listed.rev().map(|at| base.commits[at].clone()).collect(),
+        commits: listed
+            .rev()
+            .filter_map(|at| base.commits.get(at).cloned())
+            .collect(),
         total: u32::try_from(total).unwrap_or(u32::MAX),
         span: None,
     }
@@ -1384,7 +1388,17 @@ impl Timing<'_> {
             .rev()
             .find(|at| matches!(stretch.points[*at].reading, Reading::Value { .. }))
             .map(|at| self.positions[at]);
-        let suspects = between(self.base, older, self.positions[point]);
+        // Points of a budget that is not commit related are in measurement order, which
+        // need not be commit order, and it names no commit anyway.
+        let suspects = if self.commit_related {
+            between(self.base, older, self.positions[point])
+        } else {
+            Suspects {
+                commits: Vec::new(),
+                total: 0,
+                span: None,
+            }
+        };
         let at = stretch.points[point].at();
         (self.begins(older, self.positions[point], at), suspects)
     }
@@ -1552,4 +1566,36 @@ fn completed(run: &BudgetRun) -> DateTime<Utc> {
     chrono::DateTime::parse_from_rfc3339(&run.completed_at)
         .map(|time| time.with_timezone(&Utc))
         .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Base, Commit, between};
+    use chrono::{DateTime, Utc};
+
+    fn base() -> Base {
+        let commits = (0..4)
+            .map(|at| Commit::new(format!("c{at}"), "", "", DateTime::<Utc>::UNIX_EPOCH))
+            .collect();
+        Base::new("owner/repo", "main", commits)
+    }
+
+    #[test]
+    fn between_names_the_commits_after_older_up_to_newer() {
+        let found = between(&base(), Some(3), 1);
+        let shas: Vec<&str> = found.commits.iter().map(|c| c.sha.as_str()).collect();
+        assert_eq!(shas, vec!["c2", "c1"]);
+        assert_eq!(found.total, 2);
+    }
+
+    #[test]
+    fn between_positions_out_of_commit_order_suspect_nothing() {
+        // Measurement order can put a newer commit before an older one.
+        let found = between(&base(), Some(1), 3);
+        assert!(found.commits.is_empty());
+        assert_eq!(found.total, 0);
+        let past = between(&base(), None, 9);
+        assert!(past.commits.is_empty());
+        assert_eq!(past.total, 0);
+    }
 }

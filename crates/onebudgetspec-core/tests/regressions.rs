@@ -1356,3 +1356,40 @@ fn a_stretch_spans_its_commits_times_or_for_a_budget_commits_do_not_cause_its_me
         }
     }
 }
+
+#[test]
+fn a_budget_only_the_current_run_holds_is_judged_and_has_no_row() {
+    let mut scenario = Scenario::new(101, 120);
+    scenario.budgets.push(budget("held", Vec::new()));
+    scenario.budgets.push(budget("added", Vec::new()));
+    let mut generated = scenario.generate();
+    let current = generated.runs.pop().unwrap();
+    generated.measured.pop();
+    for run in &mut generated.runs {
+        run.run.catalog.retain(|listed| listed.id != "added");
+        run.run
+            .results
+            .results
+            .retain(|result| result.id != "added");
+    }
+    let history = analyse(
+        &generated.base,
+        &generated.saved(),
+        Some(&current),
+        &AnalysisSettings::default(),
+    );
+    let added = history.budget("budgets.yaml", "added").unwrap();
+    assert!(added.stretches.is_empty() && added.newest().is_none());
+    assert!(!added.declared());
+    let Standing::Unjudged { reason } = &added.current.as_ref().unwrap().standing else {
+        panic!("{:?}", added.current);
+    };
+    assert!(!reason.is_empty());
+    let window = week(&generated);
+    assert!(row(&history, UNIT, "budgets.yaml", "added", &window).is_none());
+    let shown = overview(&history, UNIT, &window);
+    let ids: Vec<&str> = shown.rows.iter().map(|row| row.id.as_str()).collect();
+    assert_eq!(ids, vec!["held"]);
+    assert_eq!(shown.totals.budgets, 1);
+    assert!(row(&history, UNIT, "budgets.yaml", "held", &window).is_some());
+}
