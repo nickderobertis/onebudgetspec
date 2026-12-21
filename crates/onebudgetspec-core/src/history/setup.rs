@@ -1,16 +1,7 @@
 //! Where history comes from, as the configuration states it: the `repositories` whose
 //! history is read and where each one's measurements are saved, the `provider` program that
 //! answers version control and CI questions, and the `cache` every program of a host shares.
-//!
-//! ```yaml
-//! repositories:                       # default: the repository of the working directory
-//!   - repository: github.com/owner/name
-//!     base_ref: main                  # default main
-//!     measurements: {from: ci, history: budget-history, artifact: budget-results}   # the default
-//!   # measurements: {from: folder, path: /srv/budget-results} # a single quiet host
-//! provider: [onebudgetspec-provider]
-//! cache: {from: host}                 # the default; or {command: [my-cache, --flag]}
-//! ```
+//! Each default is declared here.
 
 use std::path::PathBuf;
 
@@ -54,6 +45,7 @@ impl Default for Measurements {
     }
 }
 
+// llmlint: ignore-block[invalid_states_unrepresentable] A repository and a branch are whatever the provider and the saved runs name them, opaque strings to this library; the configuration refuses an empty one, and `refresh`, `held` and `change_result` refuse a unit naming one before asking anything.
 /// One repository whose history is read: a *unit*.
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -65,8 +57,31 @@ pub struct Unit {
     /// Where its measurements are saved.
     pub measurements: Measurements,
 }
+// llmlint: ignore-end[invalid_states_unrepresentable]
 
 impl Unit {
+    /// Why this unit names nothing a provider can be asked about: an empty repository,
+    /// branch, artifact or folder; `None` when it names each.
+    #[must_use]
+    pub fn problem(&self) -> Option<String> {
+        let empty = |text: &str| text.trim().is_empty();
+        if empty(&self.repository) {
+            return Some("a unit names an empty repository".into());
+        }
+        if empty(&self.base_ref) {
+            return Some(format!("{} names an empty base branch", self.repository));
+        }
+        match &self.measurements {
+            Measurements::Ci { history, artifact } if empty(history) || empty(artifact) => {
+                Some(format!("{} names an empty artifact", self.repository))
+            }
+            Measurements::Folder { path } if path.as_os_str().is_empty() => {
+                Some(format!("{} names an empty folder", self.repository))
+            }
+            _ => None,
+        }
+    }
+
     /// `repository`, on [`DEFAULT_BASE_REF`], its measurements saved by its CI.
     #[must_use]
     pub fn new(repository: impl Into<String>) -> Self {
@@ -154,12 +169,23 @@ enum MeasurementsDocument {
 
 /// `{from: host}` or `{command: [...]}`, and nothing else.
 #[derive(Deserialize)]
+#[serde(untagged)]
+enum CacheDocument {
+    Host(HostDocument),
+    Program(ProgramDocument),
+}
+
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct CacheDocument {
-    #[serde(default)]
-    from: Option<HostOnly>,
-    #[serde(default)]
-    command: Option<Vec<String>>,
+struct HostDocument {
+    #[serde(rename = "from")]
+    _from: HostOnly,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProgramDocument {
+    command: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -244,12 +270,11 @@ pub(crate) fn check(key: &str, value: Value) -> Result<Stated, String> {
         "cache" => {
             let neither = || "is neither {from: host} nor {command: [program, ...]}".to_owned();
             let document: CacheDocument = serde_json::from_value(value).map_err(|_| neither())?;
-            match (document.from, document.command) {
-                (Some(HostOnly::Host), None) => Ok(Stated::Cache(CacheChoice::Host)),
-                (None, Some(command)) => Program::new(command)
+            match document {
+                CacheDocument::Host(_) => Ok(Stated::Cache(CacheChoice::Host)),
+                CacheDocument::Program(ProgramDocument { command }) => Program::new(command)
                     .map(|command| Stated::Cache(CacheChoice::Program { command }))
                     .ok_or_else(|| "names no program in its command".into()),
-                _ => Err(neither()),
             }
         }
         _ => Err("is not a setting".into()),

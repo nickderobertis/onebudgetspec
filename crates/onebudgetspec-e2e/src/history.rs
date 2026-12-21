@@ -232,9 +232,9 @@ impl Host {
             .count()
     }
 
-    /// Whether a request of `op` is being held now.
+    /// Whether a request of `op` has been held, answered since or not.
     #[must_use]
-    pub fn holding(&self, op: &str) -> bool {
+    pub fn held_any(&self, op: &str) -> bool {
         self.log().iter().any(|line| line["held"] == op)
     }
 }

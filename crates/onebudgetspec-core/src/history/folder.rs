@@ -128,20 +128,39 @@ pub enum Quiet {
     Unknown,
 }
 
+/// A 1-minute load to wait for the host to fall under: a finite number above 0.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LoadLimit(f64);
+
+impl LoadLimit {
+    /// The limit `load`; `None` unless it is finite and above 0.
+    #[must_use]
+    pub fn new(load: f64) -> Option<Self> {
+        (load.is_finite() && load > 0.0).then_some(Self(load))
+    }
+
+    /// The load.
+    #[must_use]
+    pub fn value(self) -> f64 {
+        self.0
+    }
+}
+
 /// Wait, reading `load` every [`LOAD_POLL`], until it is under `below`, for at most
-/// `at_most`; `waiting` hears the load each time it is still too high.
+/// `at_most`; `waiting` hears the load each time it is still too high. A reading that is not
+/// a finite number of at least 0 is no reading.
 pub fn wait_until_quiet(
-    below: f64,
+    below: LoadLimit,
     at_most: Duration,
     mut load: impl FnMut() -> Option<f64>,
     mut waiting: impl FnMut(f64),
 ) -> Quiet {
     let started = Instant::now();
     loop {
-        let Some(now) = load() else {
+        let Some(now) = load().filter(|now| now.is_finite() && *now >= 0.0) else {
             return Quiet::Unknown;
         };
-        if now < below {
+        if now < below.0 {
             return Quiet::Below { load: now };
         }
         let spent = started.elapsed();

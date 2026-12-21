@@ -352,9 +352,9 @@ impl Held {
         serde_json::to_vec(&file).unwrap_or_default()
     }
 
-    /// What a derived file holds, when it is of this layout and was built from exactly
-    /// `built_from`; `None` for one that is missing, unreadable, of another layout or
-    /// behind.
+    /// What a derived file holds, when it is of this layout, was built from exactly
+    /// `built_from` and holds together; `None` for one that is missing, unreadable, of
+    /// another layout or behind, or whose parts disagree.
     pub(super) fn from_file(bytes: &[u8], built_from: &[String]) -> Option<Self> {
         let file: DerivedFile = serde_json::from_slice(bytes).ok()?;
         if file.layout != LAYOUT || file.built_from != built_from {
@@ -385,17 +385,40 @@ impl Held {
                     .into_iter()
                     .map(|read| read.held(versions.len(), count))
                     .collect();
+                let own = versions
+                    .iter()
+                    .all(|(declared, _)| declared.file == doc.file && declared.id == doc.id);
+                let reads = reads?;
+                // Its reads are its own runs', oldest first, each at most once.
+                let ordered = reads
+                    .windows(2)
+                    .all(|pair| pair[0].position > pair[1].position)
+                    && reads
+                        .iter()
+                        .all(|read| file.positions.contains(&read.position));
+                if !own || !ordered {
+                    return None;
+                }
                 let carried = carried.remove(&(doc.file.clone(), doc.id.clone()));
                 Some(HeldBudget {
                     file: doc.file,
                     id: doc.id,
                     carried,
                     versions,
-                    reads: reads?,
+                    reads,
                 })
             })
             .collect::<Option<_>>()?;
-        if file.positions.iter().any(|position| *position >= count) {
+        // Runs are held oldest first, so their positions, counted from the newest commit,
+        // fall; budgets are held once each, by file then id.
+        let runs_ordered = file.positions.windows(2).all(|pair| pair[0] > pair[1]);
+        let budgets_ordered = budgets
+            .windows(2)
+            .all(|pair: &[HeldBudget]| (&pair[0].file, &pair[0].id) < (&pair[1].file, &pair[1].id));
+        if !runs_ordered
+            || !budgets_ordered
+            || file.positions.iter().any(|position| *position >= count)
+        {
             return None;
         }
         Some(Self {

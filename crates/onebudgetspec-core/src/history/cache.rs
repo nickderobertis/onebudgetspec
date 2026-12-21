@@ -580,7 +580,8 @@ pub(crate) fn base64_encode(bytes: &[u8]) -> String {
 pub(crate) fn base64_decode(text: &str) -> Option<Vec<u8>> {
     let digits = text.trim_end_matches('=').as_bytes();
     let padding = text.len() - digits.len();
-    if padding > 2 || (padding > 0 && !text.len().is_multiple_of(4)) {
+    // Padding, where given, fills the last group to four exactly.
+    if padding > 0 && (padding != (4 - digits.len() % 4) % 4 || !text.len().is_multiple_of(4)) {
         return None;
     }
     let mut bytes = Vec::with_capacity(digits.len() * 3 / 4);
@@ -624,6 +625,10 @@ mod tests {
         assert_eq!(base64_decode("===="), None);
         assert_eq!(base64_decode("TWE===="), None);
         assert_eq!(base64_decode("TWF="), None, "bits left over");
+        assert_eq!(base64_decode("TWFu===="), None);
+        assert_eq!(base64_decode("TQ=="), Some(b"M".to_vec()));
+        assert_eq!(base64_decode("TWE="), Some(b"Ma".to_vec()));
+        assert_eq!(base64_decode("TQ="), None);
     }
 
     #[test]

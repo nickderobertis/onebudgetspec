@@ -198,3 +198,41 @@ fn a_run_that_cannot_be_recorded_exits_3_and_is_still_printed() {
     assert_eq!(failed.json()["results"][0]["id"], "render-ms");
     assert_eq!(measured(&setup), 1);
 }
+
+#[test]
+fn several_subjects_are_neither_recorded_nor_held_for_a_quiet_host() {
+    let host = Host::new();
+    let history = generated(93, 1);
+    commits(&host, &history);
+    let setup = quiet_host(&host);
+    host.set_workspace(LOCAL, &history.commit(0).sha, "main", true);
+    let directory = json!(setup.path());
+    fs::write(
+        setup.path().join("subjects.json"),
+        format!(
+            r#"{{"schema_version": 1, "subjects": [{{"id": "only", "directory": {directory}}}]}}"#
+        ),
+    )
+    .expect("subjects");
+    for flag in [&["--record"][..], &["--when-load-below", "2"][..]] {
+        let mut args = vec!["check", "--subjects", "subjects.json"];
+        args.extend(flag);
+        let refused = run(&setup, &args);
+        refused.expect_status(2);
+        assert!(
+            refused.stderr.contains("--subjects checks several"),
+            "{}",
+            refused.stderr
+        );
+        assert!(refused.stdout.is_empty());
+    }
+    assert_eq!(measured(&setup), 0, "nothing was measured");
+    assert!(recorded(&setup).is_empty(), "nothing was recorded");
+    let checked = run(&setup, &["check", "--subjects", "subjects.json"]);
+    checked.expect_status(0);
+    assert_eq!(
+        measured(&setup),
+        1,
+        "the same subjects measure without either flag"
+    );
+}

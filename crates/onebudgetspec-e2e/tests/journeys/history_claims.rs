@@ -285,7 +285,7 @@ fn stamps(setup: &Setup) -> Vec<(String, DateTime<Utc>)> {
 fn renewed_past_fifteen_seconds(host: &Host, setup: &Setup, op: &str, round: &str) {
     host.hold(op, round);
     let first = Watched::start(Program::Binary, setup);
-    until(&format!("the provider holds {op}"), || host.holding(op));
+    until(&format!("the provider holds {op}"), || host.held_any(op));
     let granted = Instant::now();
     let second = Watched::start(Program::Binary, setup);
     until("the second waits", || second.says(WAITING));
@@ -296,6 +296,11 @@ fn renewed_past_fifteen_seconds(host: &Host, setup: &Setup, op: &str, round: &st
     let mut renewed_by = None;
     while granted.elapsed() < Duration::from_secs(17) {
         let now = stamps(setup);
+        // A stamp being replaced can be unreadable for a moment, as on Windows.
+        if now.is_empty() {
+            std::thread::sleep(Duration::from_millis(20));
+            continue;
+        }
         assert_eq!(now.len(), 1, "one claim is held: {now:?}");
         assert_eq!(now[0].0, mark, "the claim stays the first one's");
         if renewed_by.is_none() && now[0].1 > expires {
@@ -358,7 +363,7 @@ fn killed_holder(kind: CacheKind, op: &str) {
     let setup = Setup::new(&host, kind, "");
     host.hold(op, "release-orphan");
     let first = Watched::start(Program::Binary, &setup);
-    until(&format!("the provider holds {op}"), || host.holding(op));
+    until(&format!("the provider holds {op}"), || host.held_any(op));
     let second = Watched::start(Program::Binary, &setup);
     until("the second waits", || second.says(WAITING));
     let before = (host.count("entries"), host.count("entry"));
@@ -408,7 +413,9 @@ fn a_holder_whose_request_fails_leaves_the_one_waiting_to_ask_for_itself() {
     host.hold("entries", "release-failing");
     host.fail("entries");
     let first = Watched::start(Program::Binary, &setup);
-    until("the provider holds the listing", || host.holding("entries"));
+    until("the provider holds the listing", || {
+        host.held_any("entries")
+    });
     let second = Watched::start(Program::Binary, &setup);
     until("the second waits", || second.says(WAITING));
     host.release("release-failing");

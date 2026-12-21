@@ -144,8 +144,8 @@ mod store;
 pub use carried::EarlierLeftOut;
 pub use derived::{Held, HeldBudget, Measurement};
 pub use folder::{
-    LOAD_FROM_ENV, LOAD_POLL, QUIET_WAIT_DEFAULT, Quiet, folder_run, one_minute_load, record,
-    wait_until_quiet,
+    LOAD_FROM_ENV, LOAD_POLL, LoadLimit, QUIET_WAIT_DEFAULT, Quiet, folder_run, one_minute_load,
+    record, wait_until_quiet,
 };
 pub use pack::{
     CarriedCounts, Dropped, HistoryPack, LeftOut, NEWEST_LIMITS, NEWEST_STEPS, PACK_FILE,

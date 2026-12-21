@@ -15,8 +15,10 @@
 use std::fs;
 use std::path::Path;
 
+use onebudgetspec_core::config;
 use onebudgetspec_core::history::{
-    self, AnalysisSettings, Base, HistoryPack, PACK_FILE, ROLLING_FILE, RUN_FILE, SavedRuns,
+    self, AnalysisSettings, Base, HistoryPack, HistorySetup, PACK_FILE, ROLLING_FILE, RUN_FILE,
+    SavedRuns, Unit,
 };
 use onebudgetspec_core::testing::Generated;
 use onebudgetspec_e2e::history::{
@@ -498,4 +500,32 @@ fn where_two_base_pushes_overlapped_one_more_download_fills_the_newest_file() {
         "both commits' results are held, in branch order"
     );
     assert_eq!(held.base.commits[0].sha, history.commit(19).sha);
+}
+
+#[test]
+fn the_readme_s_history_settings_state_the_defaults_they_say_they_do() {
+    let readme = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../README.md"))
+        .expect("the README");
+    let section = readme
+        .split("\n## History\n")
+        .nth(1)
+        .expect("a History section");
+    let example = section
+        .split("```yaml title=\"onebudgetspec.yaml\"\n")
+        .nth(1)
+        .and_then(|rest| rest.split("\n```").next())
+        .expect("its settings example");
+    let dir = tempfile::tempdir().expect("a directory");
+    fs::write(dir.path().join("onebudgetspec.yaml"), example).expect("written");
+    let resolved = config::resolve(&config::Sources::new(dir.path())).expect("it resolves");
+    let setup = resolved.history();
+    let defaults = HistorySetup::default();
+    // Each value the example marks as the default is the default.
+    assert_eq!(setup.repositories, [Unit::new("github.com/owner/name")]);
+    assert_eq!(setup.provider, defaults.provider);
+    assert_eq!(setup.cache, defaults.cache);
+    assert!(
+        defaults.repositories.is_empty(),
+        "by default, the working directory's repository"
+    );
 }

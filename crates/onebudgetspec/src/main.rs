@@ -328,7 +328,8 @@ fn wait_for_quiet(args: &cli::QuietArgs) -> Result<Option<i32>, Error> {
         |load| {
             if !said {
                 eprintln!(
-                    "onebudgetspec: waiting for the 1-minute load ({load}) to fall under {below}, for at most {} seconds",
+                    "onebudgetspec: waiting for the 1-minute load ({load}) to fall under {}, for at most {} seconds",
+                    below.value(),
                     args.wait_at_most
                 );
                 said = true;
@@ -339,8 +340,9 @@ fn wait_for_quiet(args: &cli::QuietArgs) -> Result<Option<i32>, Error> {
         Quiet::Below { .. } => Ok(None),
         Quiet::StillBusy { load } => {
             eprintln!(
-                "onebudgetspec: the 1-minute load was still {load} after {} seconds, not under {below}; nothing was measured or recorded\nnext: re-run when the host is quieter, or raise --wait-at-most",
-                args.wait_at_most
+                "onebudgetspec: the 1-minute load was still {load} after {} seconds, not under {}; nothing was measured or recorded\nnext: re-run when the host is quieter, or raise --wait-at-most",
+                args.wait_at_most,
+                below.value()
             );
             Ok(Some(exit::BUSY))
         }

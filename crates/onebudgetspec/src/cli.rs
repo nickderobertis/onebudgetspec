@@ -175,7 +175,7 @@ pub struct QuietArgs {
     /// Wait until the host's 1-minute load is under this before measuring. Where the
     /// platform reports no load, as on Windows, it is refused with nothing measured.
     #[arg(long, value_name = "LOAD", value_parser = positive_load)]
-    pub when_load_below: Option<f64>,
+    pub when_load_below: Option<onebudgetspec_core::history::LoadLimit>,
 
     /// With --when-load-below, wait at most this long; when it passes, nothing is measured
     /// or recorded, the load is printed, and the exit status is 4.
@@ -188,11 +188,11 @@ pub struct QuietArgs {
     pub wait_at_most: u64,
 }
 
-fn positive_load(text: &str) -> Result<f64, String> {
-    match text.parse::<f64>() {
-        Ok(load) if load.is_finite() && load > 0.0 => Ok(load),
-        _ => Err(format!("{text:?} is not a load above 0")),
-    }
+fn positive_load(text: &str) -> Result<onebudgetspec_core::history::LoadLimit, String> {
+    text.parse::<f64>()
+        .ok()
+        .and_then(onebudgetspec_core::history::LoadLimit::new)
+        .ok_or_else(|| format!("{text:?} is not a load above 0"))
 }
 
 #[derive(Debug, Args)]

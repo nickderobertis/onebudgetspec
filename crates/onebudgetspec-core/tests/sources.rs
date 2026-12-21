@@ -516,18 +516,27 @@ fn a_held_history_shows_each_budget_s_distinct_measurements_replays_and_stretche
 fn waiting_for_a_quiet_host_ends_below_the_limit_when_it_passes_or_with_no_load() {
     let mut loads = vec![Some(5.0), Some(3.0), Some(1.0)].into_iter();
     let mut heard = Vec::new();
+    let two = history::LoadLimit::new(2.0).unwrap();
     let quiet = history::wait_until_quiet(
-        2.0,
+        two,
         Duration::from_secs(10),
         || loads.next().flatten(),
         |load| heard.push(load),
     );
     assert_eq!(quiet, Quiet::Below { load: 1.0 });
     assert_eq!(heard, [5.0, 3.0]);
-    let busy = history::wait_until_quiet(2.0, Duration::ZERO, || Some(4.0), |_| {});
+    assert!((two.value() - 2.0).abs() < f64::EPSILON);
+    for limit in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+        assert!(history::LoadLimit::new(limit).is_none(), "{limit}");
+    }
+    for reading in [f64::NAN, -0.5] {
+        let quiet = history::wait_until_quiet(two, Duration::ZERO, || Some(reading), |_| {});
+        assert_eq!(quiet, Quiet::Unknown, "{reading}");
+    }
+    let busy = history::wait_until_quiet(two, Duration::ZERO, || Some(4.0), |_| {});
     assert_eq!(busy, Quiet::StillBusy { load: 4.0 });
     assert_eq!(
-        history::wait_until_quiet(2.0, Duration::ZERO, || None, |_| {}),
+        history::wait_until_quiet(two, Duration::ZERO, || None, |_| {}),
         Quiet::Unknown
     );
 
@@ -751,4 +760,184 @@ fn a_held_history_judges_a_current_run_as_analyse_does() {
             history::analyse(&base, &saved, Some(current), &settings)
         );
     }
+}
+
+#[test]
+fn a_host_claim_whose_live_holder_stopped_renewing_is_taken_once_it_runs_out() {
+    let dir = tempfile::tempdir().unwrap();
+    // Two handles on one directory stand for two programs: the first holds the lock and
+    // never renews its claim, which lasts no time at all.
+    let hung = HostCache::new(dir.path());
+    let ClaimState::Granted { claim: lost } = hung.claim("k", 0, None).unwrap() else {
+        panic!("granted")
+    };
+    std::thread::sleep(Duration::from_millis(20));
+    let waiting = HostCache::new(dir.path());
+    let ClaimState::Granted { claim: taken } = waiting.claim("k", 15, None).unwrap() else {
+        panic!("a claim that ran out is taken")
+    };
+    assert_ne!(taken, lost);
+    assert_eq!(
+        hung.claim("k", 15, Some(&lost)).unwrap(),
+        ClaimState::Held,
+        "its renewal is refused"
+    );
+    assert_eq!(
+        HostCache::new(dir.path()).claim("k", 15, None).unwrap(),
+        ClaimState::Held
+    );
+    waiting.release("k", &taken).unwrap();
+    hung.release("k", &lost).unwrap();
+    assert!(matches!(
+        waiting.claim("k", 15, None).unwrap(),
+        ClaimState::Granted { .. }
+    ));
+}
+
+/// A provider in process that says it wrote a file it did not write.
+struct Unwritten;
+
+impl Provider for Unwritten {
+    fn workspace(&self, _: &Path) -> Result<Workspace, ProviderError> {
+        Err(ProviderError::new("no checkout"))
+    }
+
+    fn entries(&self, query: &EntriesQuery) -> Result<Listing, ProviderError> {
+        let at = Utc::now();
+        let entries = if query.artifact == "budget-history" {
+            vec![ListedEntry::new("e", "main", "abc", at)]
+        } else {
+            Vec::new()
+        };
+        Ok(Listing::new(entries, true, None, Cost::new(1, 1)))
+    }
+
+    fn entry(&self, _: &str, _: &str, _: &Path) -> Result<Downloaded, ProviderError> {
+        Ok(Downloaded::new(vec![PACK_FILE.into()], Cost::new(1, 1)))
+    }
+
+    fn commits(&self, _: &CommitsQuery) -> Result<CommitListing, ProviderError> {
+        Ok(CommitListing::new(Vec::new(), true, Cost::default()))
+    }
+}
+
+#[test]
+fn a_download_whose_file_cannot_be_read_and_a_unit_naming_nothing_are_refused() {
+    let store = Store::new(Unwritten, Memory::default());
+    let error = history::held(&store, &Unit::new("owner/repo")).unwrap_err();
+    assert!(error.reason.contains("cannot be read"), "{error}");
+    for (unit, expected) in [
+        (Unit::new(" "), "empty repository"),
+        (Unit::new("r").on(""), "empty base branch"),
+        (
+            Unit::new("r").measured(Measurements::Ci {
+                history: String::new(),
+                artifact: "a".into(),
+            }),
+            "empty artifact",
+        ),
+        (
+            Unit::new("r").measured(Measurements::Folder {
+                path: std::path::PathBuf::new(),
+            }),
+            "empty folder",
+        ),
+    ] {
+        let error = history::refresh(&store, std::slice::from_ref(&unit)).unwrap_err();
+        assert!(error.reason.contains(expected), "{error}");
+        assert!(history::held(&store, &unit).is_err());
+        assert!(history::change_result(&store, &unit, "abc").is_err());
+    }
+}
+
+/// A provider in process for a repository that saves only each run's results.
+struct OnlyRuns {
+    results: Results,
+    commits: Vec<history::Commit>,
+}
+
+impl Provider for OnlyRuns {
+    fn workspace(&self, directory: &Path) -> Result<Workspace, ProviderError> {
+        self.results.workspace(directory)
+    }
+
+    fn entries(&self, query: &EntriesQuery) -> Result<Listing, ProviderError> {
+        self.results.entries(query)
+    }
+
+    fn entry(
+        &self,
+        repository: &str,
+        key: &str,
+        output: &Path,
+    ) -> Result<Downloaded, ProviderError> {
+        self.results.entry(repository, key, output)
+    }
+
+    fn commits(&self, _: &CommitsQuery) -> Result<CommitListing, ProviderError> {
+        let listed = self
+            .commits
+            .iter()
+            .map(|commit| history::provider::ListedCommit::new(commit.clone(), Vec::new()))
+            .collect();
+        Ok(CommitListing::new(listed, true, Cost::new(1, 1)))
+    }
+}
+
+#[test]
+fn a_results_entry_without_a_twenty_commit_file_is_read_for_its_own_run() {
+    let generated = Scenario::new(17, 4).generate();
+    let newest = generated.commit(3);
+    let provider = OnlyRuns {
+        results: Results {
+            entries: vec![(
+                ListedEntry::new("run-3", "main", &newest.sha, newest.committed_at),
+                vec![(
+                    "budget-run.json",
+                    serde_json::to_vec(&generated.runs[3]).unwrap(),
+                )],
+            )],
+        },
+        commits: generated.base.commits.clone(),
+    };
+    let store = Store::new(provider, Memory::default());
+    let held = history::held(&store, &Unit::new("owner/repo")).unwrap();
+    let shas: Vec<&str> = held
+        .commits()
+        .iter()
+        .map(|commit| commit.sha.as_str())
+        .collect();
+    assert_eq!(shas, [newest.sha.as_str()]);
+    assert_eq!(
+        held.reach,
+        history::Reach::Full,
+        "one run is no 20-commit file"
+    );
+}
+
+#[test]
+fn a_measurements_folder_that_cannot_be_read_is_refused_naming_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let generated = Scenario::new(19, 2).generate();
+    let provider = OnlyRuns {
+        results: Results {
+            entries: Vec::new(),
+        },
+        commits: generated.base.commits.clone(),
+    };
+    let store = Store::new(provider, Memory::default());
+    let blocked = dir.path().join("a-file");
+    fs::write(&blocked, "not a folder").unwrap();
+    let unit = Unit::new("owner/repo").measured(Measurements::Folder {
+        path: blocked.clone(),
+    });
+    let error = history::held(&store, &unit).unwrap_err();
+    assert!(error.reason.contains("cannot be read"), "{error}");
+    assert!(error.reason.contains("a-file"), "{error}");
+
+    let folder = dir.path().join("runs");
+    fs::create_dir_all(folder.join("unreadable.json")).unwrap();
+    let unit = Unit::new("owner/repo").measured(Measurements::Folder { path: folder });
+    let error = history::held(&store, &unit).unwrap_err();
+    assert!(error.reason.contains("unreadable.json"), "{error}");
 }

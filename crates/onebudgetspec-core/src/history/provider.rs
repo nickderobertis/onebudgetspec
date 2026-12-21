@@ -59,7 +59,7 @@ impl Add for Cost {
     }
 }
 
-// llmlint: ignore-block[invalid_states_unrepresentable] `clean`, `expired`, `complete` and `unchanged` are the provider protocol's own boolean members, each with two valid states; `Listing::new` refuses the one invalid pairing, an unchanged listing that holds entries.
+// llmlint: ignore-block[invalid_states_unrepresentable] These are the provider protocol's own members as its JSON states them: `clean`, `expired`, `complete` and `unchanged` booleans with two valid states each, and repositories, branches, keys, commits and revisions as the strings a host and its version control name them, opaque to this library. A query is built only by this library, from a checked setting and a stored listing; `ProgramProvider` refuses the one invalid pairing a provider can answer, an unchanged listing holding entries, and an entry or commit with no name.
 /// The checkout of a directory.
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -240,8 +240,6 @@ impl CommitListing {
     }
 }
 
-// llmlint: ignore-end[invalid_states_unrepresentable]
-
 /// Which entries of an artifact to list.
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -402,6 +400,8 @@ struct CommitListingWire {
     complete: bool,
     cost: Cost,
 }
+
+// llmlint: ignore-end[invalid_states_unrepresentable]
 
 impl ProgramProvider {
     /// The provider that is `command`.

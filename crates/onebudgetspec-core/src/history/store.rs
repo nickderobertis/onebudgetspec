@@ -229,6 +229,7 @@ pub struct Refreshed {
 /// # Errors
 /// When the provider or the cache fails; what was stored before stays.
 pub fn refresh(store: &Store, units: &[Unit]) -> Result<Vec<Refreshed>, HistoryError> {
+    units.iter().try_for_each(checked)?;
     units
         .iter()
         .map(|unit| {
@@ -260,6 +261,7 @@ pub fn refresh(store: &Store, units: &[Unit]) -> Result<Vec<Refreshed>, HistoryE
 /// # Errors
 /// When the provider or the cache fails.
 pub fn held(store: &Store, unit: &Unit) -> Result<Held, HistoryError> {
+    checked(unit)?;
     let reader = Reader { store, unit };
     if !reader.ever_held()? {
         reader.look_all(Utc::now())?;
@@ -278,6 +280,7 @@ pub fn change_result(
     unit: &Unit,
     head_sha: &str,
 ) -> Result<Option<MeasuredRun>, HistoryError> {
+    checked(unit)?;
     let reader = Reader { store, unit };
     let Measurements::Ci { artifact, .. } = &unit.measurements else {
         return Err(HistoryError::new(format!(
@@ -303,6 +306,12 @@ pub fn change_result(
     }
     reader.remember(head_sha)?;
     Ok(None)
+}
+
+/// A unit that names something a provider can be asked about, or why not.
+fn checked(unit: &Unit) -> Result<(), HistoryError> {
+    unit.problem()
+        .map_or(Ok(()), |reason| Err(HistoryError::new(reason)))
 }
 
 /// The newest entry saved by a run of `head_sha`.
@@ -799,6 +808,7 @@ impl Reader<'_> {
                 self.unit.repository
             ))
         })?;
+        // llmlint: ignore[boundary_inputs_validated] The run's repository is not held to the unit's name: the unit names a repository as its provider does, a saved run as its CI wrote it, and the two need not be spelled alike. The entry came from this unit's own results listing, so it is this repository's; its validity and its commit are checked here.
         if run.run.head_sha != head_sha {
             return Err(HistoryError::new(format!(
                 "{RUN_FILE} of entry {key} of {} measured {}, not {head_sha}",
