@@ -2305,26 +2305,48 @@ export const reportSchemas = {
         dependentSchemas: {
           confidence: {
             properties: {
-              confidence: { properties: { value: { exclusiveMaximum: 1, exclusiveMinimum: 0 } } },
+              confidence: {
+                properties: { value: { exclusiveMaximum: 1, exclusiveMinimum: 0, type: "number" } },
+                type: "object",
+              },
             },
+            type: "object",
           },
           min_measurements: {
             properties: {
-              min_measurements: { properties: { value: { maximum: 4294967295, minimum: 2 } } },
+              min_measurements: {
+                properties: { value: { maximum: 4294967295, minimum: 2, type: "integer" } },
+                type: "object",
+              },
             },
+            type: "object",
           },
           min_measurements_after: {
             properties: {
               min_measurements_after: {
-                properties: { value: { maximum: 4294967295, minimum: 2 } },
+                properties: { value: { maximum: 4294967295, minimum: 2, type: "integer" } },
+                type: "object",
               },
             },
+            type: "object",
           },
           min_noise_ratio: {
-            properties: { min_noise_ratio: { properties: { value: { exclusiveMinimum: 0 } } } },
+            properties: {
+              min_noise_ratio: {
+                properties: { value: { exclusiveMinimum: 0, type: "number" } },
+                type: "object",
+              },
+            },
+            type: "object",
           },
           noise_floor_percent: {
-            properties: { noise_floor_percent: { properties: { value: { exclusiveMinimum: 0 } } } },
+            properties: {
+              noise_floor_percent: {
+                properties: { value: { exclusiveMinimum: 0, type: "number" } },
+                type: "object",
+              },
+            },
+            type: "object",
           },
         },
         description:
@@ -2368,8 +2390,25 @@ export const reportSchemas = {
         additionalProperties: false,
         description:
           "A resolved count: its value, its layer, and what stated it, as a `Setting` holds them.",
-        else: { properties: { name: { minLength: 1, type: "string" } }, required: ["name"] },
-        if: { properties: { layer: { const: "default" } } },
+        not: {
+          anyOf: [
+            {
+              properties: { layer: { const: "default" }, name: { type: "string" } },
+              required: ["layer", "name"],
+              type: "object",
+            },
+            {
+              not: {
+                properties: { name: { minLength: 1, type: "string" } },
+                required: ["name"],
+                type: "object",
+              },
+              properties: { layer: { not: { const: "default" } } },
+              required: ["layer"],
+              type: "object",
+            },
+          ],
+        },
         properties: {
           layer: { $ref: "#/$defs/Layer", description: "The layer it came from." },
           name: {
@@ -2385,7 +2424,6 @@ export const reportSchemas = {
           },
         },
         required: ["value", "layer"],
-        then: { properties: { name: { type: "null" } } },
         type: "object",
       },
       Layer: {
@@ -2407,8 +2445,25 @@ export const reportSchemas = {
         additionalProperties: false,
         description:
           "A resolved number: its value, its layer, and the flag's path, the variable or the file's\nname that stated it.",
-        else: { properties: { name: { minLength: 1, type: "string" } }, required: ["name"] },
-        if: { properties: { layer: { const: "default" } } },
+        not: {
+          anyOf: [
+            {
+              properties: { layer: { const: "default" }, name: { type: "string" } },
+              required: ["layer", "name"],
+              type: "object",
+            },
+            {
+              not: {
+                properties: { name: { minLength: 1, type: "string" } },
+                required: ["name"],
+                type: "object",
+              },
+              properties: { layer: { not: { const: "default" } } },
+              required: ["layer"],
+              type: "object",
+            },
+          ],
+        },
         properties: {
           layer: { $ref: "#/$defs/Layer", description: "The layer it came from." },
           name: {
@@ -2419,7 +2474,6 @@ export const reportSchemas = {
           value: { description: "The value in force.", format: "double", type: "number" },
         },
         required: ["value", "layer"],
-        then: { properties: { name: { type: "null" } } },
         type: "object",
       },
     },

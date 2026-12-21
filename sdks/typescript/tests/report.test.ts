@@ -168,6 +168,7 @@ test("an invalid extra is refused by name without writing", () => {
     [{ link: { url: "https://x.test", label: "a".repeat(41) } }, RangeError, /is invalid/],
     [{ link: { url: "https://x.test" } }, RangeError, /is invalid/],
     [{ link: { url: "https://?query", label: "R" } }, RangeError, /is invalid/],
+    [{ link: { url: "https://[foo[bar]/", label: "R" } }, RangeError, /is invalid/],
     [{ link: "https://x.test" }, TypeError, /object of url and label/],
     [{ samples: [1, Number.NaN] }, RangeError, /samples\[1\]/],
     [{ samples: [1, "2"] }, TypeError, /must be a number/],

@@ -135,6 +135,20 @@ test("a value or sample that is not finite, or figures of the wrong shape, are r
   }
   // What a JavaScript caller, unchecked by the compiler, can pass.
   const loose = record as (options: unknown) => Promise<CheckReport>;
+  // Members JSON would write as `null` or drop, which would read as absent, are refused.
+  for (const [figure, reason] of [
+    [{ id: "max-over", value: 1, samples: Number.NaN }, /its samples NaN is not a finite number/],
+    [{ id: "max-over", value: 1, measured_at: Number.NaN }, /its measured_at NaN is not a finite/],
+    [{ id: "max-over", value: 1, unit: undefined }, /its unit is undefined, which JSON cannot/],
+    [{ id: "max-over", value: 1, measured_at: new Date(0) }, /its measured_at is .*JSON cannot/],
+    [{ id: "max-over", value: 1, link: { url: () => "x", label: "x" } }, /its link\.url is/],
+    // biome-ignore lint/suspicious/noSparseArray: the hole is the case, an element JSON writes as null.
+    [{ id: "max-over", value: 1, samples: [1, , 2] }, /its samples\[1\] is missing/],
+  ] as const) {
+    await expect(loose({ figures: [figure], binary: noBinary })).rejects.toThrow(
+      new RegExp(`figures\\[0\\] \\("max-over"\\): ${reason.source}`),
+    );
+  }
   await expect(loose({ figures: "figures", binary: noBinary })).rejects.toThrow(TypeError);
   await expect(loose({ figures: [3], binary: noBinary })).rejects.toThrow(/figures\[0\] must be/);
 });

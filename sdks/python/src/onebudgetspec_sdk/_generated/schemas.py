@@ -2471,36 +2471,64 @@ REPORT_SCHEMAS: dict[str, dict[str, object]] = {
                         "properties": {
                             "confidence": {
                                 "properties": {
-                                    "value": {"exclusiveMaximum": 1, "exclusiveMinimum": 0}
-                                }
+                                    "value": {
+                                        "exclusiveMaximum": 1,
+                                        "exclusiveMinimum": 0,
+                                        "type": "number",
+                                    }
+                                },
+                                "type": "object",
                             }
-                        }
+                        },
+                        "type": "object",
                     },
                     "min_measurements": {
                         "properties": {
                             "min_measurements": {
-                                "properties": {"value": {"maximum": 4294967295, "minimum": 2}}
+                                "properties": {
+                                    "value": {
+                                        "maximum": 4294967295,
+                                        "minimum": 2,
+                                        "type": "integer",
+                                    }
+                                },
+                                "type": "object",
                             }
-                        }
+                        },
+                        "type": "object",
                     },
                     "min_measurements_after": {
                         "properties": {
                             "min_measurements_after": {
-                                "properties": {"value": {"maximum": 4294967295, "minimum": 2}}
+                                "properties": {
+                                    "value": {
+                                        "maximum": 4294967295,
+                                        "minimum": 2,
+                                        "type": "integer",
+                                    }
+                                },
+                                "type": "object",
                             }
-                        }
+                        },
+                        "type": "object",
                     },
                     "min_noise_ratio": {
                         "properties": {
-                            "min_noise_ratio": {"properties": {"value": {"exclusiveMinimum": 0}}}
-                        }
+                            "min_noise_ratio": {
+                                "properties": {"value": {"exclusiveMinimum": 0, "type": "number"}},
+                                "type": "object",
+                            }
+                        },
+                        "type": "object",
                     },
                     "noise_floor_percent": {
                         "properties": {
                             "noise_floor_percent": {
-                                "properties": {"value": {"exclusiveMinimum": 0}}
+                                "properties": {"value": {"exclusiveMinimum": 0, "type": "number"}},
+                                "type": "object",
                             }
-                        }
+                        },
+                        "type": "object",
                     },
                 },
                 "description": "The `analysis` section, resolved: the numbers history is judged by. Read back only with\nevery value in its key's range.",
@@ -2538,11 +2566,28 @@ REPORT_SCHEMAS: dict[str, dict[str, object]] = {
             "CountSetting": {
                 "additionalProperties": False,
                 "description": "A resolved count: its value, its layer, and what stated it, as a `Setting` holds them.",
-                "else": {
-                    "properties": {"name": {"minLength": 1, "type": "string"}},
-                    "required": ["name"],
+                "not": {
+                    "anyOf": [
+                        {
+                            "properties": {
+                                "layer": {"const": "default"},
+                                "name": {"type": "string"},
+                            },
+                            "required": ["layer", "name"],
+                            "type": "object",
+                        },
+                        {
+                            "not": {
+                                "properties": {"name": {"minLength": 1, "type": "string"}},
+                                "required": ["name"],
+                                "type": "object",
+                            },
+                            "properties": {"layer": {"not": {"const": "default"}}},
+                            "required": ["layer"],
+                            "type": "object",
+                        },
+                    ]
                 },
-                "if": {"properties": {"layer": {"const": "default"}}},
                 "properties": {
                     "layer": {"$ref": "#/$defs/Layer", "description": "The layer it came from."},
                     "name": {
@@ -2557,7 +2602,6 @@ REPORT_SCHEMAS: dict[str, dict[str, object]] = {
                     },
                 },
                 "required": ["value", "layer"],
-                "then": {"properties": {"name": {"type": "null"}}},
                 "type": "object",
             },
             "Layer": {
@@ -2581,11 +2625,28 @@ REPORT_SCHEMAS: dict[str, dict[str, object]] = {
             "Setting": {
                 "additionalProperties": False,
                 "description": "A resolved number: its value, its layer, and the flag's path, the variable or the file's\nname that stated it.",
-                "else": {
-                    "properties": {"name": {"minLength": 1, "type": "string"}},
-                    "required": ["name"],
+                "not": {
+                    "anyOf": [
+                        {
+                            "properties": {
+                                "layer": {"const": "default"},
+                                "name": {"type": "string"},
+                            },
+                            "required": ["layer", "name"],
+                            "type": "object",
+                        },
+                        {
+                            "not": {
+                                "properties": {"name": {"minLength": 1, "type": "string"}},
+                                "required": ["name"],
+                                "type": "object",
+                            },
+                            "properties": {"layer": {"not": {"const": "default"}}},
+                            "required": ["layer"],
+                            "type": "object",
+                        },
+                    ]
                 },
-                "if": {"properties": {"layer": {"const": "default"}}},
                 "properties": {
                     "layer": {"$ref": "#/$defs/Layer", "description": "The layer it came from."},
                     "name": {
@@ -2599,7 +2660,6 @@ REPORT_SCHEMAS: dict[str, dict[str, object]] = {
                     },
                 },
                 "required": ["value", "layer"],
-                "then": {"properties": {"name": {"type": "null"}}},
                 "type": "object",
             },
         },

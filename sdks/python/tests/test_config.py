@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Literal
 
 import pytest
-from conftest import run_cli
+from conftest import printing, run_cli
 from pydantic import JsonValue
 
 from onebudgetspec_sdk import (
@@ -235,6 +235,54 @@ def test_an_unknown_key_a_wrong_type_and_a_value_out_of_range_are_refused_by_nam
         message = str(refused.value)
         assert refused.value.exit_code == 2
         assert f"analysis.{key}" in message and stated_by in message and reason in message
+
+
+def _shown_with(count: str, confidence: str = '{"value": 0.997, "layer": "default"}') -> str:
+    """A ``config show`` document with ``min_measurements`` and ``confidence`` verbatim."""
+    return (
+        '{"schema_version": 1, "analysis": {'
+        '"min_noise_ratio": {"value": 3.0, "layer": "default"}, '
+        f'"confidence": {confidence}, '
+        f'"min_measurements": {{"value": {count}, "layer": "flag", '
+        '"name": "analysis.min_measurements"}, '
+        '"min_measurements_after": {"value": 3, "layer": "default"}, '
+        '"noise_floor_percent": {"value": 1.0, "layer": "default"}}}\n'
+    )
+
+
+@pytest.mark.parametrize(
+    "printed",
+    [
+        _shown_with("4294967296"),
+        _shown_with("1"),
+        _shown_with("7", '{"value": 1.5, "layer": "default"}'),
+        _shown_with("7", '{"value": 0.0, "layer": "default"}'),
+        _shown_with("7", '{"value": 0.9, "layer": "default", "name": "x.yaml"}'),
+        _shown_with("7", '{"value": 0.9, "layer": "flag"}'),
+        _shown_with("7", '{"value": 0.9, "layer": "project", "name": ""}'),
+    ],
+    ids=[
+        "oversized",
+        "under",
+        "confidence-above",
+        "confidence-zero",
+        "named-default",
+        "unnamed-flag",
+        "empty-name",
+    ],
+)
+def test_a_shown_configuration_the_binary_s_own_reader_refuses_is_rejected(
+    tmp_path: Path, printed: str
+) -> None:
+    """Out-of-range values and a layer disagreeing with its name are no ``config show``."""
+    assert (
+        config_show(
+            binary=printing(tmp_path / "fine", _shown_with("7"))
+        ).analysis.min_measurements.value
+        == 7
+    )
+    with pytest.raises(OnebudgetspecError, match="no valid config-show"):
+        config_show(binary=printing(tmp_path / "bad", printed))
 
 
 def test_a_setting_the_sdk_cannot_pass_is_refused_before_anything_runs(tmp_path: Path) -> None:

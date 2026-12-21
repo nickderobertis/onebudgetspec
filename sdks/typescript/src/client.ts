@@ -354,8 +354,9 @@ function doubleFields(schema: unknown, found = new Set<string>()): Set<string> {
 }
 /** Names that are an integer in one place and a double in another, such as a setting's
  * `value`. The binary writes every double with a point or an exponent, so a literal of such
- * a name that is not all digits is a double, which the schema checks; an integer literal is
- * still held to its width. */
+ * a name that is not all digits is left to the schema, which bounds each by where it sits (a
+ * count setting's `value` at most 2^32 - 1, so `4294967296.0` and `1e20` are refused there);
+ * an integer literal is still held to its width. */
 const DOUBLE_FIELDS = doubleFields(reportSchemas);
 
 /**
@@ -442,21 +443,42 @@ export async function check(options: CheckOptions = {}): Promise<CheckReport> {
 /** One figure as plain JSON data, its value and samples held finite and named if not. JSON
  * holds no infinity or NaN, so only this side can refuse one; every other rule is the
  * binary's, which names the figure too. */
+/** Why `value`, at `path`, would not reach the binary as written, or `undefined` when JSON
+ * writes it exactly: only `null`, a boolean, a string, a finite number, and arrays and plain
+ * objects of them do. `JSON.stringify` writes `NaN` as `null` and drops `undefined`, a
+ * function or a symbol, which would turn a refusable figure into an accepted one. */
+function notJson(value: unknown, path: string): string | undefined {
+  if (value === null || typeof value === "string" || typeof value === "boolean") return;
+  if (typeof value === "number") {
+    return Number.isFinite(value) ? undefined : `its ${path} ${value} is not a finite number`;
+  }
+  if (Array.isArray(value)) {
+    for (let at = 0; at < value.length; at++) {
+      if (!(at in value)) return `its ${path}[${at}] is missing`;
+      const problem = notJson(value[at], `${path}[${at}]`);
+      if (problem !== undefined) return problem;
+    }
+    return;
+  }
+  if (isObject(value) && [Object.prototype, null].includes(Object.getPrototypeOf(value))) {
+    for (const [name, member] of Object.entries(value)) {
+      const problem = notJson(member, `${path}.${name}`);
+      if (problem !== undefined) return problem;
+    }
+    return;
+  }
+  return `its ${path} is ${String(value)}, which JSON cannot hold as given`;
+}
+
+/** `item` as the figure it is, refusing one that JSON would not write exactly. */
 function figure(index: number, item: unknown): unknown {
   if (!isObject(item)) {
     throw new TypeError(`figures[${index}] must be a figure object, not ${JSON.stringify(item)}`);
   }
-  const numbers: [string, unknown][] = [["value", item.value]];
-  if (Array.isArray(item.samples)) {
-    numbers.push(
-      ...item.samples.map((sample, at): [string, unknown] => [`samples[${at}]`, sample]),
-    );
-  }
-  for (const [name, value] of numbers) {
-    if (typeof value === "number" && !Number.isFinite(value)) {
-      throw new RangeError(
-        `figures[${index}] (${JSON.stringify(item.id)}): its ${name} ${value} is not a finite number`,
-      );
+  for (const [name, member] of Object.entries(item)) {
+    const problem = notJson(member, name);
+    if (problem !== undefined) {
+      throw new RangeError(`figures[${index}] (${JSON.stringify(item.id)}): ${problem}`);
     }
   }
   return item;

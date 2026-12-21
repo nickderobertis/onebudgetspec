@@ -7,6 +7,7 @@ check`` reads the result this writes and is the only judge.
 import json
 import math
 import os
+import re
 from collections.abc import Mapping, Sequence
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -69,11 +70,24 @@ def _samples(samples: Sequence[float]) -> list[float]:
     return [_number(sample, f"sample (samples[{index}])") for index, sample in enumerate(samples)]
 
 
+#: RFC 3339's date-time, its offset made optional so a time without one is refused by name
+#: below, and its offset's seconds allowed so an offset out of whole minutes is too.
+#: ``datetime.fromisoformat`` alone also reads ISO 8601's basic and week forms, which are not
+#: RFC 3339.
+_RFC_3339 = re.compile(
+    r"\d{4}-\d{2}-\d{2}[Tt]\d{2}:\d{2}:\d{2}(?:\.\d+)?"
+    r"(?:[Zz]|[+-]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?)?",
+    re.ASCII,
+)
+
+
 def _measured_at(measured_at: datetime | str) -> str:
     """``measured_at`` as RFC 3339, refusing a time with no offset."""
     if isinstance(measured_at, str):
+        if _RFC_3339.fullmatch(measured_at) is None:
+            raise ValueError(f"measured_at {measured_at!r} is not an RFC 3339 time")
         try:
-            measured_at = datetime.fromisoformat(measured_at)
+            measured_at = datetime.fromisoformat(measured_at.upper())
         except ValueError as error:
             raise ValueError(f"measured_at {measured_at!r} is not an RFC 3339 time") from error
     if not isinstance(measured_at, datetime):

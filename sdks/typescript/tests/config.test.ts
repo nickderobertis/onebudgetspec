@@ -20,7 +20,7 @@ import {
   schema,
   validate,
 } from "../src/index.ts";
-import { builtBinary, cleanScratch, rejection, runCli, scratch } from "./helpers.ts";
+import { builtBinary, cleanScratch, printing, rejection, runCli, scratch } from "./helpers.ts";
 
 type Layer = "flag" | "environment" | "project" | "user" | "default";
 /** Each key, and what each layer states for it; the default's is the one in force alone. */
@@ -209,6 +209,40 @@ test("an unknown key, a wrong type and a value out of range are refused by name"
       }
       process.env[variable(key)] = "";
     }
+  }
+});
+
+/** A `config show` document with `min_measurements` written as `count`'s literal and
+ * `confidence` as `confidence`, each verbatim, so a literal JSON allows can be printed. */
+function shownWith(count: string, confidence = '{"value": 0.997, "layer": "default"}'): string {
+  return (
+    '{"schema_version": 1, "analysis": {' +
+    '"min_noise_ratio": {"value": 3.0, "layer": "default"}, ' +
+    `"confidence": ${confidence}, ` +
+    `"min_measurements": {"value": ${count}, "layer": "flag", "name": "analysis.min_measurements"}, ` +
+    '"min_measurements_after": {"value": 3, "layer": "default"}, ' +
+    '"noise_floor_percent": {"value": 1.0, "layer": "default"}}}\n'
+  );
+}
+
+test("a shown configuration the binary's own reader refuses is rejected", async () => {
+  const dir = scratch();
+  const fine = await configShow({ binary: printing(join(dir, "fine"), shownWith("7")) });
+  expect(fine.analysis.min_measurements.value).toBe(7);
+  const cases: [string, string][] = [
+    // A count written as a double is still held to its width and its range.
+    ["oversized", shownWith("4294967296.0")],
+    ["exponent", shownWith("1e20")],
+    ["under", shownWith("1")],
+    ["confidence", shownWith("7", '{"value": 1.5, "layer": "default"}')],
+    ["named default", shownWith("7", '{"value": 0.9, "layer": "default", "name": "x.yaml"}')],
+    ["unnamed flag", shownWith("7", '{"value": 0.9, "layer": "flag"}')],
+    ["empty name", shownWith("7", '{"value": 0.9, "layer": "project", "name": ""}')],
+  ];
+  for (const [name, printed] of cases) {
+    const binary = printing(join(dir, name.replace(" ", "-")), printed);
+    const refused = await rejection(configShow({ binary }), OnebudgetspecError);
+    expect(refused.message).toContain("no valid config-show");
   }
 });
 

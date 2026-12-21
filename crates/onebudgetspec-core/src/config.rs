@@ -81,13 +81,14 @@ impl Layer {
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-// The schema states what `SettingDocument::agreed` holds a read setting to: a default names
-// no source, and every other layer a non-empty one.
-#[schemars(extend(
-    "if" = {"properties": {"layer": {"const": "default"}}},
-    "then" = {"properties": {"name": {"type": "null"}}},
-    "else" = {"properties": {"name": {"type": "string", "minLength": 1}}, "required": ["name"]}
-))]
+// The schema states what `SettingDocument::agreed` holds a read setting to: it is neither a
+// default naming a source nor another layer naming none or an empty one.
+#[schemars(extend("not" = {"anyOf": [
+    {"type": "object", "required": ["layer", "name"],
+     "properties": {"layer": {"const": "default"}, "name": {"type": "string"}}},
+    {"type": "object", "required": ["layer"], "properties": {"layer": {"not": {"const": "default"}}},
+     "not": {"type": "object", "required": ["name"], "properties": {"name": {"type": "string", "minLength": 1}}}}
+]}))]
 pub struct Setting {
     /// The value in force.
     pub value: f64,
@@ -103,13 +104,14 @@ pub struct Setting {
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-// The schema states what `SettingDocument::agreed` holds a read setting to: a default names
-// no source, and every other layer a non-empty one.
-#[schemars(extend(
-    "if" = {"properties": {"layer": {"const": "default"}}},
-    "then" = {"properties": {"name": {"type": "null"}}},
-    "else" = {"properties": {"name": {"type": "string", "minLength": 1}}, "required": ["name"]}
-))]
+// The schema states what `SettingDocument::agreed` holds a read setting to: it is neither a
+// default naming a source nor another layer naming none or an empty one.
+#[schemars(extend("not" = {"anyOf": [
+    {"type": "object", "required": ["layer", "name"],
+     "properties": {"layer": {"const": "default"}, "name": {"type": "string"}}},
+    {"type": "object", "required": ["layer"], "properties": {"layer": {"not": {"const": "default"}}},
+     "not": {"type": "object", "required": ["name"], "properties": {"name": {"type": "string", "minLength": 1}}}}
+]}))]
 pub struct CountSetting {
     /// The value in force.
     pub value: u32,
@@ -173,11 +175,11 @@ impl<'de> Deserialize<'de> for CountSetting {
 #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 #[schemars(extend("dependentSchemas" = {
-    "min_noise_ratio": {"properties": {"min_noise_ratio": {"properties": {"value": {"exclusiveMinimum": 0}}}}},
-    "confidence": {"properties": {"confidence": {"properties": {"value": {"exclusiveMinimum": 0, "exclusiveMaximum": 1}}}}},
-    "min_measurements": {"properties": {"min_measurements": {"properties": {"value": {"minimum": 2, "maximum": 4_294_967_295_u32}}}}},
-    "min_measurements_after": {"properties": {"min_measurements_after": {"properties": {"value": {"minimum": 2, "maximum": 4_294_967_295_u32}}}}},
-    "noise_floor_percent": {"properties": {"noise_floor_percent": {"properties": {"value": {"exclusiveMinimum": 0}}}}}
+    "min_noise_ratio": {"type": "object", "properties": {"min_noise_ratio": {"type": "object", "properties": {"value": {"type": "number", "exclusiveMinimum": 0}}}}},
+    "confidence": {"type": "object", "properties": {"confidence": {"type": "object", "properties": {"value": {"type": "number", "exclusiveMinimum": 0, "exclusiveMaximum": 1}}}}},
+    "min_measurements": {"type": "object", "properties": {"min_measurements": {"type": "object", "properties": {"value": {"type": "integer", "minimum": 2, "maximum": 4_294_967_295_u32}}}}},
+    "min_measurements_after": {"type": "object", "properties": {"min_measurements_after": {"type": "object", "properties": {"value": {"type": "integer", "minimum": 2, "maximum": 4_294_967_295_u32}}}}},
+    "noise_floor_percent": {"type": "object", "properties": {"noise_floor_percent": {"type": "object", "properties": {"value": {"type": "number", "exclusiveMinimum": 0}}}}}
 }))]
 pub struct Analysis {
     /// The smallest shift, in multiples of noise; above 0. Can move a rank, by where a step
