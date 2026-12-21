@@ -1291,3 +1291,45 @@ fn the_user_file_states_history_keys_the_project_file_does_not() {
         "the project file wins"
     );
 }
+
+/// A cache in memory that grants claims, counts their releases, and keeps nothing put.
+#[derive(Default)]
+struct Unwritable {
+    releases: std::sync::Arc<Mutex<usize>>,
+}
+
+impl Cache for Unwritable {
+    fn get(&self, _: &str) -> Result<Option<Vec<u8>>, CacheError> {
+        Ok(None)
+    }
+
+    fn put(&self, _: &str, _: &[u8]) -> Result<(), CacheError> {
+        Err(CacheError::new("the disk is full"))
+    }
+
+    fn claim(&self, _: &str, _: u64, _: Option<&str>) -> Result<ClaimState, CacheError> {
+        Ok(ClaimState::Granted {
+            claim: Mark::new("mine").unwrap(),
+        })
+    }
+
+    fn release(&self, _: &str, _: &str) -> Result<(), CacheError> {
+        *self.releases.lock().unwrap() += 1;
+        Ok(())
+    }
+}
+
+#[test]
+fn an_answer_the_cache_cannot_keep_is_an_error_and_its_claim_is_released() {
+    let cache = Unwritable::default();
+    let releases = std::sync::Arc::clone(&cache.releases);
+    let generated = Scenario::new(41, 2).generate();
+    let store = Store::new(Serving::newest(&generated), cache);
+    let error = history::held(&store, &Unit::new("owner/repo")).unwrap_err();
+    assert!(error.reason.contains("the disk is full"), "{error}");
+    assert_eq!(
+        *releases.lock().unwrap(),
+        1,
+        "the listing's claim is given up"
+    );
+}

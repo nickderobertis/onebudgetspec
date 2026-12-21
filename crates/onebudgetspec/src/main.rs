@@ -227,7 +227,6 @@ fn run_record(
     Ok(if saved && recorded { code } else { exit::ERROR })
 }
 
-/// The process's environment, for the cache's directory and the load's source.
 /// The process's environment, for the cache's directory and the load's source; a variable
 /// either reads that is not UTF-8 is refused by name rather than passed over.
 fn environment() -> Result<Vec<(String, String)>, Error> {

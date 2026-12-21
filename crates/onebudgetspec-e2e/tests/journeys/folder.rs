@@ -197,6 +197,23 @@ fn a_run_that_cannot_be_recorded_exits_3_and_is_still_printed() {
     );
     assert_eq!(failed.json()["results"][0]["id"], "render-ms");
     assert_eq!(measured(&setup), 1);
+
+    fs::write(
+        setup.path().join("figures.json"),
+        json!({"figures": [{"id": "render-ms", "value": 9}]}).to_string(),
+    )
+    .expect("figures");
+    let failed = run(
+        &setup,
+        &["record", "--figures", "figures.json", "--record", "--json"],
+    );
+    failed.expect_status(3);
+    assert!(
+        failed.stderr.contains("cannot record the run"),
+        "{}",
+        failed.stderr
+    );
+    assert_eq!(failed.json()["results"][0]["actual"], 9.0);
 }
 
 #[test]
