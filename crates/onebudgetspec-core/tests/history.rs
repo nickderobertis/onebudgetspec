@@ -764,3 +764,129 @@ fn a_downward_shift_and_a_downward_gradual_move_are_found_with_their_signs() {
     assert!(found.change.amount < 0.0, "{:?}", found.change);
     assert!(found.suspects.commits.is_empty() && found.suspects.span.is_some());
 }
+
+#[test]
+fn a_gradual_move_on_a_line_through_0_with_no_spread_is_found_at_the_largest_ratio() {
+    // Every value on one line whose mean is 0: no deviation around it and no floor.
+    let mut scenario = Scenario::new(41, 15);
+    scenario
+        .budgets
+        .push(BudgetScenario::new("drifting", 0.0, 0.0));
+    let mut generated = scenario.generate();
+    for (index, run) in generated.runs.iter_mut().enumerate() {
+        set_value(&mut run.run.results.results[0], real(index) - 7.0);
+    }
+    let history = analysed(&generated);
+    let stretch = history.budgets[0].newest().unwrap();
+    assert_eq!(stretch.changes.len(), 1, "{stretch:?}");
+    let found = &stretch.changes[0];
+    assert_eq!(found.change.kind, ChangeKind::Gradual);
+    assert!((found.change.amount - 14.0).abs() < 1e-9, "{found:?}");
+    assert_eq!(found.change.noise_ratio.to_bits(), LARGEST_RATIO.to_bits());
+    assert!(found.suspects.commits.is_empty() && found.suspects.total == 0);
+    let span = found.suspects.span.as_ref().unwrap();
+    assert_eq!(span.first, *generated.commit(0));
+    assert_eq!(span.last, *generated.commit(14));
+}
+
+#[test]
+fn a_shift_after_failed_measurements_suspects_every_commit_back_to_the_last_value() {
+    let mut scenario = Scenario::new(43, 60);
+    let mut budget = BudgetScenario::new("shifting", 1000.0, 10.0);
+    budget.events.push(Event::Shift { at: 40, by: 10.0 });
+    scenario.budgets.push(budget);
+    let generated = scenario.generate();
+    let named = |generated: &Generated| -> Vec<_> {
+        let stretch = analysed(generated).budgets[0].newest().unwrap().clone();
+        assert_eq!(stretch.changes.len(), 1, "{stretch:?}");
+        stretch.changes[0].suspects.commits.clone()
+    };
+    assert_eq!(named(&generated), [generated.commit(40).clone()]);
+    // Commits 37 to 39 ran and failed, unavailable or missing: none of them is a value.
+    let mut failed = generated.clone();
+    for at in 37..40 {
+        let result = &mut failed.runs[at].run.results.results[0];
+        result.verdict = onebudgetspec_core::Verdict::Error;
+        result.actual = None;
+        result.headroom = None;
+        result.headroom_percent = None;
+        result.error = Some("it failed".into());
+    }
+    let between: Vec<_> = (37..=40).map(|at| generated.commit(at).clone()).collect();
+    assert_eq!(named(&failed), between);
+}
+
+/// Commits 0 to 29 of a steady budget at `level` as the base history, and commit 30's run
+/// as the current one, valued `value`.
+fn current_against(
+    level: f64,
+    value: f64,
+) -> (Generated, onebudgetspec_core::measured::MeasuredRun) {
+    let mut scenario = Scenario::new(47, 31);
+    let mut budget = BudgetScenario::new("count", level, 0.0);
+    budget.unit = "errors".into();
+    scenario.budgets.push(budget);
+    let mut generated = scenario.generate();
+    for run in &mut generated.runs {
+        set_value(&mut run.run.results.results[0], level);
+    }
+    let mut current = generated.runs.pop().unwrap();
+    generated.measured.pop();
+    set_value(&mut current.run.results.results[0], value);
+    (generated, current)
+}
+
+#[test]
+fn a_current_result_away_from_a_baseline_at_0_is_100_noises_from_0_with_no_percentage() {
+    let (generated, current) = current_against(0.0, 3.0);
+    let history = analyse(
+        &generated.base,
+        &generated.saved(),
+        Some(&current),
+        &AnalysisSettings::default(),
+    );
+    let budget = &history.budgets[0];
+    assert_eq!(budget.newest().unwrap().steps[0].noise, Noise::Zero);
+    let Standing::Judged { position, change } = &budget.current.as_ref().unwrap().standing else {
+        panic!("not judged: {budget:?}");
+    };
+    assert!((position - 100.0).abs() < 1e-9, "{position}");
+    let change = change.as_ref().unwrap();
+    assert_eq!(change.kind, ChangeKind::Result);
+    assert!(change.from_zero);
+    assert_eq!(change.percent, None);
+    assert!((change.amount - 3.0).abs() < 1e-12);
+    assert!((change.noise_ratio - 100.0).abs() < 1e-9);
+}
+
+#[test]
+fn a_current_result_is_placed_at_its_stated_measured_at_rather_than_when_it_ended() {
+    use onebudgetspec_core::measured::Extras;
+    let (generated, mut current) = current_against(100.0, 150.0);
+    let result = &current.run.results.results[0];
+    let stated = result.started_at - chrono::Duration::days(3);
+    assert_ne!(stated, result.ended_at);
+    let mut extras = Extras::default();
+    extras.measured_at = Some(stated);
+    current.set_extras("budgets.yaml", "count", extras);
+    let history = analyse(
+        &generated.base,
+        &generated.saved(),
+        Some(&current),
+        &AnalysisSettings::default(),
+    );
+    let judged = history.budgets[0].current.as_ref().unwrap();
+    let Reading::Value { at, replayed, .. } = &judged.reading else {
+        panic!("no value: {judged:?}");
+    };
+    assert_eq!(*at, stated);
+    assert!(!replayed);
+    let Standing::Judged {
+        change: Some(change),
+        ..
+    } = &judged.standing
+    else {
+        panic!("no change: {judged:?}");
+    };
+    assert_eq!(change.began_at, stated);
+}
