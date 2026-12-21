@@ -12,12 +12,13 @@ use std::path::Path;
 use std::process::ExitCode;
 
 use clap::Parser;
+use onebudgetspec_core::config::{self, Configuration, Sources};
+use onebudgetspec_core::measured::{MeasuredReport, read_figures};
 use onebudgetspec_core::{
-    CheckReport, CommandOutput, Error, Selection, Subjects, check_subjects_with, exit, load,
-    schema_bundle,
+    CommandOutput, Error, Selection, Subjects, check_subjects_with, exit, load, schema_bundle,
 };
 
-use crate::cli::{Cli, Command, Output, SelectedFiles};
+use crate::cli::{Cli, Command, ConfigCommand, Output, SelectedFiles};
 
 fn main() -> ExitCode {
     let cli = match Cli::try_parse() {
@@ -29,7 +30,17 @@ fn main() -> ExitCode {
         }
     };
     let output = cli.output();
-    let code = match run(&cli.command, output) {
+    // Every verb resolves the settings first, so a bad one is refused before anything runs.
+    let configuration = match Sources::from_process(cli.sets.clone(), cli.config.clone())
+        .and_then(|sources| config::resolve(&sources))
+    {
+        Ok(configuration) => configuration,
+        Err(error) => {
+            eprintln!("onebudgetspec: {error}");
+            return ExitCode::from(u8::try_from(exit::INVALID).unwrap_or(2));
+        }
+    };
+    let code = match run(&cli.command, output, &configuration) {
         Ok(code) => code,
         Err(error) => {
             eprintln!("onebudgetspec: {error}");
@@ -39,7 +50,7 @@ fn main() -> ExitCode {
     ExitCode::from(u8::try_from(code).unwrap_or(1))
 }
 
-fn run(command: &Command, output: Output) -> Result<i32, Error> {
+fn run(command: &Command, output: Output, configuration: &Configuration) -> Result<i32, Error> {
     let markdown_allowed = match command {
         Command::Report(_) => true,
         Command::Check(args) => args.subjects.is_some(),
@@ -65,7 +76,7 @@ fn run(command: &Command, output: Output) -> Result<i32, Error> {
             let SelectedFiles { files, select } = &args.selected;
             let budgets = load(&files.paths, files.recursive)?;
             let selected = budgets.select(&selection(select))?;
-            let checked = selected.check_with(args.command_output());
+            let checked = selected.check_measured(args.command_output());
             let report = checked.report;
             let saved = args
                 .save_results
@@ -73,11 +84,11 @@ fn run(command: &Command, output: Output) -> Result<i32, Error> {
                 .is_none_or(|path| saved(&report, path));
             let written = match output {
                 Output::Json => render::json(stdout, &report),
-                Output::Text | Output::Markdown => render::check_text(stdout, &report),
+                Output::Text | Output::Markdown => render::check_text(stdout, &report.report),
             };
             let code = delivered(written, report.exit_code());
             if let CommandOutput::Captured { .. } = args.command_output() {
-                let failed = report.results.iter().zip(&checked.output);
+                let failed = report.report.results.iter().zip(&checked.output);
                 print_failure_output(stdout, failed.map(|(result, kept)| (None, result, kept)));
             }
             Ok(if saved { code } else { exit::ERROR })
@@ -85,7 +96,7 @@ fn run(command: &Command, output: Output) -> Result<i32, Error> {
         Command::Validate(files) => {
             let budgets = load(&files.paths, files.recursive)?;
             let written = match output {
-                Output::Json => render::json(stdout, &budgets.all().list_report()),
+                Output::Json => render::json(stdout, &budgets.all().list_measured()),
                 Output::Text | Output::Markdown => writeln!(
                     stdout,
                     "valid: {} budget(s) in {} file(s)",
@@ -97,18 +108,83 @@ fn run(command: &Command, output: Output) -> Result<i32, Error> {
         }
         Command::List(args) => {
             let budgets = load(&args.files.paths, args.files.recursive)?;
-            let report = budgets.select(&selection(&args.select))?.list_report();
+            let report = budgets.select(&selection(&args.select))?.list_measured();
             let written = match output {
                 Output::Json => render::json(stdout, &report),
-                Output::Text | Output::Markdown => render::list_text(stdout, &report),
+                Output::Text | Output::Markdown => render::list_text(stdout, &report.list),
             };
             Ok(delivered(written, exit::WITHIN))
         }
         Command::Report(args) => run_report(stdout, args, output),
+        Command::Record(args) => run_record(stdout, args, output),
+        Command::Config(ConfigCommand::Show) => {
+            let written = match output {
+                Output::Json => render::json(stdout, configuration),
+                Output::Text | Output::Markdown => {
+                    write!(stdout, "{}", configuration.render_text())
+                }
+            };
+            Ok(delivered(written, exit::WITHIN))
+        }
         Command::Schema => Ok(delivered(
             render::json(stdout, &schema_bundle()),
             exit::WITHIN,
         )),
+    }
+}
+
+/// `record`: read the figures, judge each against its budget, and render and save the
+/// report as `check` does.
+fn run_record(
+    stdout: &mut impl Write,
+    args: &cli::RecordArgs,
+    output: Output,
+) -> Result<i32, Error> {
+    if output == Output::Markdown {
+        return Err(Error::Invocation {
+            message: "--output markdown is supported only by report and check --subjects".into(),
+            next: "use --output text or --output json for this command".into(),
+        });
+    }
+    if let Some(path) = &args.save_results {
+        refuse_unusable_results_file(path)?;
+    }
+    let text = read_input(&args.figures).map_err(|message| Error::Invocation {
+        message: format!("cannot read the figures document: {message}"),
+        next: "pass --figures a readable JSON file, or - with the document on stdin".into(),
+    })?;
+    let figures = read_figures(&text)?;
+    let budgets = load(&args.files.paths, args.files.recursive)?;
+    let report = budgets
+        .all()
+        .record_measured(&figures)
+        .map_err(|error| Error::Invalid {
+            problems: vec![format!(
+                "figures[{}] (\"{}\"): {}",
+                error.index, error.id, error.reason
+            )],
+        })?;
+    let saved = args
+        .save_results
+        .as_deref()
+        .is_none_or(|path| saved(&report, path));
+    let written = match output {
+        Output::Json => render::json(stdout, &report),
+        Output::Text | Output::Markdown => render::check_text(stdout, &report.report),
+    };
+    let code = delivered(written, report.exit_code());
+    Ok(if saved { code } else { exit::ERROR })
+}
+
+/// The bytes of `source`, or of stdin for `-`.
+fn read_input(source: &Path) -> Result<Vec<u8>, String> {
+    if source == Path::new("-") {
+        let mut text = Vec::new();
+        std::io::Read::read_to_end(&mut std::io::stdin().lock(), &mut text)
+            .map(|_| text)
+            .map_err(|error| format!("stdin: {error}"))
+    } else {
+        std::fs::read(source).map_err(|error| format!("{}: {error}", source.display()))
     }
 }
 
@@ -119,15 +195,7 @@ fn run_subjects(
     output: Output,
 ) -> Result<i32, Error> {
     let source = args.subjects.as_deref().unwrap_or(Path::new("-"));
-    let text = if source == Path::new("-") {
-        let mut text = Vec::new();
-        std::io::Read::read_to_end(&mut std::io::stdin().lock(), &mut text)
-            .map(|_| text)
-            .map_err(|error| format!("stdin: {error}"))
-    } else {
-        std::fs::read(source).map_err(|error| format!("{}: {error}", source.display()))
-    }
-    .map_err(|message| Error::Invocation {
+    let text = read_input(source).map_err(|message| Error::Invocation {
         message: format!("cannot read the subjects document: {message}"),
         next: "pass --subjects a readable JSON file, or - with the document on stdin".into(),
     })?;
@@ -190,7 +258,7 @@ fn print_failure_output<'a>(
 }
 
 /// Save the report to `path`, or name the reason on stderr and answer false.
-fn saved(report: &CheckReport, path: &Path) -> bool {
+fn saved(report: &MeasuredReport, path: &Path) -> bool {
     let outcome = report.save(path);
     if let Err(error) = &outcome {
         eprintln!(

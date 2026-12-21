@@ -58,6 +58,20 @@ REPORT_SCHEMAS: dict[str, dict[str, object]] = {
                         "items": {"type": "string"},
                         "type": "array",
                     },
+                    "link": {
+                        "anyOf": [{"$ref": "#/$defs/Link"}, {"type": "null"}],
+                        "description": "A link of this measurement's own, which wins over the budget's; absent when it gave\nnone.",
+                    },
+                    "measured_at": {
+                        "description": "When the figure was really taken (RFC 3339), as the measurement stated it; absent\nwhen it stated none.",
+                        "format": "date-time",
+                        "type": ["string", "null"],
+                    },
+                    "samples": {
+                        "description": "Every sample the measurement took, in the order it gave them; absent when it gave\nnone. `actual` stays the one figure judged, whatever the samples say.",
+                        "items": {"format": "double", "type": "number"},
+                        "type": "array",
+                    },
                     "started_at": {
                         "description": "When the measurement started (RFC 3339).",
                         "format": "date-time",
@@ -138,6 +152,26 @@ REPORT_SCHEMAS: dict[str, dict[str, object]] = {
                 "required": ["conditions", "cpus", "load1", "mem_available_mib"],
                 "type": "object",
             },
+            "Link": {
+                "additionalProperties": False,
+                "description": "Something to open other than the commit and time, such as a dashboard: an http or https `url` and a short `label`.",
+                "properties": {
+                    "label": {
+                        "description": "What the link is shown as, at most 40 characters.",
+                        "maxLength": 40,
+                        "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*[^\\s\\u0000-\\u001F\\u007F-\\u009F][^\\u0000-\\u001F\\u007F-\\u009F]*$",
+                        "type": "string",
+                    },
+                    "url": {
+                        "description": "An http or https address, at most 2,048 characters.",
+                        "maxLength": 2048,
+                        "pattern": "^[Hh][Tt][Tt][Pp][Ss]?://(?:[^/?#@\\s\\u0000-\\u001F\\u007F-\\u009F]*@)?(?:\\[[^\\[\\]/?#@\\s\\u0000-\\u001F\\u007F-\\u009F]+\\]|[^\\[\\]/?#@:\\s\\u0000-\\u001F\\u007F-\\u009F]+)(?::[0-9]*)?(?:[/?#][^\\s\\u0000-\\u001F\\u007F-\\u009F]*)?$",
+                        "type": "string",
+                    },
+                },
+                "required": ["url", "label"],
+                "type": "object",
+            },
             "Verdict": {
                 "description": "A result's verdict.",
                 "oneOf": [
@@ -191,6 +225,26 @@ REPORT_SCHEMAS: dict[str, dict[str, object]] = {
                     },
                 ],
             },
+            "Link": {
+                "additionalProperties": False,
+                "description": "Something to open other than the commit and time, such as a dashboard: an http or https `url` and a short `label`.",
+                "properties": {
+                    "label": {
+                        "description": "What the link is shown as, at most 40 characters.",
+                        "maxLength": 40,
+                        "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*[^\\s\\u0000-\\u001F\\u007F-\\u009F][^\\u0000-\\u001F\\u007F-\\u009F]*$",
+                        "type": "string",
+                    },
+                    "url": {
+                        "description": "An http or https address, at most 2,048 characters.",
+                        "maxLength": 2048,
+                        "pattern": "^[Hh][Tt][Tt][Pp][Ss]?://(?:[^/?#@\\s\\u0000-\\u001F\\u007F-\\u009F]*@)?(?:\\[[^\\[\\]/?#@\\s\\u0000-\\u001F\\u007F-\\u009F]+\\]|[^\\[\\]/?#@:\\s\\u0000-\\u001F\\u007F-\\u009F]+)(?::[0-9]*)?(?:[/?#][^\\s\\u0000-\\u001F\\u007F-\\u009F]*)?$",
+                        "type": "string",
+                    },
+                },
+                "required": ["url", "label"],
+                "type": "object",
+            },
             "ListedBudget": {
                 "additionalProperties": False,
                 "description": "One budget as `list` reports it: every field the file gives, plus the file.",
@@ -199,6 +253,10 @@ REPORT_SCHEMAS: dict[str, dict[str, object]] = {
                         "description": "The argv that measures it.",
                         "items": {"type": "string"},
                         "type": "array",
+                    },
+                    "commit_related": {
+                        "description": "`false` for a figure commits do not cause, such as free cache space; absent when\ntrue, the default.",
+                        "type": "boolean",
                     },
                     "description": {
                         "description": "The budget's description; null when it has none.",
@@ -217,6 +275,10 @@ REPORT_SCHEMAS: dict[str, dict[str, object]] = {
                         "description": "The budget's labels, empty when it has none.",
                         "items": {"type": "string"},
                         "type": "array",
+                    },
+                    "link": {
+                        "anyOf": [{"$ref": "#/$defs/Link"}, {"type": "null"}],
+                        "description": "The budget's own link, such as a dashboard; absent when it has none.",
                     },
                     "measure": {
                         "$ref": "#/$defs/Measure",
@@ -347,6 +409,20 @@ REPORT_SCHEMAS: dict[str, dict[str, object]] = {
                         "items": {"type": "string"},
                         "type": "array",
                     },
+                    "link": {
+                        "anyOf": [{"$ref": "#/$defs/Link"}, {"type": "null"}],
+                        "description": "A link of this measurement's own, which wins over the budget's; absent when it gave\nnone.",
+                    },
+                    "measured_at": {
+                        "description": "When the figure was really taken (RFC 3339), as the measurement stated it; absent\nwhen it stated none.",
+                        "format": "date-time",
+                        "type": ["string", "null"],
+                    },
+                    "samples": {
+                        "description": "Every sample the measurement took, in the order it gave them; absent when it gave\nnone. `actual` stays the one figure judged, whatever the samples say.",
+                        "items": {"format": "double", "type": "number"},
+                        "type": "array",
+                    },
                     "started_at": {
                         "description": "When the measurement started (RFC 3339).",
                         "format": "date-time",
@@ -427,6 +503,26 @@ REPORT_SCHEMAS: dict[str, dict[str, object]] = {
                 "required": ["conditions", "cpus", "load1", "mem_available_mib"],
                 "type": "object",
             },
+            "Link": {
+                "additionalProperties": False,
+                "description": "Something to open other than the commit and time, such as a dashboard: an http or https `url` and a short `label`.",
+                "properties": {
+                    "label": {
+                        "description": "What the link is shown as, at most 40 characters.",
+                        "maxLength": 40,
+                        "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*[^\\s\\u0000-\\u001F\\u007F-\\u009F][^\\u0000-\\u001F\\u007F-\\u009F]*$",
+                        "type": "string",
+                    },
+                    "url": {
+                        "description": "An http or https address, at most 2,048 characters.",
+                        "maxLength": 2048,
+                        "pattern": "^[Hh][Tt][Tt][Pp][Ss]?://(?:[^/?#@\\s\\u0000-\\u001F\\u007F-\\u009F]*@)?(?:\\[[^\\[\\]/?#@\\s\\u0000-\\u001F\\u007F-\\u009F]+\\]|[^\\[\\]/?#@:\\s\\u0000-\\u001F\\u007F-\\u009F]+)(?::[0-9]*)?(?:[/?#][^\\s\\u0000-\\u001F\\u007F-\\u009F]*)?$",
+                        "type": "string",
+                    },
+                },
+                "required": ["url", "label"],
+                "type": "object",
+            },
             "ListedBudget": {
                 "additionalProperties": False,
                 "description": "One budget as `list` reports it: every field the file gives, plus the file.",
@@ -435,6 +531,10 @@ REPORT_SCHEMAS: dict[str, dict[str, object]] = {
                         "description": "The argv that measures it.",
                         "items": {"type": "string"},
                         "type": "array",
+                    },
+                    "commit_related": {
+                        "description": "`false` for a figure commits do not cause, such as free cache space; absent when\ntrue, the default.",
+                        "type": "boolean",
                     },
                     "description": {
                         "description": "The budget's description; null when it has none.",
@@ -453,6 +553,10 @@ REPORT_SCHEMAS: dict[str, dict[str, object]] = {
                         "description": "The budget's labels, empty when it has none.",
                         "items": {"type": "string"},
                         "type": "array",
+                    },
+                    "link": {
+                        "anyOf": [{"$ref": "#/$defs/Link"}, {"type": "null"}],
+                        "description": "The budget's own link, such as a dashboard; absent when it has none.",
                     },
                     "measure": {
                         "$ref": "#/$defs/Measure",
@@ -517,6 +621,44 @@ REPORT_SCHEMAS: dict[str, dict[str, object]] = {
                 "required": ["file", "id", "note"],
                 "type": "object",
             },
+            "SavedAnalysis": {
+                "additionalProperties": False,
+                "description": "The `analysis` settings a project file states, saved with a run: only the keys it\nstates, each `None` where it states none. A saved run is read back only with every\nstated value in the range the configuration accepts.",
+                "properties": {
+                    "confidence": {
+                        "description": "The confidence of the expected range.",
+                        "exclusiveMaximum": 1,
+                        "exclusiveMinimum": 0,
+                        "format": "double",
+                        "type": ["number", "null"],
+                    },
+                    "min_measurements": {
+                        "description": "Distinct measurements before a budget has a baseline.",
+                        "format": "uint32",
+                        "minimum": 2,
+                        "type": ["integer", "null"],
+                    },
+                    "min_measurements_after": {
+                        "description": "Distinct measurements on the new side of a shift.",
+                        "format": "uint32",
+                        "minimum": 2,
+                        "type": ["integer", "null"],
+                    },
+                    "min_noise_ratio": {
+                        "description": "The smallest shift, in multiples of noise.",
+                        "exclusiveMinimum": 0,
+                        "format": "double",
+                        "type": ["number", "null"],
+                    },
+                    "noise_floor_percent": {
+                        "description": "The least noise, as a percentage of the mean.",
+                        "exclusiveMinimum": 0,
+                        "format": "double",
+                        "type": ["number", "null"],
+                    },
+                },
+                "type": "object",
+            },
             "UnavailableBudget": {
                 "additionalProperties": False,
                 "description": "The saved `UnavailableBudget` wire contract.",
@@ -559,6 +701,10 @@ REPORT_SCHEMAS: dict[str, dict[str, object]] = {
         "additionalProperties": False,
         "description": "The saved `BudgetRun` wire contract.",
         "properties": {
+            "analysis": {
+                "anyOf": [{"$ref": "#/$defs/SavedAnalysis"}, {"type": "null"}],
+                "description": "The `analysis` settings the project file stated when this run measured; absent when\nit stated none. A flag, a variable and the user file are never saved.",
+            },
             "attempt": {
                 "description": "Positive host attempt number; the latest completed attempt wins.",
                 "format": "uint32",
@@ -2242,6 +2388,293 @@ REPORT_SCHEMAS: dict[str, dict[str, object]] = {
         },
         "required": ["schema_version", "subjects", "unanswered"],
         "title": "subjects-report",
+        "type": "object",
+    },
+    "figures": {
+        "$defs": {
+            "FigureDocument": {
+                "additionalProperties": False,
+                "description": "One figure measured elsewhere.",
+                "properties": {
+                    "detail": {
+                        "description": "Free text kept as the result's `detail`.",
+                        "type": ["string", "null"],
+                    },
+                    "id": {
+                        "description": "The id of the budget it is a result of.",
+                        "type": "string",
+                    },
+                    "link": {
+                        "anyOf": [{"$ref": "#/$defs/Link"}, {"type": "null"}],
+                        "description": "A link of this measurement's own.",
+                    },
+                    "measured_at": {
+                        "description": "When the figure was really taken (RFC 3339).",
+                        "format": "date-time",
+                        "type": ["string", "null"],
+                    },
+                    "samples": {
+                        "description": "Every sample taken, in order; `value` stays the figure judged. `null` reads as none,\nas `read_figures` reads it.",
+                        "items": {"format": "double", "type": "number"},
+                        "type": ["array", "null"],
+                    },
+                    "value": {
+                        "description": "The one figure judged against the budget's threshold.",
+                        "format": "double",
+                        "type": "number",
+                    },
+                },
+                "required": ["id", "value"],
+                "type": "object",
+            },
+            "Link": {
+                "additionalProperties": False,
+                "description": "Something to open other than the commit and time, such as a dashboard: an http or https `url` and a short `label`.",
+                "properties": {
+                    "label": {
+                        "description": "What the link is shown as, at most 40 characters.",
+                        "maxLength": 40,
+                        "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*[^\\s\\u0000-\\u001F\\u007F-\\u009F][^\\u0000-\\u001F\\u007F-\\u009F]*$",
+                        "type": "string",
+                    },
+                    "url": {
+                        "description": "An http or https address, at most 2,048 characters.",
+                        "maxLength": 2048,
+                        "pattern": "^[Hh][Tt][Tt][Pp][Ss]?://(?:[^/?#@\\s\\u0000-\\u001F\\u007F-\\u009F]*@)?(?:\\[[^\\[\\]/?#@\\s\\u0000-\\u001F\\u007F-\\u009F]+\\]|[^\\[\\]/?#@:\\s\\u0000-\\u001F\\u007F-\\u009F]+)(?::[0-9]*)?(?:[/?#][^\\s\\u0000-\\u001F\\u007F-\\u009F]*)?$",
+                        "type": "string",
+                    },
+                },
+                "required": ["url", "label"],
+                "type": "object",
+            },
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": False,
+        "description": 'The figures document `record --figures` reads: `{"figures": [{"id", "value", ...}]}`.',
+        "properties": {
+            "figures": {
+                "description": "The figures, one per budget at most.",
+                "items": {"$ref": "#/$defs/FigureDocument"},
+                "type": "array",
+            }
+        },
+        "required": ["figures"],
+        "title": "figures",
+        "type": "object",
+    },
+    "config-show": {
+        "$defs": {
+            "Analysis": {
+                "additionalProperties": False,
+                "dependentSchemas": {
+                    "confidence": {
+                        "properties": {
+                            "confidence": {
+                                "properties": {
+                                    "value": {
+                                        "exclusiveMaximum": 1,
+                                        "exclusiveMinimum": 0,
+                                        "type": "number",
+                                    }
+                                },
+                                "type": "object",
+                            }
+                        },
+                        "type": "object",
+                    },
+                    "min_measurements": {
+                        "properties": {
+                            "min_measurements": {
+                                "properties": {
+                                    "value": {
+                                        "maximum": 4294967295,
+                                        "minimum": 2,
+                                        "type": "integer",
+                                    }
+                                },
+                                "type": "object",
+                            }
+                        },
+                        "type": "object",
+                    },
+                    "min_measurements_after": {
+                        "properties": {
+                            "min_measurements_after": {
+                                "properties": {
+                                    "value": {
+                                        "maximum": 4294967295,
+                                        "minimum": 2,
+                                        "type": "integer",
+                                    }
+                                },
+                                "type": "object",
+                            }
+                        },
+                        "type": "object",
+                    },
+                    "min_noise_ratio": {
+                        "properties": {
+                            "min_noise_ratio": {
+                                "properties": {"value": {"exclusiveMinimum": 0, "type": "number"}},
+                                "type": "object",
+                            }
+                        },
+                        "type": "object",
+                    },
+                    "noise_floor_percent": {
+                        "properties": {
+                            "noise_floor_percent": {
+                                "properties": {"value": {"exclusiveMinimum": 0, "type": "number"}},
+                                "type": "object",
+                            }
+                        },
+                        "type": "object",
+                    },
+                },
+                "description": "The `analysis` section, resolved: the numbers history is judged by. Read back only with\nevery value in its key's range.",
+                "properties": {
+                    "confidence": {
+                        "$ref": "#/$defs/Setting",
+                        "description": "The confidence of the expected range; between 0 and 1. Moves no rank.",
+                    },
+                    "min_measurements": {
+                        "$ref": "#/$defs/CountSetting",
+                        "description": "Distinct measurements before a budget has a baseline; at least 2. Can move a rank,\nby where a step is found.",
+                    },
+                    "min_measurements_after": {
+                        "$ref": "#/$defs/CountSetting",
+                        "description": "Distinct measurements on the new side of a shift; at least 2. Can move a rank, by\nwhere a step is found.",
+                    },
+                    "min_noise_ratio": {
+                        "$ref": "#/$defs/Setting",
+                        "description": "The smallest shift, in multiples of noise; above 0. Can move a rank, by where a step\nis found.",
+                    },
+                    "noise_floor_percent": {
+                        "$ref": "#/$defs/Setting",
+                        "description": "The least noise, as a percentage of the mean; above 0. Can move a rank: it divides\nthe change of a budget at the floor.",
+                    },
+                },
+                "required": [
+                    "min_noise_ratio",
+                    "confidence",
+                    "min_measurements",
+                    "min_measurements_after",
+                    "noise_floor_percent",
+                ],
+                "type": "object",
+            },
+            "CountSetting": {
+                "additionalProperties": False,
+                "description": "A resolved count: its value, its layer, and what stated it, as a `Setting` holds them.",
+                "not": {
+                    "anyOf": [
+                        {
+                            "properties": {
+                                "layer": {"const": "default"},
+                                "name": {"type": "string"},
+                            },
+                            "required": ["layer", "name"],
+                            "type": "object",
+                        },
+                        {
+                            "not": {
+                                "properties": {"name": {"minLength": 1, "type": "string"}},
+                                "required": ["name"],
+                                "type": "object",
+                            },
+                            "properties": {"layer": {"not": {"const": "default"}}},
+                            "required": ["layer"],
+                            "type": "object",
+                        },
+                    ]
+                },
+                "properties": {
+                    "layer": {"$ref": "#/$defs/Layer", "description": "The layer it came from."},
+                    "name": {
+                        "description": "The flag's path, the variable or the file's name, never a directory; absent for a\ndefault.",
+                        "type": ["string", "null"],
+                    },
+                    "value": {
+                        "description": "The value in force.",
+                        "format": "uint32",
+                        "minimum": 0,
+                        "type": "integer",
+                    },
+                },
+                "required": ["value", "layer"],
+                "type": "object",
+            },
+            "Layer": {
+                "description": "Where a setting's value came from.",
+                "oneOf": [
+                    {"const": "flag", "description": "`--set PATH=VALUE`.", "type": "string"},
+                    {
+                        "const": "environment",
+                        "description": "An `ONEBUDGETSPEC_` variable.",
+                        "type": "string",
+                    },
+                    {
+                        "const": "project",
+                        "description": "The project file, or the file `--config` or `ONEBUDGETSPEC_CONFIG` names.",
+                        "type": "string",
+                    },
+                    {"const": "user", "description": "The user file.", "type": "string"},
+                    {"const": "default", "description": "No layer stated it.", "type": "string"},
+                ],
+            },
+            "Setting": {
+                "additionalProperties": False,
+                "description": "A resolved number: its value, its layer, and the flag's path, the variable or the file's\nname that stated it.",
+                "not": {
+                    "anyOf": [
+                        {
+                            "properties": {
+                                "layer": {"const": "default"},
+                                "name": {"type": "string"},
+                            },
+                            "required": ["layer", "name"],
+                            "type": "object",
+                        },
+                        {
+                            "not": {
+                                "properties": {"name": {"minLength": 1, "type": "string"}},
+                                "required": ["name"],
+                                "type": "object",
+                            },
+                            "properties": {"layer": {"not": {"const": "default"}}},
+                            "required": ["layer"],
+                            "type": "object",
+                        },
+                    ]
+                },
+                "properties": {
+                    "layer": {"$ref": "#/$defs/Layer", "description": "The layer it came from."},
+                    "name": {
+                        "description": "The flag's path, the variable or the file's name, never a directory; absent for a\ndefault.",
+                        "type": ["string", "null"],
+                    },
+                    "value": {
+                        "description": "The value in force.",
+                        "format": "double",
+                        "type": "number",
+                    },
+                },
+                "required": ["value", "layer"],
+                "type": "object",
+            },
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": False,
+        "description": "Every setting in force, as `config show` prints it.",
+        "properties": {
+            "analysis": {
+                "$ref": "#/$defs/Analysis",
+                "description": "The numbers history is judged by.",
+            },
+            "schema_version": {"const": 1, "description": "Always `1`.", "type": "integer"},
+        },
+        "required": ["schema_version", "analysis"],
+        "title": "config-show",
         "type": "object",
     },
 }

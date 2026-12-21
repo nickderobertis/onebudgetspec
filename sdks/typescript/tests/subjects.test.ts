@@ -218,3 +218,16 @@ test("a nested budgets file's commands run from the subject's directory", async 
   expect(existsSync(join(dir, "checkout", "gate-runs.ran"))).toBe(true);
   expect(existsSync(join(dir, "checkout", "nested", "gate-runs.ran"))).toBe(false);
 });
+
+test("a context sharing an integer field's name is echoed whatever its number", async () => {
+  // `value` is a count setting's integer field and `attempt` a run's, but in a context
+  // each is the caller's own JSON, held to no width.
+  const dir = subjectsDir();
+  const context = { value: 4294967296, attempt: -1.5, nested: [{ cpus: 1e30 }] };
+  const subjects = document();
+  const first = subjects.subjects[0];
+  if (first === undefined) throw new Error("the document has no first subject");
+  first.context = context;
+  const answer = await checkSubjects({ subjects, cwd: dir, binary: builtBinary() });
+  expect(answer.subjects[0]?.context).toEqual(context);
+});

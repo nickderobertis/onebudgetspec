@@ -123,6 +123,11 @@ test.each<[string, Record<string, string>, Record<string, string>]>([
   ["the defaults", {}, {}],
   ["a leap day", { started_at: '"2024-02-29T00:00:00Z"' }, {}],
   ["a leap day of year 0", { started_at: '"0000-02-29T00:00:00Z"' }, {}],
+  [
+    "a leap second, which the binary reads and writes",
+    { started_at: '"2026-12-31T23:59:60Z"' },
+    {},
+  ],
   ["the largest uint32", {}, { cpus: "4294967295" }],
   ["the largest uint64", {}, { mem_available_mib: "18446744073709551615" }],
 ])("a report holding %s is returned", async (_what, result, host) => {
@@ -148,7 +153,6 @@ test.each<[string, Record<string, string>, Record<string, string>, string]>([
     {},
     'format "date-time"',
   ],
-  ["a second of 60", { started_at: '"2026-10-05T10:00:60Z"' }, {}, 'format "date-time"'],
   ["an hour past 23", { ended_at: '"2026-10-05T24:00:00Z"' }, {}, 'format "date-time"'],
   [
     "an offset past 23 hours",

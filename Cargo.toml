@@ -15,6 +15,10 @@ authors = ["Nick DeRobertis"]
 # consumer from resolving the binary against a different SDK patch. `just set-version`
 # rewrites it and `just versions` refuses any other.
 onebudgetspec-core = { path = "crates/onebudgetspec-core", version = "=0.3.0" }
+# The published 0.3.0, beside this tree's, for the compatibility journey: its program,
+# written against 0.3.0, is built against both and must compile and answer the same with
+# each. Pinned to that release on purpose; `just set-version` never bumps it.
+onebudgetspec-core-released = { package = "onebudgetspec-core", version = "=0.3.0" }
 
 chrono = { version = "0.4.45", default-features = false, features = ["std", "serde", "clock"] }
 clap = { version = "4.6.7", features = ["derive"] }

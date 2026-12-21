@@ -10,7 +10,9 @@ pub use text::render_text;
 
 // llmlint: ignore-block[invalid_states_unrepresentable] These are the fixed serde wire structs shared with installed consumers; changing String, Option or bool fields to domain newtypes or outcome enums would change that agreed Rust API and schema. validate_run/compare_json and validate_history validate saved observations at entry; validate_request and validated_report_history guard delivery inputs. Arithmetic and rendering preserve the ordinary report rather than replacing its types.
 /// The saved `BudgetRun` wire contract.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+// Its `Deserialize` (measured/wire.rs) reads a run carrying this release's additions and
+// leaves them out; `MeasuredRun` keeps them.
+#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct BudgetRun {
     /// Always `1`.
@@ -42,20 +44,8 @@ pub struct BudgetRun {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub enforcement_exclude_labels: Vec<String>,
     /// One short note per catalog row, shown at the end of that row's report status.
-    #[serde(
-        default,
-        deserialize_with = "null_is_empty",
-        skip_serializing_if = "Vec::is_empty"
-    )]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub result_notes: Vec<ResultNote>,
-}
-
-/// The generated Python model dumps an absent optional list as `null`, so a run that SDK
-/// loaded and saved again reads as one with no notes rather than as a refused document.
-fn null_is_empty<'de, D: serde::Deserializer<'de>>(
-    deserializer: D,
-) -> Result<Vec<ResultNote>, D::Error> {
-    Ok(Option::<Vec<ResultNote>>::deserialize(deserializer)?.unwrap_or_default())
 }
 
 /// The saved `UnavailableBudget` wire contract.

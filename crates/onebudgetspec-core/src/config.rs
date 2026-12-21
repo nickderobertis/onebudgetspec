@@ -1,0 +1,947 @@
+//! Layered settings: each key takes its value from the first layer that states it.
+//!
+//! 1. A flag, `--set PATH=VALUE`, repeatable, the later of two for one path winning.
+//! 2. The environment: `ONEBUDGETSPEC_` and the path in capitals, its segments joined by
+//!    two underscores, as `ONEBUDGETSPEC_ANALYSIS__MIN_NOISE_RATIO`. An empty variable is
+//!    unset.
+//! 3. The project file: the nearest `onebudgetspec.yaml` from the working directory up.
+//! 4. The user file: `onebudgetspec/config.yaml` in the user's configuration directory.
+//! 5. The default, declared in [`crate::history`].
+//!
+//! Mappings merge key by key; a list or single value is replaced whole. A flag's or
+//! variable's value is read as YAML. `--config FILE`, else `ONEBUDGETSPEC_CONFIG`, names one
+//! file read in place of both files, as the project layer. An unknown key, a wrong type or a
+//! value out of range is refused, naming the key and the layer that stated it.
+
+use std::fmt;
+use std::path::{Path, PathBuf};
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::history;
+use crate::measured::SavedAnalysis;
+use crate::model::SCHEMA_VERSION;
+
+/// The prefix of every configuration variable.
+pub const ENV_PREFIX: &str = "ONEBUDGETSPEC_";
+/// The variable naming one file read in place of the project and user files.
+pub const CONFIG_ENV: &str = "ONEBUDGETSPEC_CONFIG";
+/// The project file's name, found from the working directory up.
+pub const PROJECT_FILE: &str = "onebudgetspec.yaml";
+/// The user file, relative to the user's configuration directory.
+pub const USER_FILE: [&str; 2] = ["onebudgetspec", "config.yaml"];
+/// The `ONEBUDGETSPEC_` variables that are not configuration and keep their own meaning.
+pub const NOT_CONFIGURATION: [&str; 6] = [
+    "ONEBUDGETSPEC_RESULT",
+    "ONEBUDGETSPEC_BUDGET_ID",
+    "ONEBUDGETSPEC_BIN",
+    "ONEBUDGETSPEC_PYTHON",
+    "ONEBUDGETSPEC_CACHE_DIR",
+    CONFIG_ENV,
+];
+
+/// Where a setting's value came from.
+#[non_exhaustive]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum Layer {
+    /// `--set PATH=VALUE`.
+    Flag,
+    /// An `ONEBUDGETSPEC_` variable.
+    Environment,
+    /// The project file, or the file `--config` or `ONEBUDGETSPEC_CONFIG` names.
+    Project,
+    /// The user file.
+    User,
+    /// No layer stated it.
+    Default,
+}
+
+impl Layer {
+    /// The spelling `config show` uses.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Flag => "flag",
+            Self::Environment => "environment",
+            Self::Project => "project",
+            Self::User => "user",
+            Self::Default => "default",
+        }
+    }
+}
+
+// llmlint: ignore-block[invalid_states_unrepresentable] `{value, layer, name?}` is the `config-show` wire shape both SDKs generate their models from and other repositories build against; a layer-tagged enum would change that schema and this public Rust API. `resolve` builds every setting in one place, naming a source for each layer but the default, and reading one back refuses a stated layer without a name and a default with one.
+/// A resolved number: its value, its layer, and the flag's path, the variable or the file's
+/// name that stated it.
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+// The schema states what `SettingDocument::agreed` holds a read setting to: it is neither a
+// default naming a source nor another layer naming none or an empty one.
+#[schemars(extend("not" = {"anyOf": [
+    {"type": "object", "required": ["layer", "name"],
+     "properties": {"layer": {"const": "default"}, "name": {"type": "string"}}},
+    {"type": "object", "required": ["layer"], "properties": {"layer": {"not": {"const": "default"}}},
+     "not": {"type": "object", "required": ["name"], "properties": {"name": {"type": "string", "minLength": 1}}}}
+]}))]
+pub struct Setting {
+    /// The value in force.
+    pub value: f64,
+    /// The layer it came from.
+    pub layer: Layer,
+    /// The flag's path, the variable or the file's name, never a directory; absent for a
+    /// default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+}
+
+/// A resolved count: its value, its layer, and what stated it, as a `Setting` holds them.
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+// The schema states what `SettingDocument::agreed` holds a read setting to: it is neither a
+// default naming a source nor another layer naming none or an empty one.
+#[schemars(extend("not" = {"anyOf": [
+    {"type": "object", "required": ["layer", "name"],
+     "properties": {"layer": {"const": "default"}, "name": {"type": "string"}}},
+    {"type": "object", "required": ["layer"], "properties": {"layer": {"not": {"const": "default"}}},
+     "not": {"type": "object", "required": ["name"], "properties": {"name": {"type": "string", "minLength": 1}}}}
+]}))]
+pub struct CountSetting {
+    /// The value in force.
+    pub value: u32,
+    /// The layer it came from.
+    pub layer: Layer,
+    /// The flag's path, the variable or the file's name, never a directory; absent for a
+    /// default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+}
+
+// llmlint: ignore-end[invalid_states_unrepresentable]
+
+/// A setting as written, before its layer and name are held to agree.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SettingDocument<T> {
+    value: T,
+    layer: Layer,
+    #[serde(default)]
+    name: Option<String>,
+}
+
+impl<T> SettingDocument<T> {
+    /// Its parts, when a default names nothing and every other layer names its source.
+    fn agreed<E: serde::de::Error>(self) -> Result<(T, Layer, Option<String>), E> {
+        match (self.layer, self.name) {
+            (Layer::Default, Some(name)) => Err(E::custom(format!(
+                "a default setting names no source, but this one names \"{name}\""
+            ))),
+            (Layer::Default, None) => Ok((self.value, Layer::Default, None)),
+            (layer, Some(name)) if !name.is_empty() => Ok((self.value, layer, Some(name))),
+            (layer, _) => Err(E::custom(format!(
+                "a setting from the {} layer must name the flag, variable or file that stated it",
+                layer.as_str()
+            ))),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for Setting {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let (value, layer, name) = SettingDocument::<f64>::deserialize(deserializer)?.agreed()?;
+        Ok(Self { value, layer, name })
+    }
+}
+
+impl<'de> Deserialize<'de> for CountSetting {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let (value, layer, name) = SettingDocument::<u32>::deserialize(deserializer)?.agreed()?;
+        Ok(Self { value, layer, name })
+    }
+}
+
+/// The `analysis` section, resolved: the numbers history is judged by. Read back only with
+/// every value in its key's range.
+// The schema states each key's range, as `out_of_range` holds a read value to it, beside the
+// shared `Setting` and `CountSetting` shapes the SDKs generate their models from: each key is
+// required, so its dependent schema always applies.
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(extend("dependentSchemas" = {
+    "min_noise_ratio": {"type": "object", "properties": {"min_noise_ratio": {"type": "object", "properties": {"value": {"type": "number", "exclusiveMinimum": 0}}}}},
+    "confidence": {"type": "object", "properties": {"confidence": {"type": "object", "properties": {"value": {"type": "number", "exclusiveMinimum": 0, "exclusiveMaximum": 1}}}}},
+    "min_measurements": {"type": "object", "properties": {"min_measurements": {"type": "object", "properties": {"value": {"type": "integer", "minimum": 2, "maximum": 4_294_967_295_u32}}}}},
+    "min_measurements_after": {"type": "object", "properties": {"min_measurements_after": {"type": "object", "properties": {"value": {"type": "integer", "minimum": 2, "maximum": 4_294_967_295_u32}}}}},
+    "noise_floor_percent": {"type": "object", "properties": {"noise_floor_percent": {"type": "object", "properties": {"value": {"type": "number", "exclusiveMinimum": 0}}}}}
+}))]
+pub struct Analysis {
+    /// The smallest shift, in multiples of noise; above 0. Can move a rank, by where a step
+    /// is found.
+    pub min_noise_ratio: Setting,
+    /// The confidence of the expected range; between 0 and 1. Moves no rank.
+    pub confidence: Setting,
+    /// Distinct measurements before a budget has a baseline; at least 2. Can move a rank,
+    /// by where a step is found.
+    pub min_measurements: CountSetting,
+    /// Distinct measurements on the new side of a shift; at least 2. Can move a rank, by
+    /// where a step is found.
+    pub min_measurements_after: CountSetting,
+    /// The least noise, as a percentage of the mean; above 0. Can move a rank: it divides
+    /// the change of a budget at the floor.
+    pub noise_floor_percent: Setting,
+}
+
+/// A resolved `analysis` section as written, before its values are held to their ranges.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AnalysisDocument {
+    min_noise_ratio: Setting,
+    confidence: Setting,
+    min_measurements: CountSetting,
+    min_measurements_after: CountSetting,
+    noise_floor_percent: Setting,
+}
+
+impl<'de> Deserialize<'de> for Analysis {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let document = AnalysisDocument::deserialize(deserializer)?;
+        let analysis = Self {
+            min_noise_ratio: document.min_noise_ratio,
+            confidence: document.confidence,
+            min_measurements: document.min_measurements,
+            min_measurements_after: document.min_measurements_after,
+            noise_floor_percent: document.noise_floor_percent,
+        };
+        let values = analysis.values();
+        for (key, value) in [
+            (Key::MinNoiseRatio, values.min_noise_ratio),
+            (Key::Confidence, values.confidence),
+            (Key::MinMeasurements, f64::from(values.min_measurements)),
+            (
+                Key::MinMeasurementsAfter,
+                f64::from(values.min_measurements_after),
+            ),
+            (Key::NoiseFloorPercent, values.noise_floor_percent),
+        ] {
+            if let Some(reason) = out_of_range(key.kind(), value) {
+                return Err(serde::de::Error::custom(format!(
+                    "{SECTION}.{} {reason}",
+                    key.name()
+                )));
+            }
+        }
+        Ok(analysis)
+    }
+}
+
+impl Analysis {
+    /// The values alone.
+    #[must_use]
+    pub fn values(&self) -> history::AnalysisSettings {
+        history::AnalysisSettings {
+            min_noise_ratio: self.min_noise_ratio.value,
+            confidence: self.confidence.value,
+            min_measurements: self.min_measurements.value,
+            min_measurements_after: self.min_measurements_after.value,
+            noise_floor_percent: self.noise_floor_percent.value,
+        }
+    }
+}
+
+/// Every setting in force, as `config show` prints it.
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(title = "config-show")]
+pub struct Configuration {
+    /// Always `1`.
+    #[schemars(schema_with = "crate::model::schema_version_schema")]
+    #[serde(deserialize_with = "supported_schema_version")]
+    pub schema_version: u32,
+    /// The numbers history is judged by.
+    pub analysis: Analysis,
+    #[serde(skip)]
+    saved: SavedAnalysis,
+}
+
+/// A `schema_version` this release writes, refusing any other.
+fn supported_schema_version<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<u32, D::Error> {
+    let version = u32::deserialize(deserializer)?;
+    if version == SCHEMA_VERSION {
+        Ok(version)
+    } else {
+        Err(serde::de::Error::custom(format!(
+            "schema_version {version} is not supported; this release reads {SCHEMA_VERSION}"
+        )))
+    }
+}
+
+impl Configuration {
+    /// What the project file, or the file `--config` names, states of `analysis`: what a
+    /// saved run keeps. `None` when it states none; a flag, a variable and the user file
+    /// are never in it.
+    #[must_use]
+    pub fn saved_analysis(&self) -> Option<SavedAnalysis> {
+        (!self.saved.is_empty()).then(|| self.saved.clone())
+    }
+
+    /// One line per key: its path, its value, and the layer and name that stated it.
+    #[must_use]
+    pub fn render_text(&self) -> String {
+        let analysis = &self.analysis;
+        let lines = [
+            (
+                "min_noise_ratio",
+                analysis.min_noise_ratio.value.to_string(),
+                analysis.min_noise_ratio.layer,
+                &analysis.min_noise_ratio.name,
+            ),
+            (
+                "confidence",
+                analysis.confidence.value.to_string(),
+                analysis.confidence.layer,
+                &analysis.confidence.name,
+            ),
+            (
+                "min_measurements",
+                analysis.min_measurements.value.to_string(),
+                analysis.min_measurements.layer,
+                &analysis.min_measurements.name,
+            ),
+            (
+                "min_measurements_after",
+                analysis.min_measurements_after.value.to_string(),
+                analysis.min_measurements_after.layer,
+                &analysis.min_measurements_after.name,
+            ),
+            (
+                "noise_floor_percent",
+                analysis.noise_floor_percent.value.to_string(),
+                analysis.noise_floor_percent.layer,
+                &analysis.noise_floor_percent.name,
+            ),
+        ];
+        lines
+            .into_iter()
+            .map(|(key, value, layer, name)| match name {
+                Some(name) => format!("analysis.{key} = {value} ({}: {name})\n", layer.as_str()),
+                None => format!("analysis.{key} = {value} ({})\n", layer.as_str()),
+            })
+            .collect()
+    }
+}
+
+/// What one resolution reads: the flags given, the file named in place of both files, the
+/// environment, and the directory the project file is found from.
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Sources {
+    /// Each `--set PATH=VALUE`, in the order given.
+    pub sets: Vec<String>,
+    /// `--config FILE`; when `None`, `ONEBUDGETSPEC_CONFIG` in `environment` when non-empty.
+    pub config_file: Option<PathBuf>,
+    /// The environment: the configuration variables, `ONEBUDGETSPEC_CONFIG`, and the
+    /// variables that locate the user's configuration directory.
+    pub environment: Vec<(String, String)>,
+    /// Where the search for the project file starts.
+    pub working_directory: PathBuf,
+}
+
+impl Sources {
+    /// Nothing given, read from `working_directory`.
+    #[must_use]
+    pub fn new(working_directory: impl Into<PathBuf>) -> Self {
+        Self {
+            working_directory: working_directory.into(),
+            ..Self::default()
+        }
+    }
+
+    /// `sets` and `config_file` as given, with this process's environment and working
+    /// directory.
+    ///
+    /// # Errors
+    ///
+    /// [`ConfigError`] when the working directory cannot be read, or a configuration
+    /// variable, `ONEBUDGETSPEC_CONFIG` among them, holds text that is not UTF-8.
+    pub fn from_process(
+        sets: Vec<String>,
+        config_file: Option<PathBuf>,
+    ) -> Result<Self, ConfigError> {
+        let working_directory = std::env::current_dir().map_err(|error| ConfigError {
+            key: String::new(),
+            stated_by: "the working directory".into(),
+            reason: format!("cannot be read: {error}"),
+        })?;
+        let mut environment = Vec::new();
+        for (name, value) in std::env::vars_os() {
+            // A variable whose name is not UTF-8 cannot be one of ours.
+            let Ok(name) = name.into_string() else {
+                continue;
+            };
+            if let Ok(value) = value.into_string() {
+                environment.push((name, value));
+                continue;
+            }
+            let path = configuration_path(&name);
+            if path.is_some() || name == CONFIG_ENV {
+                return Err(ConfigError {
+                    key: path.unwrap_or_default(),
+                    stated_by: format!("the environment variable {name}"),
+                    reason: "holds text that is not UTF-8".into(),
+                });
+            }
+        }
+        Ok(Self {
+            sets,
+            config_file,
+            environment,
+            working_directory,
+        })
+    }
+
+    fn variable(&self, name: &str) -> Option<&str> {
+        self.environment
+            .iter()
+            .rev()
+            .find(|(key, _)| key == name)
+            .map(|(_, value)| value.as_str())
+            .filter(|value| !value.is_empty())
+    }
+}
+
+/// Why the configuration was refused: the key, what stated it, and what is wrong.
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConfigError {
+    /// The key's dotted path, as `analysis.confidence`; empty for a whole file.
+    pub key: String,
+    /// The layer and what in it stated the key, as `the environment variable
+    /// ONEBUDGETSPEC_ANALYSIS__CONFIDENCE`.
+    pub stated_by: String,
+    /// What is wrong.
+    pub reason: String,
+}
+
+impl fmt::Display for ConfigError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.key.is_empty() {
+            write!(f, "configuration: {} {}", self.stated_by, self.reason)?;
+        } else {
+            write!(
+                f,
+                "configuration: {}: {}, set by {}",
+                self.key, self.reason, self.stated_by
+            )?;
+        }
+        write!(
+            f,
+            "\nnext: fix or remove that setting, then re-run; `onebudgetspec config show` prints what is in force"
+        )
+    }
+}
+
+impl std::error::Error for ConfigError {}
+
+/// What a key's value must be.
+#[derive(Clone, Copy)]
+enum Kind {
+    /// A number above 0.
+    Positive,
+    /// A number strictly between 0 and 1.
+    Probability,
+    /// A whole number of at least 2.
+    Count,
+}
+
+/// The section every key below lives in.
+const SECTION: &str = "analysis";
+
+/// A key of the section.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Key {
+    MinNoiseRatio,
+    Confidence,
+    MinMeasurements,
+    MinMeasurementsAfter,
+    NoiseFloorPercent,
+}
+
+impl Key {
+    /// Every key, in the order `config show` prints them.
+    const ALL: [Self; 5] = [
+        Self::MinNoiseRatio,
+        Self::Confidence,
+        Self::MinMeasurements,
+        Self::MinMeasurementsAfter,
+        Self::NoiseFloorPercent,
+    ];
+
+    fn named(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|key| key.name() == name)
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::MinNoiseRatio => "min_noise_ratio",
+            Self::Confidence => "confidence",
+            Self::MinMeasurements => "min_measurements",
+            Self::MinMeasurementsAfter => "min_measurements_after",
+            Self::NoiseFloorPercent => "noise_floor_percent",
+        }
+    }
+
+    /// What its value must be.
+    fn kind(self) -> Kind {
+        match self {
+            Self::MinNoiseRatio | Self::NoiseFloorPercent => Kind::Positive,
+            Self::Confidence => Kind::Probability,
+            Self::MinMeasurements | Self::MinMeasurementsAfter => Kind::Count,
+        }
+    }
+}
+
+/// Why `value` is outside what `kind` accepts, or `None` when it is inside.
+fn out_of_range(kind: Kind, value: f64) -> Option<String> {
+    match kind {
+        Kind::Count => {
+            (value < 2.0).then(|| format!("{value} is under 2; a count must be at least 2"))
+        }
+        Kind::Positive => {
+            (!(value.is_finite() && value > 0.0)).then(|| format!("{value} is not above 0"))
+        }
+        Kind::Probability => {
+            (!(value > 0.0 && value < 1.0)).then(|| format!("{value} is not between 0 and 1"))
+        }
+    }
+}
+
+/// Why `value` is outside the range the `analysis` key `key` accepts, or `None` when it is
+/// inside or `key` is no setting: how a saved or shown document is held to the ranges a
+/// layer is.
+pub(crate) fn analysis_range_problem(key: &str, value: f64) -> Option<String> {
+    Key::named(key).and_then(|key| out_of_range(key.kind(), value))
+}
+
+/// One layer's source: what `config show` names it, and how an error describes it.
+#[derive(Clone)]
+struct Origin {
+    layer: Layer,
+    /// The flag's path, the variable or the file's name.
+    name: String,
+    /// How an error names it.
+    stated_by: String,
+}
+
+/// A value a layer states for a key, checked.
+#[derive(Clone, Copy)]
+enum Stated {
+    Number(f64),
+    Count(u32),
+}
+
+/// Resolve every setting from `sources`.
+///
+/// # Errors
+///
+/// [`ConfigError`] naming the key and the layer of an unknown key, a wrong type or a value
+/// out of range, of a malformed `--set`, or of a file that cannot be read or is not a
+/// mapping; or naming the file `--config` or `ONEBUDGETSPEC_CONFIG` gives when it cannot be
+/// read.
+pub fn resolve(sources: &Sources) -> Result<Configuration, ConfigError> {
+    // Highest layer first, so the first to state a key wins.
+    let mut stated = Vec::new();
+    stated_by_flags(sources, &mut stated)?;
+    stated_by_environment(sources, &mut stated)?;
+    let saved = stated_by_files(sources, &mut stated)?;
+    let pick = |key: Key| stated.iter().find(|(stated, _, _)| *stated == key);
+    let number = |key: Key, default: f64| match pick(key) {
+        Some((_, Stated::Number(value), origin)) => setting(*value, origin),
+        _ => Setting {
+            value: default,
+            layer: Layer::Default,
+            name: None,
+        },
+    };
+    let count = |key: Key, default: u32| match pick(key) {
+        Some((_, Stated::Count(value), origin)) => CountSetting {
+            value: *value,
+            layer: origin.layer,
+            name: Some(origin.name.clone()),
+        },
+        _ => CountSetting {
+            value: default,
+            layer: Layer::Default,
+            name: None,
+        },
+    };
+    let defaults = history::AnalysisSettings::default();
+    Ok(Configuration {
+        schema_version: SCHEMA_VERSION,
+        analysis: Analysis {
+            min_noise_ratio: number(Key::MinNoiseRatio, defaults.min_noise_ratio),
+            confidence: number(Key::Confidence, defaults.confidence),
+            min_measurements: count(Key::MinMeasurements, defaults.min_measurements),
+            min_measurements_after: count(
+                Key::MinMeasurementsAfter,
+                defaults.min_measurements_after,
+            ),
+            noise_floor_percent: number(Key::NoiseFloorPercent, defaults.noise_floor_percent),
+        },
+        saved,
+    })
+}
+
+/// What a layer stated: each key, its checked value, and where it came from.
+type StatedKeys = Vec<(Key, Stated, Origin)>;
+
+fn stated_by_flags(sources: &Sources, stated: &mut StatedKeys) -> Result<(), ConfigError> {
+    // The last --set of a path wins, so the flags are read from the last.
+    for (index, set) in sources.sets.iter().enumerate().rev() {
+        let (path, text) = set.split_once('=').ok_or_else(|| ConfigError {
+            key: set.clone(),
+            stated_by: format!("the flag --set {set}"),
+            reason: "is not PATH=VALUE".into(),
+        })?;
+        let origin = Origin {
+            layer: Layer::Flag,
+            name: path.to_owned(),
+            stated_by: format!("the flag --set {path} (the {} --set)", ordinal(index + 1)),
+        };
+        let value = yaml_value(text, path, &origin)?;
+        collect(&segments(path, &origin)?, value, &origin, stated)?;
+    }
+    Ok(())
+}
+
+fn stated_by_environment(sources: &Sources, stated: &mut StatedKeys) -> Result<(), ConfigError> {
+    let mut variables: Vec<&(String, String)> = sources.environment.iter().collect();
+    variables.sort();
+    for (name, text) in variables {
+        let Some(path) = configuration_path(name) else {
+            continue;
+        };
+        if text.is_empty() {
+            continue;
+        }
+        let origin = Origin {
+            layer: Layer::Environment,
+            name: name.clone(),
+            stated_by: format!("the environment variable {name}"),
+        };
+        let value = yaml_value(text, &path, &origin)?;
+        collect(&segments(&path, &origin)?, value, &origin, stated)?;
+    }
+    Ok(())
+}
+
+/// The keys the project and user files state, or the file named in place of both; and
+/// what the project layer's file states, which a saved run keeps.
+fn stated_by_files(
+    sources: &Sources,
+    stated: &mut StatedKeys,
+) -> Result<SavedAnalysis, ConfigError> {
+    let named = sources
+        .config_file
+        .clone()
+        .or_else(|| sources.variable(CONFIG_ENV).map(PathBuf::from));
+    let files = match named {
+        Some(path) => {
+            let path = sources.working_directory.join(path);
+            if !path.is_file() {
+                return Err(ConfigError {
+                    key: String::new(),
+                    stated_by: format!("the configuration file {}", path.display()),
+                    reason: "does not exist; name an existing file with --config or ONEBUDGETSPEC_CONFIG".into(),
+                });
+            }
+            vec![(Layer::Project, path)]
+        }
+        None => [
+            project_file(&sources.working_directory).map(|path| (Layer::Project, path)),
+            user_config_directory(sources)
+                .map(|directory| directory.join(USER_FILE[0]).join(USER_FILE[1]))
+                .filter(|path| path.is_file())
+                .map(|path| (Layer::User, path)),
+        ]
+        .into_iter()
+        .flatten()
+        .collect(),
+    };
+    let mut saved = SavedAnalysis::default();
+    for (layer, path) in files {
+        let origin = Origin {
+            layer,
+            name: path
+                .file_name()
+                .map_or_else(String::new, |name| name.to_string_lossy().into_owned()),
+            stated_by: format!(
+                "the {} file {}",
+                if layer == Layer::Project {
+                    "project"
+                } else {
+                    "user"
+                },
+                path.display()
+            ),
+        };
+        let text = std::fs::read_to_string(&path).map_err(|error| ConfigError {
+            key: String::new(),
+            stated_by: origin.stated_by.clone(),
+            reason: format!("cannot be read: {error}"),
+        })?;
+        let value = if text.trim().is_empty() {
+            Value::Null
+        } else {
+            read_yaml(&text).map_err(|error| ConfigError {
+                key: String::new(),
+                stated_by: origin.stated_by.clone(),
+                reason: format!("is not valid YAML: {error}"),
+            })?
+        };
+        // Collected apart, so the project file's saved settings are all it states even
+        // where a higher layer wins.
+        let mut own = Vec::new();
+        match value {
+            Value::Null => {}
+            Value::Object(_) => collect(&[], value, &origin, &mut own)?,
+            other => {
+                return Err(ConfigError {
+                    key: String::new(),
+                    stated_by: origin.stated_by,
+                    reason: format!("holds {} rather than a mapping of settings", kind(&other)),
+                });
+            }
+        }
+        for (key, value, origin) in own {
+            if layer == Layer::Project {
+                save(&mut saved, key, value);
+            }
+            if !stated.iter().any(|(stated, _, _)| *stated == key) {
+                stated.push((key, value, origin));
+            }
+        }
+    }
+
+    Ok(saved)
+}
+
+fn setting(value: f64, origin: &Origin) -> Setting {
+    Setting {
+        value,
+        layer: origin.layer,
+        name: Some(origin.name.clone()),
+    }
+}
+
+fn save(saved: &mut SavedAnalysis, key: Key, value: Stated) {
+    let number = match value {
+        Stated::Number(number) => Some(number),
+        Stated::Count(_) => None,
+    };
+    let count = match value {
+        Stated::Count(count) => Some(count),
+        Stated::Number(_) => None,
+    };
+    match key {
+        Key::MinNoiseRatio => saved.min_noise_ratio = number,
+        Key::Confidence => saved.confidence = number,
+        Key::MinMeasurements => saved.min_measurements = count,
+        Key::MinMeasurementsAfter => saved.min_measurements_after = count,
+        Key::NoiseFloorPercent => saved.noise_floor_percent = number,
+    }
+}
+
+fn ordinal(position: usize) -> String {
+    let suffix = match (position % 10, position % 100) {
+        (_, 11..=13) => "th",
+        (1, _) => "st",
+        (2, _) => "nd",
+        (3, _) => "rd",
+        _ => "th",
+    };
+    format!("{position}{suffix}")
+}
+
+/// The dotted path a variable encodes, or `None` for a variable that is not configuration:
+/// one outside the prefix, one of [`NOT_CONFIGURATION`], or one whose name holds no `__`
+/// and names no section.
+fn configuration_path(name: &str) -> Option<String> {
+    let rest = name.strip_prefix(ENV_PREFIX)?;
+    if NOT_CONFIGURATION.contains(&name) || rest.is_empty() {
+        return None;
+    }
+    let path = rest
+        .split("__")
+        .map(str::to_lowercase)
+        .collect::<Vec<_>>()
+        .join(".");
+    (rest.contains("__") || path == SECTION).then_some(path)
+}
+
+fn segments(path: &str, origin: &Origin) -> Result<Vec<String>, ConfigError> {
+    let segments: Vec<String> = path.split('.').map(str::to_owned).collect();
+    if segments.iter().any(String::is_empty) {
+        return Err(ConfigError {
+            key: path.to_owned(),
+            stated_by: origin.stated_by.clone(),
+            reason: "is not a dotted path of keys, such as analysis.min_noise_ratio".into(),
+        });
+    }
+    Ok(segments)
+}
+
+fn yaml_value(text: &str, path: &str, origin: &Origin) -> Result<Value, ConfigError> {
+    if text.trim().is_empty() {
+        return Ok(Value::Null);
+    }
+    read_yaml(text).map_err(|error| ConfigError {
+        key: path.to_owned(),
+        stated_by: origin.stated_by.clone(),
+        reason: format!("{text:?} is not a YAML value: {error}"),
+    })
+}
+
+/// Check `value`, stated at `path`, and add each key it states to `stated`, unless a higher
+/// layer already stated it. A mapping merges key by key.
+fn collect(
+    path: &[String],
+    value: Value,
+    origin: &Origin,
+    stated: &mut StatedKeys,
+) -> Result<(), ConfigError> {
+    let shown = path.join(".");
+    let refuse = |reason: String| ConfigError {
+        key: shown.clone(),
+        stated_by: origin.stated_by.clone(),
+        reason,
+    };
+    let nested = |key: String| {
+        let mut nested = path.to_vec();
+        nested.push(key);
+        nested
+    };
+    match path {
+        [] => {
+            let Value::Object(fields) = value else {
+                return Err(refuse(format!(
+                    "holds {} rather than a mapping",
+                    kind(&value)
+                )));
+            };
+            fields
+                .into_iter()
+                .try_for_each(|(key, inner)| collect(&nested(key), inner, origin, stated))
+        }
+        [section] if section == SECTION => {
+            let Value::Object(fields) = value else {
+                return Err(refuse(format!(
+                    "is {} rather than a mapping of its keys",
+                    kind(&value)
+                )));
+            };
+            fields
+                .into_iter()
+                .try_for_each(|(key, inner)| collect(&nested(key), inner, origin, stated))
+        }
+        [section, key] if section == SECTION => {
+            let Some(key) = Key::named(key) else {
+                return Err(unknown(&shown, origin));
+            };
+            let checked = check(&value, key.kind()).map_err(refuse)?;
+            if !stated.iter().any(|(stated, _, _)| *stated == key) {
+                stated.push((key, checked, origin.clone()));
+            }
+            Ok(())
+        }
+        _ => Err(unknown(&shown, origin)),
+    }
+}
+
+fn unknown(path: &str, origin: &Origin) -> ConfigError {
+    let keys: Vec<String> = Key::ALL
+        .iter()
+        .map(|key| format!("{SECTION}.{}", key.name()))
+        .collect();
+    ConfigError {
+        key: path.to_owned(),
+        stated_by: origin.stated_by.clone(),
+        reason: format!("is not a setting; the settings are {}", keys.join(", ")),
+    }
+}
+
+fn check(value: &Value, rule: Kind) -> Result<Stated, String> {
+    let Value::Number(number) = value else {
+        return Err(format!(
+            "is {} rather than {}",
+            kind(value),
+            match rule {
+                Kind::Count => "a whole number",
+                Kind::Positive | Kind::Probability => "a number",
+            }
+        ));
+    };
+    match rule {
+        Kind::Count => {
+            let count = number
+                .as_u64()
+                .ok_or_else(|| format!("is {number} rather than a whole number"))?;
+            let count = u32::try_from(count).map_err(|_| format!("{count} is too large"))?;
+            out_of_range(rule, f64::from(count)).map_or(Ok(Stated::Count(count)), Err)
+        }
+        // The YAML reader refuses a non-finite number, so every one here is finite.
+        Kind::Positive | Kind::Probability => {
+            let value = number.as_f64().unwrap_or(f64::NAN);
+            out_of_range(rule, value).map_or(Ok(Stated::Number(value)), Err)
+        }
+    }
+}
+
+/// `text` as YAML, its errors on one line with no snippet of the input.
+fn read_yaml(text: &str) -> Result<Value, serde_saphyr::Error> {
+    let options = serde_saphyr::options! { with_snippet: false };
+    serde_saphyr::from_str_with_options(text, options)
+}
+
+fn kind(value: &Value) -> &'static str {
+    crate::measured::kind(value)
+}
+
+/// The nearest `onebudgetspec.yaml` from `directory` up.
+fn project_file(directory: &Path) -> Option<PathBuf> {
+    let directory = std::path::absolute(directory).unwrap_or_else(|_| directory.to_path_buf());
+    directory
+        .ancestors()
+        .map(|ancestor| ancestor.join(PROJECT_FILE))
+        .find(|path| path.is_file())
+}
+
+/// The user's configuration directory: `XDG_CONFIG_HOME` when it is an absolute path, on
+/// every platform; else `%APPDATA%` on Windows, `$HOME/Library/Application Support` on
+/// macOS and `$HOME/.config` elsewhere.
+#[must_use]
+pub fn user_config_directory(sources: &Sources) -> Option<PathBuf> {
+    if let Some(xdg) = sources.variable("XDG_CONFIG_HOME").map(PathBuf::from)
+        && xdg.is_absolute()
+    {
+        return Some(xdg);
+    }
+    if cfg!(windows) {
+        return sources.variable("APPDATA").map(PathBuf::from);
+    }
+    let home = PathBuf::from(sources.variable("HOME")?);
+    Some(if cfg!(target_os = "macos") {
+        home.join("Library").join("Application Support")
+    } else {
+        home.join(".config")
+    })
+}

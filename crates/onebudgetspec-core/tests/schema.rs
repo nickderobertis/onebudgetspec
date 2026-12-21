@@ -6,7 +6,11 @@
 
 use std::fmt::Write;
 
-use onebudgetspec_core::{SCHEMA_BUNDLE_VERSION, schema_bundle};
+use onebudgetspec_core::comparison::BudgetRun;
+use onebudgetspec_core::{
+    BudgetsFile, CheckReport, ListReport, SCHEMA_BUNDLE_VERSION, schema_bundle,
+};
+use schemars::schema_for;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
@@ -88,13 +92,13 @@ fn the_reserved_condition_names_are_the_sampled_host_values() {
     assert_eq!(sampled, reserved);
 }
 
-/// A subject's `report` is the check report `check` prints, not a second form of it: the
-/// subjects report's definitions of it, its results and their host are the check-report
-/// root's own.
+/// A subject's `report` is today's check report, carrying none of this release's additions:
+/// the subjects report's definitions of it, its results and their host are `CheckReport`'s
+/// own, which the check-report root is with its additions left out.
 #[test]
 fn a_subjects_report_holds_the_check_report_unchanged() {
     let bundle = schema_bundle();
-    let check = &bundle["roots"]["check-report"];
+    let check = &serde_json::to_value(schema_for!(CheckReport)).unwrap();
     let subjects = &bundle["roots"]["subjects-report"];
     assert_eq!(
         subjects["$defs"]["SubjectReport"]["properties"]["report"]["$ref"],
@@ -111,11 +115,84 @@ fn a_subjects_report_holds_the_check_report_unchanged() {
     for definition in ["CheckResult", "Host", "Verdict", "Direction"] {
         assert!(
             check["$defs"][definition].is_object(),
-            "check-report defines no {definition}"
+            "CheckReport defines no {definition}"
         );
         assert_eq!(
             subjects["$defs"][definition], check["$defs"][definition],
-            "{definition} differs between check-report and subjects-report"
+            "{definition} differs between CheckReport and subjects-report"
         );
+    }
+}
+
+/// The members this release adds to a document, and the definitions only they use.
+const ADDITIONS: [&str; 5] = [
+    "samples",
+    "measured_at",
+    "link",
+    "commit_related",
+    "analysis",
+];
+const ADDED_DEFINITIONS: [&str; 2] = ["Link", "SavedAnalysis"];
+
+/// Each root a measured type is emitted from is today's type's schema exactly, beside its
+/// additions, every one optional: today's types and the measured ones cannot drift apart.
+#[test]
+fn each_measured_root_is_todays_schema_with_optional_additions() {
+    let bundle = schema_bundle();
+    let today = [
+        (
+            "budgets-file",
+            serde_json::to_value(schema_for!(BudgetsFile)),
+        ),
+        (
+            "check-report",
+            serde_json::to_value(schema_for!(CheckReport)),
+        ),
+        ("list-report", serde_json::to_value(schema_for!(ListReport))),
+        ("budget-run", serde_json::to_value(schema_for!(BudgetRun))),
+    ];
+    for (root, today) in today {
+        let mut emitted = bundle["roots"][root].clone();
+        let mut found = Vec::new();
+        strip_additions(&mut emitted, &mut found);
+        assert!(!found.is_empty(), "{root} carries no addition");
+        assert_eq!(emitted, today.unwrap(), "{root} differs from today's type");
+    }
+}
+
+/// Remove every addition from `schema`, recording each found, and fail on one required.
+fn strip_additions(schema: &mut Value, found: &mut Vec<String>) {
+    match schema {
+        Value::Object(fields) => {
+            if let Some(Value::Array(required)) = fields.get("required") {
+                for name in ADDITIONS {
+                    assert!(
+                        !required.contains(&Value::from(name)),
+                        "the addition {name} is required"
+                    );
+                }
+            }
+            if let Some(Value::Object(properties)) = fields.get_mut("properties") {
+                for name in ADDITIONS {
+                    if properties.remove(name).is_some() {
+                        found.push(name.to_owned());
+                    }
+                }
+            }
+            if let Some(Value::Object(definitions)) = fields.get_mut("$defs") {
+                for name in ADDED_DEFINITIONS {
+                    definitions.remove(name);
+                }
+            }
+            for value in fields.values_mut() {
+                strip_additions(value, found);
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                strip_additions(item, found);
+            }
+        }
+        _ => {}
     }
 }

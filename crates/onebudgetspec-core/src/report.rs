@@ -29,7 +29,9 @@ pub struct CheckReport {
 
 // llmlint: ignore-block[invalid_states_unrepresentable] The flat, nullable fields and plain strings are both reports' frozen wire shape, emitted as the schema other repositories build against, and every value in them was validated when the budgets file loaded. measure.rs builds every result in one place from the measurement's Result, so a verdict always arrives with its value or its error, which the verdict and error journeys assert.
 /// One budget's measurement.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+// Its `Deserialize` (measured/wire.rs) reads a result carrying this release's additions
+// (`samples`, `measured_at`, `link`) and leaves them out; `MeasuredReport` keeps them.
+#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 #[schemars(transform = every_field_required)]
 pub struct CheckResult {
@@ -119,7 +121,9 @@ pub struct ListReport {
 }
 
 /// One budget as `list` reports it: every field the file gives, plus the file.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+// Its `Deserialize` (measured/wire.rs) reads a budget carrying this release's additions
+// (`commit_related`, `link`) and leaves them out; `MeasuredList` keeps them.
+#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 #[schemars(transform = every_field_required)]
 pub struct ListedBudget {
@@ -197,22 +201,28 @@ impl CheckReport {
     /// # Errors
     /// Returns why a directory or the file could not be written; `path` is then unchanged.
     pub fn save(&self, path: &Path) -> io::Result<()> {
-        let mut document = serde_json::to_string_pretty(self).map_err(io::Error::other)?;
-        document.push('\n');
-        let directory = match path.parent() {
-            Some(parent) if !parent.as_os_str().is_empty() => parent,
-            _ => Path::new("."),
-        };
-        fs::create_dir_all(directory)?;
-        let mut builder = tempfile::Builder::new();
-        builder.prefix(".onebudgetspec-results-");
-        // A temporary file defaults to owner-only; the saved file is an ordinary one that
-        // the umask decides. Windows has no such mode to set.
-        #[cfg(unix)]
-        builder.permissions(std::os::unix::fs::PermissionsExt::from_mode(0o666));
-        let mut file = builder.tempfile_in(directory)?;
-        file.write_all(document.as_bytes())?;
-        file.persist(path).map_err(|error| error.error)?;
-        Ok(())
+        save_json(self, path)
     }
+}
+
+/// Write `document` to `path` as pretty JSON and a newline, creating missing parent
+/// directories, atomically: a temporary file beside `path` is renamed over it.
+pub(crate) fn save_json(document: &impl Serialize, path: &Path) -> io::Result<()> {
+    let mut document = serde_json::to_string_pretty(document).map_err(io::Error::other)?;
+    document.push('\n');
+    let directory = match path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent,
+        _ => Path::new("."),
+    };
+    fs::create_dir_all(directory)?;
+    let mut builder = tempfile::Builder::new();
+    builder.prefix(".onebudgetspec-results-");
+    // A temporary file defaults to owner-only; the saved file is an ordinary one that
+    // the umask decides. Windows has no such mode to set.
+    #[cfg(unix)]
+    builder.permissions(std::os::unix::fs::PermissionsExt::from_mode(0o666));
+    let mut file = builder.tempfile_in(directory)?;
+    file.write_all(document.as_bytes())?;
+    file.persist(path).map_err(|error| error.error)?;
+    Ok(())
 }

@@ -26,19 +26,33 @@ validated = validate(recursive=True, paths=["."])  # ListReport of every budget;
 bundle = schema()  # the JSON Schema bundle, as a dict
 ```
 
-- `check(paths=None, ids=None, labels=None, exclude_labels=None, recursive=False, cwd=None) -> CheckReport`
+- `check(paths=None, ids=None, labels=None, exclude_labels=None, recursive=False, cwd=None, *, save_results=None) -> CheckReport`
 - `check_subjects(subjects, ids=None, labels=None, exclude_labels=None, recursive=False, over_only=False, cwd=None) -> SubjectsReport`:
   the selection checked once per subject of a `Subjects` document (or the same as plain
   JSON data), each in its own directory and environment; see `check --subjects`
 - `validate(paths=None, recursive=False, cwd=None) -> ListReport`
 - `list_budgets(paths=None, ids=None, labels=None, exclude_labels=None, recursive=False, cwd=None) -> ListReport`
+- `record(figures, paths=None, recursive=False, cwd=None, *, save_results=None) -> CheckReport`:
+  figures measured elsewhere, `[{"id", "value", "samples"?, "measured_at"?, "link"?,
+  "detail"?}]` or a `Figures` model, judged as `check` judges a value, running no command;
+  a value or sample that is not finite raises `ValueError` naming the figure
+- `config_show(cwd=None) -> ConfigShow`: every setting in force, its value, its layer and
+  what stated it
 - `schema() -> dict`
-- `report(value: float, detail: str | None = None) -> bool`, which runs no binary: a
+
+Every call above also takes `config=` (a settings file read in place of the project and
+user files) and `set=` (settings by dotted path, as `{"analysis.min_noise_ratio": 4}`).
+
+- `report(value: float, detail: str | None = None, *, samples=None, measured_at=None, link=None) -> bool`,
+  which runs no binary: a
   `reported` budget's command calls it to write its result to the file
   `ONEBUDGETSPEC_RESULT` names, replacing it, and gets `True`. With that variable unset or
   empty it writes nothing and returns `False`, so a test that measures behaves the same
-  outside a check. A non-finite value raises `ValueError` and a failed write `OSError`, and
-  neither writes anything. It never reads a budgets file or judges the value; `onebudgetspec
+  outside a check. `samples` are every sample taken, in order, beside the one judged value;
+  `measured_at` is when the figure was really taken, a timezone-aware `datetime` or RFC 3339
+  string; `link` is `{"url": ..., "label": ...}`, an http or https address. A non-finite
+  value or sample, a time without a timezone or a link that is not http or https raises
+  `ValueError` and a failed write `OSError`, and none of them writes anything. It never reads a budgets file or judges the value; `onebudgetspec
   check` does. Every budget's command also gets its id in `ONEBUDGETSPEC_BUDGET_ID`.
 
 Exit statuses `0` (within), `1` (over) and `3` (a measurement errored) all return the

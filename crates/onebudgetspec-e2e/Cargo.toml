@@ -8,11 +8,12 @@ license.workspace = true
 publish = false
 
 [dependencies]
+chrono.workspace = true
 onebudgetspec-core.workspace = true
+onebudgetspec-core-released.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]
-chrono.workspace = true
 jsonschema.workspace = true
 regex.workspace = true
 serde-saphyr.workspace = true

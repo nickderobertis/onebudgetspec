@@ -337,7 +337,7 @@ fn a_refusal_reads_as_its_problems_and_a_next_step() {
 }
 
 #[test]
-fn the_schema_bundle_preserves_old_roots_and_adds_saved_report_and_subjects_roots() {
+fn the_schema_bundle_preserves_old_roots_and_adds_saved_report_subjects_figures_and_config_roots() {
     let bundle = schema_bundle();
     let roots = bundle["roots"].as_object().unwrap();
     let names: Vec<_> = roots.keys().map(String::as_str).collect();
@@ -349,7 +349,9 @@ fn the_schema_bundle_preserves_old_roots_and_adds_saved_report_and_subjects_root
             "check-report",
             "comparison-input",
             "comparison-report",
+            "config-show",
             "delivery-result",
+            "figures",
             "list-report",
             "publish-request",
             "report-history",
@@ -389,4 +391,66 @@ fn caller_built_discoveries_are_read_once_and_held_to_unique_ids() {
             .any(|problem| problem.contains("\"gate-time\" is already registered")),
         "{problems:?}"
     );
+}
+
+/// A budget declaring a link and whether commits cause its figure, labelled `labels`.
+fn budget_with_extras(id: &str, labels: &str, commit_related: bool) -> String {
+    format!(
+        "  - id: {id}\n    labels: {labels}\n    measure: reported\n    command: [\"node\", \"r.cjs\"]\n    \
+         unit: ms\n    direction: max\n    threshold: 1\n    commit_related: {commit_related}\n    \
+         link: {{url: \"https://dash.example.test/{id}\", label: \"{id} board\"}}\n"
+    )
+}
+
+#[test]
+fn a_filtered_selection_across_files_keeps_each_surviving_budget_s_own_extras() {
+    let dir = tempfile::tempdir().unwrap();
+    let first = dir.path().join("a/budgets.yaml");
+    let second = dir.path().join("b/budgets.yaml");
+    write(
+        &first,
+        &format!(
+            "schema_version: 1\nbudgets:\n{}{}",
+            budget_with_extras("a-one", "[keep]", false),
+            budget_with_extras("a-two", "[keep, flaky]", true),
+        ),
+    );
+    write(
+        &second,
+        &format!(
+            "schema_version: 1\nbudgets:\n{}{}",
+            budget_with_extras("b-one", "[]", false),
+            budget_with_extras("b-two", "[keep]", true),
+        ),
+    );
+    let budgets = load(&[first, second], false).unwrap();
+    let selected = budgets
+        .select(&Selection {
+            labels: vec!["keep".into()],
+            exclude_labels: vec!["flaky".into()],
+            ..Selection::default()
+        })
+        .unwrap();
+    let measured = selected.list_measured();
+    let listed: Vec<(String, String)> = measured
+        .list
+        .budgets
+        .iter()
+        .map(|budget| (budget.file.clone(), budget.id.clone()))
+        .collect();
+    assert_eq!(
+        listed.iter().map(|(_, id)| id.as_str()).collect::<Vec<_>>(),
+        ["a-one", "b-two"]
+    );
+    for ((file, id), commit_related) in listed.iter().zip([false, true]) {
+        let extras = measured.budget_extras(file, id).expect("extras kept");
+        assert_eq!(extras.commit_related, commit_related, "{id}");
+        let link = extras.link.as_ref().expect("its link kept");
+        assert_eq!(link.url(), format!("https://dash.example.test/{id}"));
+        assert_eq!(link.label(), format!("{id} board"));
+    }
+    // Neither dropped budget's extras are carried.
+    let dropped_file = &listed[0].0;
+    assert_eq!(measured.budget_extras(dropped_file, "a-two"), None);
+    assert_eq!(measured.budget_extras(&listed[1].0, "b-one"), None);
 }

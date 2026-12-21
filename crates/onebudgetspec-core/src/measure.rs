@@ -20,6 +20,7 @@ use serde_json::Value;
 
 use crate::host;
 use crate::load::{LoadedFile, matches_condition_name_pattern};
+use crate::measured::{Extras, ReadMeasurement, kind, read_measurement};
 use crate::model::{
     BUDGET_ID_ENV, CONDITION_NAME_PATTERN, Direction, Measure, RESERVED_CONDITION_NAMES,
     RESULT_ENV, SCHEMA_VERSION,
@@ -119,11 +120,23 @@ impl SelectedBudgets<'_> {
         output: CommandOutput,
         measuring: Measuring<'_>,
     ) -> Checked {
+        self.check_in_measured(dir, env, output, measuring).0
+    }
+
+    /// [`Self::check_in`], with each result's extras beside the report, in result order.
+    pub(crate) fn check_in_measured(
+        &self,
+        dir: Option<&Path>,
+        env: &BTreeMap<String, String>,
+        output: CommandOutput,
+        measuring: Measuring<'_>,
+    ) -> (Checked, Vec<Extras>) {
         #[cfg(windows)]
         keep_standard_handles();
         let mut declared: Vec<(&Path, BTreeMap<String, String>)> = Vec::new();
         let mut results = Vec::with_capacity(self.entries.len());
         let mut kept = Vec::with_capacity(self.entries.len());
+        let mut extras = Vec::with_capacity(self.entries.len());
         let total = self.entries.len();
         for (index, selected) in self.entries.iter().enumerate() {
             let known = declared
@@ -151,7 +164,9 @@ impl SelectedBudgets<'_> {
                 }
                 CommandOutput::Streamed => None,
             };
-            let (result, tails) = measure(*selected, &declared[conditions].1, dir, env, output);
+            let (result, given, tails) =
+                measure(*selected, &declared[conditions].1, dir, env, output);
+            extras.push(given);
             kept.push(CapturedOutput {
                 id: result.id.clone(),
                 file: result.file.clone(),
@@ -160,13 +175,14 @@ impl SelectedBudgets<'_> {
             });
             results.push(result);
         }
-        Checked {
+        let checked = Checked {
             report: CheckReport {
                 schema_version: SCHEMA_VERSION,
                 results,
             },
             output: kept,
-        }
+        };
+        (checked, extras)
     }
 }
 
@@ -306,6 +322,7 @@ fn run_condition(
 struct Measured {
     value: f64,
     detail: Option<String>,
+    extras: Extras,
     // llmlint: ignore[invalid_states_unrepresentable] private to this module and built only by returned_conditions, which has just held every name to the pattern and the reserved names; it becomes the report's plain string map.
     returned: BTreeMap<String, String>,
 }
@@ -316,7 +333,7 @@ fn measure(
     dir: Option<&Path>,
     env: &BTreeMap<String, String>,
     output: CommandOutput,
-) -> (CheckResult, Tails) {
+) -> (CheckResult, Extras, Tails) {
     let Selected { file, budget } = selected;
     let dir = dir.unwrap_or(&file.dir);
     let started_at = Utc::now();
@@ -338,9 +355,11 @@ fn measure(
     let ended_at = Utc::now().max(started_at);
 
     let mut conditions = declared.clone();
+    let mut extras = Extras::default();
     let (verdict, actual, headroom, headroom_percent, detail, error) = match outcome {
         Ok(measured) => {
             conditions.extend(measured.returned);
+            extras = measured.extras;
             let (verdict, headroom, percent) =
                 judge(budget.direction, budget.threshold, measured.value);
             (
@@ -377,7 +396,7 @@ fn measure(
             conditions,
         },
     };
-    (result, tails)
+    (result, extras, tails)
 }
 
 /// The verdict, headroom and headroom percentage of `actual` against a budget.
@@ -426,6 +445,7 @@ impl Running<'_> {
         Ok(Measured {
             value: finished.elapsed.as_secs_f64(),
             detail: None,
+            extras: Extras::default(),
             returned: BTreeMap::new(),
         })
     }
@@ -468,6 +488,16 @@ impl Running<'_> {
     }
 }
 
+/// Every member a `reported` command's result file may hold.
+const RESULT_MEMBERS: [&str; 6] = [
+    "value",
+    "detail",
+    "conditions",
+    "samples",
+    "measured_at",
+    "link",
+];
+
 /// Read what a `reported` command wrote to its result file.
 fn parse_result(text: &str, declared: &BTreeMap<String, String>) -> Result<Measured, String> {
     const EXPECTED: &str =
@@ -487,37 +517,21 @@ fn parse_result(text: &str, declared: &BTreeMap<String, String>) -> Result<Measu
     };
     if let Some(unknown) = fields
         .keys()
-        .find(|key| !matches!(key.as_str(), "value" | "detail" | "conditions"))
+        .find(|key| !RESULT_MEMBERS.contains(&key.as_str()))
     {
         return Err(format!(
-            "the result file has an unknown key \"{unknown}\"; it may hold only value, detail and conditions"
+            "the result file has an unknown key \"{unknown}\"; it may hold only {}",
+            RESULT_MEMBERS.join(", ")
         ));
     }
-
-    let value = match fields.get("value") {
-        None => return Err(format!("the result file has no \"value\"; {EXPECTED}")),
-        Some(Value::Number(number)) => number
-            .as_f64()
-            .filter(|value| value.is_finite())
-            .ok_or_else(|| format!("the result's \"value\" {number} is not a finite number"))?,
-        Some(other) => {
-            return Err(format!(
-                "the result's \"value\" is {} rather than a number",
-                kind(other)
-            ));
-        }
-    };
-
-    let detail = match fields.get("detail") {
-        None | Some(Value::Null) => None,
-        Some(Value::String(detail)) => Some(detail.clone()),
-        Some(other) => {
-            return Err(format!(
-                "the result's \"detail\" is {} rather than a string",
-                kind(other)
-            ));
-        }
-    };
+    if !fields.contains_key("value") {
+        return Err(format!("the result file has no \"value\"; {EXPECTED}"));
+    }
+    let ReadMeasurement {
+        value,
+        detail,
+        extras,
+    } = read_measurement(&fields, "result", &["conditions"])?;
 
     let returned = match fields.get("conditions") {
         None => BTreeMap::new(),
@@ -533,6 +547,7 @@ fn parse_result(text: &str, declared: &BTreeMap<String, String>) -> Result<Measu
     Ok(Measured {
         value,
         detail,
+        extras,
         returned,
     })
 }
@@ -569,17 +584,6 @@ fn returned_conditions(
         returned.insert(name.clone(), value.clone());
     }
     Ok(returned)
-}
-
-fn kind(value: &Value) -> &'static str {
-    match value {
-        Value::Null => "null",
-        Value::Bool(_) => "a boolean",
-        Value::Number(_) => "a number",
-        Value::String(_) => "a string",
-        Value::Array(_) => "an array",
-        Value::Object(_) => "an object",
-    }
 }
 
 /// The command for `argv`, run from `dir` with no shell. A program named by a relative

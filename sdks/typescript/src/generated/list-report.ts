@@ -23,6 +23,11 @@ export interface ListedBudget {
    */
   command: string[];
   /**
+   * `false` for a figure commits do not cause, such as free cache space; absent when
+   * true, the default.
+   */
+  commit_related?: boolean;
+  /**
    * The budget's description; null when it has none.
    */
   description: string | null;
@@ -43,6 +48,10 @@ export interface ListedBudget {
    */
   labels: string[];
   /**
+   * The budget's own link, such as a dashboard; absent when it has none.
+   */
+  link?: Link | null;
+  /**
    * How the value is measured.
    */
   measure: "elapsed" | "reported";
@@ -58,4 +67,17 @@ export interface ListedBudget {
    * The budget's unit.
    */
   unit: string;
+}
+/**
+ * Something to open other than the commit and time, such as a dashboard: an http or https `url` and a short `label`.
+ */
+export interface Link {
+  /**
+   * What the link is shown as, at most 40 characters.
+   */
+  label: string;
+  /**
+   * An http or https address, at most 2,048 characters.
+   */
+  url: string;
 }

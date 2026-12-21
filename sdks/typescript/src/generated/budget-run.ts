@@ -6,6 +6,11 @@
  */
 export interface BudgetRun {
   /**
+   * The `analysis` settings the project file stated when this run measured; absent when
+   * it stated none. A flag, a variable and the user file are never saved.
+   */
+  analysis?: SavedAnalysis | null;
+  /**
    * Positive host attempt number; the latest completed attempt wins.
    */
   attempt: number;
@@ -56,6 +61,33 @@ export interface BudgetRun {
   unavailable: UnavailableBudget[];
 }
 /**
+ * The `analysis` settings a project file states, saved with a run: only the keys it
+ * states, each `None` where it states none. A saved run is read back only with every
+ * stated value in the range the configuration accepts.
+ */
+export interface SavedAnalysis {
+  /**
+   * The confidence of the expected range.
+   */
+  confidence?: number | null;
+  /**
+   * Distinct measurements before a budget has a baseline.
+   */
+  min_measurements?: number | null;
+  /**
+   * Distinct measurements on the new side of a shift.
+   */
+  min_measurements_after?: number | null;
+  /**
+   * The smallest shift, in multiples of noise.
+   */
+  min_noise_ratio?: number | null;
+  /**
+   * The least noise, as a percentage of the mean.
+   */
+  noise_floor_percent?: number | null;
+}
+/**
  * One budget as `list` reports it: every field the file gives, plus the file.
  */
 export interface ListedBudget {
@@ -63,6 +95,11 @@ export interface ListedBudget {
    * The argv that measures it.
    */
   command: string[];
+  /**
+   * `false` for a figure commits do not cause, such as free cache space; absent when
+   * true, the default.
+   */
+  commit_related?: boolean;
   /**
    * The budget's description; null when it has none.
    */
@@ -84,6 +121,10 @@ export interface ListedBudget {
    */
   labels: string[];
   /**
+   * The budget's own link, such as a dashboard; absent when it has none.
+   */
+  link?: Link | null;
+  /**
    * How the value is measured.
    */
   measure: "elapsed" | "reported";
@@ -99,6 +140,19 @@ export interface ListedBudget {
    * The budget's unit.
    */
   unit: string;
+}
+/**
+ * Something to open other than the commit and time, such as a dashboard: an http or https `url` and a short `label`.
+ */
+export interface Link {
+  /**
+   * What the link is shown as, at most 40 characters.
+   */
+  label: string;
+  /**
+   * An http or https address, at most 2,048 characters.
+   */
+  url: string;
 }
 /**
  * The saved `ResultNote` wire contract.
@@ -176,6 +230,21 @@ export interface CheckResult {
    * The budget's labels, empty when it has none.
    */
   labels: string[];
+  /**
+   * A link of this measurement's own, which wins over the budget's; absent when it gave
+   * none.
+   */
+  link?: Link | null;
+  /**
+   * When the figure was really taken (RFC 3339), as the measurement stated it; absent
+   * when it stated none.
+   */
+  measured_at?: string | null;
+  /**
+   * Every sample the measurement took, in the order it gave them; absent when it gave
+   * none. `actual` stays the one figure judged, whatever the samples say.
+   */
+  samples?: number[];
   /**
    * When the measurement started (RFC 3339).
    */

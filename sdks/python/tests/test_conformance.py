@@ -178,7 +178,7 @@ def test_check_returns_the_report_the_case_expects(
     report = call()
     assert exit_status(report) == spec["exit"], f"{name}: the verdicts earn another status"
     expected = json.loads((work / "expected.json").read_text(encoding="utf-8"))
-    actual = normalize(report.model_dump(mode="json"), spec, name)
+    actual = normalize(report.model_dump(mode="json", exclude_unset=True), spec, name)
     assert actual == expected, f"{name}: the normalized report differs from expected.json"
 
 
@@ -217,7 +217,7 @@ def test_list_and_validate_answer_as_the_binary_does(
             recursive=invocation.recursive,
             cwd=work,
         )
-        assert listed.model_dump(mode="json") == json.loads(listing.stdout)
+        assert listed.model_dump(mode="json", exclude_unset=True) == json.loads(listing.stdout)
         # What list selects is what check measured, in the same order.
         expected = json.loads((work / "expected.json").read_text(encoding="utf-8"))["results"]
         keys = ("id", "file", "labels", "unit", "direction", "threshold")
@@ -233,7 +233,9 @@ def test_list_and_validate_answer_as_the_binary_does(
     else:
         assert validation.returncode == 0
         validated = validate(paths=invocation.paths, recursive=invocation.recursive, cwd=work)
-        assert validated.model_dump(mode="json") == json.loads(validation.stdout)
+        assert validated.model_dump(mode="json", exclude_unset=True) == json.loads(
+            validation.stdout
+        )
 
 
 def _case_report(name: str, built_binary: Path, tmp_path: Path) -> CheckReport:

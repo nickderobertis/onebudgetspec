@@ -9,7 +9,6 @@ import importlib.metadata
 import json
 import math
 import os
-import re
 import shutil
 import subprocess
 from collections.abc import Callable, Mapping, Sequence
@@ -22,10 +21,13 @@ from pydantic import BaseModel, JsonValue, ValidationError
 from ._generated import BUNDLE_ROOTS
 from ._generated.check_report import CheckReport
 from ._generated.comparison_report import ComparisonReport
+from ._generated.config_show import ConfigShow
+from ._generated.figures import FigureDocument, Figures
 from ._generated.list_report import ListReport
 from ._generated.schemas import REPORT_SCHEMAS
 from ._generated.subjects import Subjects
 from ._generated.subjects_report import SubjectsReport
+from ._rfc3339 import date_time_problem
 
 #: The environment variable naming the binary when no explicit one is passed.
 BINARY_ENV = "ONEBUDGETSPEC_BIN"
@@ -140,6 +142,29 @@ def _selection(
     ]
 
 
+def _settings(config: StrPath | None, settings: Mapping[str, JsonValue] | None) -> list[str]:
+    """``--config``, and one ``--set PATH=VALUE`` per setting.
+
+    Each value is written as JSON, which the binary reads as the YAML it also is.
+    """
+    flags = [] if config is None else [f"--config={os.fspath(config)}"]
+    if settings is None:
+        return flags
+    if not isinstance(settings, Mapping):
+        raise TypeError(f"set must be a mapping of dotted paths to values, not {settings!r}")
+    for path, value in settings.items():
+        if not isinstance(path, str) or not path or "=" in path:
+            raise TypeError(
+                f"a setting's path must be a dotted name such as analysis.confidence, not {path!r}"
+            )
+        try:
+            text = json.dumps(value, allow_nan=False)
+        except (TypeError, ValueError) as error:
+            raise TypeError(f"setting {path}: {value!r} is not a finite JSON value") from error
+        flags.append(f"--set={path}={text}")
+    return flags
+
+
 def _run(
     binary: StrPath | None, args: list[str], cwd: StrPath | None, stdin: bytes | None = None
 ) -> bytes:
@@ -171,12 +196,6 @@ def _run(
     raise OnebudgetspecError(message, exit_code=status)
 
 
-#: An RFC 3339 timestamp, as the reports' ``date-time`` fields carry.
-_RFC3339 = re.compile(
-    r"(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(?:Z|[+-](\d{2}):(\d{2}))",
-    re.IGNORECASE,
-)
-_DAYS_IN_MONTH = (31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31)
 #: Every format the report schemas name, checked: the timestamps, and the numeric widths
 #: the binary's Rust types carry. A format applies only to its own JSON type; the schema's
 #: ``type`` refuses any other.
@@ -185,29 +204,12 @@ _FORMATS = FormatChecker(formats=())
 
 @_FORMATS.checks("date-time")
 def _is_date_time(value: object) -> bool:
-    """An RFC 3339 instant: a day its month has, and every field in range.
+    """An RFC 3339 time as the binary reads it: a day its month has, every field in range.
 
-    A second of 60 is refused: a leap second cannot be told from a nonexistent one here.
+    A second of 60 and year 0 pass here, as the binary reads and writes them; the report's
+    ``datetime`` models then refuse each, naming its field.
     """
-    if not isinstance(value, str):
-        return True
-    match = _RFC3339.fullmatch(value)
-    if match is None:
-        return False
-    year, month, day, hour, minute, second = (int(part) for part in match.groups()[:6])
-    offset_hours, offset_minutes = (int(part or 0) for part in match.groups()[6:])
-    if not 1 <= month <= 12:
-        return False
-    leap = year % 4 == 0 and (year % 100 != 0 or year % 400 == 0)
-    days = _DAYS_IN_MONTH[month - 1] + (1 if month == 2 and leap else 0)
-    return (
-        1 <= day <= days
-        and hour <= 23
-        and minute <= 59
-        and second <= 59
-        and offset_hours <= 23
-        and offset_minutes <= 59
-    )
+    return not isinstance(value, str) or date_time_problem(value) is None
 
 
 def _is_unsigned(bits: int) -> Callable[[object], bool]:
@@ -305,6 +307,9 @@ def check(
     recursive: bool = False,
     cwd: StrPath | None = None,
     *,
+    save_results: StrPath | None = None,
+    config: StrPath | None = None,
+    set: Mapping[str, JsonValue] | None = None,
     binary: StrPath | None = None,
 ) -> CheckReport:
     """Measure every selected budget once: ``onebudgetspec check``.
@@ -317,17 +322,141 @@ def check(
         exclude_labels: drop budgets carrying any of these labels.
         recursive: search directories for files named ``budgets.yaml``.
         cwd: the directory to run from; the current one when omitted.
+        save_results: also save the report to this file, as ``--save-results``.
+        config: read this settings file in place of the project and user files.
+        set: settings by dotted path, as ``{"analysis.min_noise_ratio": 4}``; a flag wins
+            over every other layer.
         binary: the binary to run; see :func:`resolve_binary`.
 
     Returns:
-        The report, whatever its verdicts: within, over and error are all in it.
+        The report, whatever its verdicts: within, over and error are all in it. Each
+        result carries the ``samples``, ``measured_at`` and ``link`` its command reported.
 
     Raises:
-        OnebudgetspecError: the invocation or a budgets file is invalid (exit status 2),
-            with the binary's message, or the binary could not run.
+        OnebudgetspecError: the invocation, a setting or a budgets file is invalid (exit
+            status 2), with the binary's message, or the binary could not run.
     """
-    args = ["check", "--json", *_selection(ids, labels, exclude_labels), *_files(paths, recursive)]
+    args = [
+        "check",
+        "--json",
+        *_saved(save_results),
+        *_settings(config, set),
+        *_selection(ids, labels, exclude_labels),
+        *_files(paths, recursive),
+    ]
     return _report(CheckReport, "check-report", _run(binary, args, cwd))
+
+
+def _saved(save_results: StrPath | None) -> list[str]:
+    return [] if save_results is None else [f"--save-results={os.fspath(save_results)}"]
+
+
+def _figure(index: int, figure: FigureDocument | Mapping[str, Any]) -> dict[str, Any]:
+    """One figure as plain JSON data, its value and samples held finite and named if not.
+
+    JSON holds no infinity or NaN, so only this side can refuse one; every other rule is
+    the binary's, which names the figure too.
+    """
+    match figure:
+        case FigureDocument():
+            data = figure.model_dump(mode="json", exclude_none=True)
+        case Mapping():
+            data = dict(figure)
+        case _:
+            raise TypeError(
+                f"figures[{index}] must be a FigureDocument or a mapping, not {figure!r}"
+            )
+    numbers = [("value", data.get("value"))]
+    samples = data.get("samples")
+    if isinstance(samples, list):
+        numbers += [(f"samples[{at}]", sample) for at, sample in enumerate(samples)]
+    for name, number in numbers:
+        if isinstance(number, float) and not math.isfinite(number):
+            raise ValueError(
+                f"figures[{index}] ({data.get('id')!r}): its {name} {number} is not a finite number"
+            )
+    return data
+
+
+def record(
+    figures: Figures | Sequence[FigureDocument | Mapping[str, Any]],
+    paths: Sequence[StrPath] | None = None,
+    recursive: bool = False,
+    cwd: StrPath | None = None,
+    *,
+    save_results: StrPath | None = None,
+    config: StrPath | None = None,
+    set: Mapping[str, JsonValue] | None = None,
+    binary: StrPath | None = None,
+) -> CheckReport:
+    """Turn figures measured elsewhere into the check report: ``onebudgetspec record``.
+
+    No budget's command runs. Each figure, ``{"id", "value", "samples"?, "measured_at"?,
+    "link"?, "detail"?}``, is judged against the budget with its id as :func:`check` judges
+    a measured value.
+
+    Args:
+        figures: the figures, as the generated models or as plain JSON data.
+        paths: as for :func:`check`.
+        recursive: as for :func:`check`.
+        cwd: as for :func:`check`.
+        save_results: as for :func:`check`.
+        config: as for :func:`check`.
+        set: as for :func:`check`.
+        binary: as for :func:`check`.
+
+    Returns:
+        The report, one result per figure, in file order.
+
+    Raises:
+        ValueError: a figure's value or sample is not finite; nothing ran.
+        OnebudgetspecError: a figure names no budget or repeats one, holds a member that is
+            not of its type or a link that is not http or https, or a setting or budgets
+            file is invalid (exit status 2), with the binary's message naming the figure;
+            nothing was recorded.
+    """
+    items = figures.figures if isinstance(figures, Figures) else figures
+    if isinstance(items, str | bytes | Mapping) or not isinstance(items, Sequence):
+        raise TypeError(f"figures must be a Figures or a sequence of figures, not {figures!r}")
+    document = {"figures": [_figure(index, figure) for index, figure in enumerate(items)]}
+    stdin = json.dumps(document, allow_nan=False).encode()
+    args = [
+        "record",
+        "--json",
+        "--figures",
+        "-",
+        *_saved(save_results),
+        *_settings(config, set),
+        *_files(paths, recursive),
+    ]
+    return _report(CheckReport, "check-report", _run(binary, args, cwd, stdin))
+
+
+def config_show(
+    cwd: StrPath | None = None,
+    *,
+    config: StrPath | None = None,
+    set: Mapping[str, JsonValue] | None = None,
+    binary: StrPath | None = None,
+) -> ConfigShow:
+    """Every setting in force, and where it came from: ``onebudgetspec config show``.
+
+    Args:
+        cwd: the directory the project file is found from; the current one when omitted.
+        config: as for :func:`check`.
+        set: as for :func:`check`.
+        binary: as for :func:`check`.
+
+    Returns:
+        Each setting's value, its layer (``flag``, ``environment``, ``project``, ``user`` or
+        ``default``) and the flag's path, variable or file's name that stated it.
+
+    Raises:
+        OnebudgetspecError: a setting is unknown, of the wrong type or out of range (exit
+            status 2), with the binary's message naming the key and its layer.
+    """
+    args = ["config", "show", "--json", *_settings(config, set)]
+    return _report(ConfigShow, "config-show", _run(binary, args, cwd))
 
 
 def check_subjects(
@@ -339,6 +468,8 @@ def check_subjects(
     over_only: bool = False,
     cwd: StrPath | None = None,
     *,
+    config: StrPath | None = None,
+    set: Mapping[str, JsonValue] | None = None,
     binary: StrPath | None = None,
 ) -> SubjectsReport:
     """Check the selection once per subject: ``onebudgetspec check --subjects -``.
@@ -355,6 +486,8 @@ def check_subjects(
         recursive: let a subject's ``files`` name directories to search.
         over_only: keep only the results whose verdict is ``over``.
         cwd: the directory a relative subject ``directory`` is read from.
+        config: as for :func:`check`.
+        set: as for :func:`check`.
         binary: as for :func:`check`.
 
     Returns:
@@ -369,17 +502,19 @@ def check_subjects(
         raise TypeError(
             f"recursive and over_only must be True or False, not {recursive!r}, {over_only!r}"
         )
-    if isinstance(subjects, Subjects):
-        document = subjects.model_dump_json(exclude_none=True).encode()
-    elif isinstance(subjects, Mapping):
-        document = json.dumps(subjects).encode()
-    else:
-        raise TypeError(f"subjects must be a Subjects or a mapping, not {subjects!r}")
+    match subjects:
+        case Subjects():
+            document = subjects.model_dump_json(exclude_none=True).encode()
+        case Mapping():
+            document = json.dumps(subjects).encode()
+        case _:
+            raise TypeError(f"subjects must be a Subjects or a mapping, not {subjects!r}")
     args = [
         "check",
         "--json",
         "--subjects",
         "-",
+        *_settings(config, set),
         *(["--over-only"] if over_only else []),
         *(["--recursive"] if recursive else []),
         *_selection(ids, labels, exclude_labels),
@@ -392,6 +527,8 @@ def validate(
     recursive: bool = False,
     cwd: StrPath | None = None,
     *,
+    config: StrPath | None = None,
+    set: Mapping[str, JsonValue] | None = None,
     binary: StrPath | None = None,
 ) -> ListReport:
     """Check the files' shape and id uniqueness, running no command: ``onebudgetspec validate``.
@@ -400,15 +537,18 @@ def validate(
         paths: as for :func:`check`.
         recursive: as for :func:`check`.
         cwd: as for :func:`check`.
+        config: as for :func:`check`.
+        set: as for :func:`check`.
         binary: as for :func:`check`.
 
     Returns:
-        Every budget the valid files register, as ``list`` reports them.
+        Every budget the valid files register, as ``list`` reports them, each with its
+        ``commit_related`` and ``link`` where its file gives them.
 
     Raises:
         OnebudgetspecError: a file is invalid (exit status 2), with the binary's message.
     """
-    args = ["validate", "--json", *_files(paths, recursive)]
+    args = ["validate", "--json", *_settings(config, set), *_files(paths, recursive)]
     return _report(ListReport, "list-report", _run(binary, args, cwd))
 
 
@@ -420,26 +560,42 @@ def list_budgets(
     recursive: bool = False,
     cwd: StrPath | None = None,
     *,
+    config: StrPath | None = None,
+    set: Mapping[str, JsonValue] | None = None,
     binary: StrPath | None = None,
 ) -> ListReport:
     """Report the selected budgets, running no command: ``onebudgetspec list``.
 
-    Takes the arguments of :func:`check`.
+    Takes the arguments of :func:`check` but ``save_results``.
 
     Raises:
         OnebudgetspecError: the invocation or a budgets file is invalid (exit status 2).
     """
-    args = ["list", "--json", *_selection(ids, labels, exclude_labels), *_files(paths, recursive)]
+    args = [
+        "list",
+        "--json",
+        *_settings(config, set),
+        *_selection(ids, labels, exclude_labels),
+        *_files(paths, recursive),
+    ]
     return _report(ListReport, "list-report", _run(binary, args, cwd))
 
 
-def schema(*, binary: StrPath | None = None) -> dict[str, JsonValue]:
+def schema(
+    *,
+    config: StrPath | None = None,
+    set: Mapping[str, JsonValue] | None = None,
+    binary: StrPath | None = None,
+) -> dict[str, JsonValue]:
     """The JSON Schema bundle the binary prints: ``onebudgetspec schema``.
+
+    ``config`` and ``set`` are as for :func:`check`: every call resolves the settings, and
+    refuses an invalid one.
 
     Raises:
         OnebudgetspecError: the binary could not run, or printed no schema bundle.
     """
-    stdout = _run(binary, ["schema"], None)
+    stdout = _run(binary, ["schema", *_settings(config, set)], None)
     try:
         bundle = json.loads(stdout)
     except ValueError as error:
@@ -470,6 +626,8 @@ def compare(
     reporter: StrPath | None = None,
     destination: str = "",
     key: str = "",
+    config: StrPath | None = None,
+    set: Mapping[str, JsonValue] | None = None,
     binary: StrPath | None = None,
     cwd: StrPath | None = None,
 ) -> ComparisonReport:
@@ -478,7 +636,7 @@ def compare(
     An optional reporter executable receives the same PublishRequest as the CLI.
     Delivery diagnostics remain in the returned report, independently of verdicts.
     """
-    args = ["report", "--input", os.fspath(input_path), "--json"]
+    args = ["report", "--input", os.fspath(input_path), "--json", *_settings(config, set)]
     if reporter is not None:
         args += ["--reporter", os.fspath(reporter), "--destination", destination, "--key", key]
     return _report(ComparisonReport, "comparison-report", _run(binary, args, cwd))
@@ -487,10 +645,11 @@ def compare(
 def render_markdown(
     input_path: StrPath,
     *,
+    config: StrPath | None = None,
+    set: Mapping[str, JsonValue] | None = None,
     binary: StrPath | None = None,
     cwd: StrPath | None = None,
 ) -> str:
     """Render saved observations through the installed report command, without measuring."""
-    return _run(
-        binary, ["report", "--input", os.fspath(input_path), "--output", "markdown"], cwd
-    ).decode("utf-8")
+    args = ["report", "--input", os.fspath(input_path), "--output", "markdown"]
+    return _run(binary, [*args, *_settings(config, set)], cwd).decode("utf-8")

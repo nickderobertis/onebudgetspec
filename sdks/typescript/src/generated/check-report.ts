@@ -61,6 +61,21 @@ export interface CheckResult {
    */
   labels: string[];
   /**
+   * A link of this measurement's own, which wins over the budget's; absent when it gave
+   * none.
+   */
+  link?: Link | null;
+  /**
+   * When the figure was really taken (RFC 3339), as the measurement stated it; absent
+   * when it stated none.
+   */
+  measured_at?: string | null;
+  /**
+   * Every sample the measurement took, in the order it gave them; absent when it gave
+   * none. `actual` stays the one figure judged, whatever the samples say.
+   */
+  samples?: number[];
+  /**
    * When the measurement started (RFC 3339).
    */
   started_at: string;
@@ -100,4 +115,17 @@ export interface Host {
    * Available memory in MiB; null where unreadable.
    */
   mem_available_mib: number | null;
+}
+/**
+ * Something to open other than the commit and time, such as a dashboard: an http or https `url` and a short `label`.
+ */
+export interface Link {
+  /**
+   * What the link is shown as, at most 40 characters.
+   */
+  label: string;
+  /**
+   * An http or https address, at most 2,048 characters.
+   */
+  url: string;
 }

@@ -22,6 +22,17 @@ pub struct Cli {
     /// Shorthand for `--output json`.
     #[arg(long, global = true, conflicts_with = "output")]
     json: bool,
+
+    /// Set a setting, as `--set analysis.min_noise_ratio=4` (repeatable). The value is read
+    /// as YAML. A flag wins over the environment, the project file and the user file.
+    #[arg(long = "set", global = true, value_name = "PATH=VALUE")]
+    pub sets: Vec<String>,
+
+    /// Read this one settings file in place of the project file (the nearest
+    /// `onebudgetspec.yaml` from the working directory up) and the user file. Defaults to
+    /// `ONEBUDGETSPEC_CONFIG` when that is set.
+    #[arg(long, global = true, value_name = "FILE")]
+    pub config: Option<PathBuf>,
 }
 
 impl Cli {
@@ -69,8 +80,22 @@ pub enum Command {
     Validate(Files),
     /// Report the selected budgets; runs no command.
     List(SelectedFiles),
-    /// Print the JSON Schema bundle: budgets-file, check-report and list-report.
+    /// Print the JSON Schema bundle: the budgets file, every report and document, and
+    /// `config show`'s answer.
     Schema,
+    /// Turn figures measured elsewhere into the check report, running no command.
+    ///
+    /// The figures document is `{"figures": [{"id", "value", "samples"?, "measured_at"?,
+    /// "link"?, "detail"?}]}` (the `figures` root of `onebudgetspec schema`). Each figure is
+    /// judged against the budget with its id, as `check` judges a measured value, and the
+    /// report is printed and saved as `check`'s is, in file order. Nothing is recorded when
+    /// any figure names no budget, repeats one, or holds a value or sample that is not a
+    /// finite number; that exits 2. Otherwise the exit status is `check`'s.
+    Record(RecordArgs),
+    /// Work with the settings: `config show` prints each one in force and where it came
+    /// from.
+    #[command(subcommand)]
+    Config(ConfigCommand),
     /// Reproduce a comparison from saved observations.
     ///
     /// Text output, the default, is plain text for a log: its first line says whether the
@@ -81,6 +106,28 @@ pub enum Command {
     /// under a heading saying none of them fails the check; then the run and diagnostics.
     /// `--output markdown` prints the pull-request comment, and `--json` the comparison.
     Report(ReportArgs),
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ConfigCommand {
+    /// Print every setting, its value, and the layer and the flag's path, variable or
+    /// file's name it came from: flag, environment, project, user or default.
+    Show,
+}
+
+#[derive(Debug, Args)]
+pub struct RecordArgs {
+    #[command(flatten)]
+    pub files: Files,
+
+    /// The figures document (`-` reads it from stdin).
+    #[arg(long, value_name = "FILE|-")]
+    pub figures: PathBuf,
+
+    /// Also write the JSON report `--output json` prints to this file. Missing parent
+    /// directories are created.
+    #[arg(long, value_name = "FILE")]
+    pub save_results: Option<PathBuf>,
 }
 
 #[derive(Debug, Args)]

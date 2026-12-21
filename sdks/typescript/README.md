@@ -26,19 +26,33 @@ const validated = await validate({ paths: ["."], recursive: true }); // runs no 
 const bundle = await schema(); // the JSON Schema bundle
 ```
 
-- `check({paths, ids, labels, excludeLabels, recursive, cwd})` → `Promise<CheckReport>`
+- `check({paths, ids, labels, excludeLabels, recursive, cwd, saveResults})` → `Promise<CheckReport>`
 - `checkSubjects({subjects, ids, labels, excludeLabels, recursive, overOnly, cwd})` →
   `Promise<SubjectsReport>`: the selection checked once per subject of a `Subjects`
   document, each in its own directory and environment; see `check --subjects`
 - `validate({paths, recursive, cwd})` → `Promise<ListReport>`
 - `listBudgets({paths, ids, labels, excludeLabels, recursive, cwd})` → `Promise<ListReport>`
+- `record({figures, paths, recursive, cwd, saveResults})` → `Promise<CheckReport>`: figures
+  measured elsewhere, `[{id, value, samples?, measured_at?, link?, detail?}]` or a `Figures`
+  document, judged as `check` judges a value, running no command; a value or sample that is
+  not finite rejects with a `RangeError` naming the figure
+- `configShow({cwd})` → `Promise<ConfigShow>`: every setting in force, its value, its layer
+  and what stated it
 - `schema()` → `Promise<Record<string, unknown>>`
-- `report(value: number, detail?: string)` → `boolean`, synchronous, which runs no binary: a
+
+Every call above also takes `config` (a settings file read in place of the project and user
+files) and `set` (settings by dotted path, as `{"analysis.min_noise_ratio": 4}`).
+
+- `report(value: number, detail?: string, {samples?, measuredAt?, link?})` → `boolean`,
+  synchronous, which runs no binary: a
   `reported` budget's command calls it to write its result to the file
   `ONEBUDGETSPEC_RESULT` names, replacing it, and gets `true`. With that variable unset or
   empty it writes nothing and returns `false`, so a test that measures behaves the same
-  outside a check. A non-finite value throws `RangeError` and a failed write throws, and
-  neither writes anything. It never reads a budgets file or judges the value; `onebudgetspec
+  outside a check. `samples` are every sample taken, in order, beside the one judged value;
+  `measuredAt` is when the figure was really taken, a `Date` or an RFC 3339 string with a
+  timezone; `link` is `{url, label}`, an http or https address. A non-finite value or
+  sample, a time without a timezone or a link that is not http or https throws `RangeError`
+  and a failed write throws, and none of them writes anything. It never reads a budgets file or judges the value; `onebudgetspec
   check` does. Every budget's command also gets its id in `ONEBUDGETSPEC_BUDGET_ID`.
 
 Exit statuses `0` (within), `1` (over) and `3` (a measurement errored) all resolve with the

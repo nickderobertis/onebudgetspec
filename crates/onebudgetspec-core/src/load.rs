@@ -7,6 +7,7 @@ use std::sync::LazyLock;
 use regex::Regex;
 
 use crate::error::Error;
+use crate::measured::{BudgetExtras, BudgetsFileWire, Link, StatedLink};
 use crate::model::{
     Budget, BudgetsFile, CONDITION_NAME_PATTERN, Condition, FILE_NAME, ID_PATTERN, LABEL_PATTERN,
     Measure, RESERVED_CONDITION_NAMES, SCHEMA_VERSION, UNIT_PATTERN,
@@ -46,6 +47,8 @@ pub struct LoadedFile {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Budgets {
     files: Vec<LoadedFile>,
+    /// Each file's budgets' extras, in the files' and their budgets' order.
+    extras: Vec<Vec<BudgetExtras>>,
 }
 
 impl Budgets {
@@ -53,6 +56,11 @@ impl Budgets {
     #[must_use]
     pub fn files(&self) -> &[LoadedFile] {
         &self.files
+    }
+
+    /// Each file's budgets' extras, parallel to [`Self::files`] and their budgets.
+    pub(crate) fn extras(&self) -> &[Vec<BudgetExtras>] {
+        &self.extras
     }
 
     /// How many budgets the files register between them.
@@ -200,9 +208,13 @@ pub fn load_discovered(mut discovered: Vec<Discovered>) -> Result<Budgets, Error
         .retain(|file| seen.insert(std::fs::canonicalize(&file.path).unwrap_or(file.path.clone())));
     let mut problems = Vec::new();
     let mut files = Vec::new();
+    let mut extras = Vec::new();
     for found in discovered {
         match read_file(&found) {
-            Ok(file) => files.push(file),
+            Ok((file, file_extras)) => {
+                files.push(file);
+                extras.push(file_extras);
+            }
             Err(mut file_problems) => problems.append(&mut file_problems),
         }
     }
@@ -227,18 +239,31 @@ pub fn load_discovered(mut discovered: Vec<Discovered>) -> Result<Budgets, Error
     }
 
     if problems.is_empty() {
-        Ok(Budgets { files })
+        Ok(Budgets { files, extras })
     } else {
         Err(Error::Invalid { problems })
     }
 }
 
-fn read_file(found: &Discovered) -> Result<LoadedFile, Vec<String>> {
+fn read_file(found: &Discovered) -> Result<(LoadedFile, Vec<BudgetExtras>), Vec<String>> {
     let shown = &found.display;
     let text = std::fs::read_to_string(&found.path)
         .map_err(|error| vec![format!("{shown}: cannot read: {error}")])?;
-    let contents = parse(shown, &text).map_err(|problem| vec![problem])?;
-    let problems = validate(shown, &contents);
+    let wire = parse(shown, &text).map_err(|problem| vec![problem])?;
+    let mut budgets = Vec::with_capacity(wire.budgets.len());
+    let mut stated = Vec::with_capacity(wire.budgets.len());
+    for budget in wire.budgets {
+        let (budget, commit_related, link) = budget.split();
+        budgets.push(budget);
+        stated.push((commit_related, link));
+    }
+    let contents = BudgetsFile {
+        schema_version: wire.schema_version,
+        conditions: wire.conditions,
+        budgets,
+    };
+    let mut problems = validate(shown, &contents);
+    let extras = budget_extras(shown, &contents, stated, &mut problems);
     if !problems.is_empty() {
         return Err(problems);
     }
@@ -249,16 +274,49 @@ fn read_file(found: &Discovered) -> Result<LoadedFile, Vec<String>> {
     // Absolute, so a command's program and working directory resolve the same way however
     // the platform orders `chdir` and program lookup.
     let dir = std::path::absolute(&dir).unwrap_or(dir);
-    Ok(LoadedFile {
+    let file = LoadedFile {
         path: found.path.clone(),
         display: shown.clone(),
         dir,
         contents,
-    })
+    };
+    Ok((file, extras))
+}
+
+/// Each budget's extras from what it states, every invalid link a problem naming the file,
+/// the key, the budget and the scheme.
+fn budget_extras(
+    shown: &str,
+    contents: &BudgetsFile,
+    stated: Vec<(Option<bool>, Option<StatedLink>)>,
+    problems: &mut Vec<String>,
+) -> Vec<BudgetExtras> {
+    contents
+        .budgets
+        .iter()
+        .zip(stated)
+        .enumerate()
+        .map(|(index, (budget, (commit_related, link)))| {
+            let link = link.and_then(|StatedLink { url, label }| match Link::new(url, label) {
+                Ok(link) => Some(link),
+                Err(error) => {
+                    problems.push(format!(
+                        "{shown}: budgets[{index}].link: budget \"{}\": {error}",
+                        budget.id
+                    ));
+                    None
+                }
+            });
+            BudgetExtras {
+                commit_related: commit_related.unwrap_or(true),
+                link,
+            }
+        })
+        .collect()
 }
 
 /// Parse a budgets file's text, naming the file and the key on failure.
-fn parse(shown: &str, text: &str) -> Result<BudgetsFile, String> {
+fn parse(shown: &str, text: &str) -> Result<BudgetsFileWire, String> {
     let mut path = None;
     let options = serde_saphyr::options! {
         with_snippet: false,

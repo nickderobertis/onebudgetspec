@@ -412,7 +412,6 @@ def test_a_report_whose_every_format_holds_is_returned(tmp_path: Path) -> None:
         ({"started_at": '"2026-10-00T00:00:00Z"'}, {}, "is not a 'date-time'"),
         ({"ended_at": '"2026-10-05T24:00:00Z"'}, {}, "is not a 'date-time'"),
         ({"ended_at": '"2026-10-05T10:60:00Z"'}, {}, "is not a 'date-time'"),
-        ({"ended_at": '"2026-10-05T10:00:60Z"'}, {}, "is not a 'date-time'"),
         ({"ended_at": '"2026-10-05T10:00:00+24:00"'}, {}, "is not a 'date-time'"),
         ({"ended_at": '"2026-10-05T10:00:00+02:60"'}, {}, "is not a 'date-time'"),
         ({"started_at": "3"}, {}, "3 is not of type 'string'"),
@@ -426,6 +425,7 @@ def test_a_report_whose_every_format_holds_is_returned(tmp_path: Path) -> None:
         ({"threshold": "true"}, {}, "True is not of type 'number'"),
         # Valid by the schema's own grammar, but not an instant Python can hold.
         ({"started_at": '"0000-01-01T00:00:00Z"'}, {}, "started_at"),
+        ({"ended_at": '"2026-10-05T10:00:60Z"'}, {}, "ended_at"),
     ],
 )
 def test_a_report_breaking_its_schema_raises_naming_the_field(
