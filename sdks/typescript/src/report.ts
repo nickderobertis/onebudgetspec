@@ -138,6 +138,11 @@ export function report(value: number, detail?: string, options: ReportOptions = 
   if (detail !== undefined && typeof detail !== "string") {
     throw new TypeError(`a reported detail must be a string, not ${typeof detail}`);
   }
+  if (typeof options !== "object" || options === null || Array.isArray(options)) {
+    throw new TypeError(
+      `report's options must be an object of samples, measuredAt and link, not ${JSON.stringify(options)}`,
+    );
+  }
   finite(value, "value");
   const { samples, measuredAt, link } = options;
   const result: Record<string, unknown> = { value };

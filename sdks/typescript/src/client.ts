@@ -467,26 +467,31 @@ function notJson(value: unknown, path: string): string | undefined {
   return `its ${path} is ${String(value)}, which JSON cannot hold as given`;
 }
 
-/** `item` as the figure it is, refusing one that JSON would not write exactly. */
-function figure(index: number, item: unknown): unknown {
-  if (!isObject(item)) {
-    throw new TypeError(`figures[${index}] must be a figure object, not ${JSON.stringify(item)}`);
+/** `item` as a plain-object copy of the figure it is, refusing one that JSON would not write
+ * exactly: a class instance could carry an inherited `toJSON` that writes something other
+ * than the members checked here, so only a plain object passes, and the copy is what is
+ * written. */
+function figure(index: number, item: unknown): Record<string, unknown> {
+  if (!isObject(item) || ![Object.prototype, null].includes(Object.getPrototypeOf(item))) {
+    throw new TypeError(`figures[${index}] must be a plain figure object, not ${String(item)}`);
   }
+  const snapshot: Record<string, unknown> = {};
   for (const [name, member] of Object.entries(item)) {
     const problem = notJson(member, name);
     if (problem !== undefined) {
       throw new RangeError(`figures[${index}] (${JSON.stringify(item.id)}): ${problem}`);
     }
+    snapshot[name] = member;
   }
-  return item;
+  return snapshot;
 }
 
 /**
  * Turn figures measured elsewhere into the check report: `onebudgetspec record`. No
  * budget's command runs; each figure is judged against the budget with its id as `check`
  * judges a measured value. Resolves with the report, one result per figure, in file order.
- * Throws a `RangeError` naming a figure whose value or sample is not finite, running
- * nothing; rejects with the binary's message, naming the figure, when one names no budget or
+ * Throws a `TypeError` for a figure that is not a plain object, and a `RangeError` naming a
+ * figure whose value or sample is not finite, running nothing; rejects with the binary's message, naming the figure, when one names no budget or
  * repeats one or holds a member of the wrong type or a link that is not http or https
  * (exit status 2), recording nothing.
  */

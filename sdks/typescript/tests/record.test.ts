@@ -151,4 +151,15 @@ test("a value or sample that is not finite, or figures of the wrong shape, are r
   }
   await expect(loose({ figures: "figures", binary: noBinary })).rejects.toThrow(TypeError);
   await expect(loose({ figures: [3], binary: noBinary })).rejects.toThrow(/figures\[0\] must be/);
+  // A class instance's inherited `toJSON` would write a figure other than the one checked.
+  class Disguised {
+    id = "max-over";
+    value = 1;
+    toJSON() {
+      return { id: "max-over", value: Number.NaN };
+    }
+  }
+  await expect(loose({ figures: [new Disguised()], binary: noBinary })).rejects.toThrow(
+    /figures\[0\] must be a plain figure object/,
+  );
 });

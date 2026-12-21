@@ -185,6 +185,9 @@ test("an invalid extra is refused by name without writing", () => {
     [{ measuredAt: new Date(Date.UTC(-1, 0, 1)) }, RangeError, /outside the years/],
     [{ measuredAt: 1700000000 }, TypeError, /must be a Date or a string/],
   ];
+  for (const options of [3, "samples", [1, 2], null]) {
+    refused.push([options, TypeError, /options must be an object/]);
+  }
   for (const [options, error, message] of refused) {
     expect(() => loose(1, undefined, options)).toThrow(error);
     expect(() => loose(1, undefined, options)).toThrow(message);
