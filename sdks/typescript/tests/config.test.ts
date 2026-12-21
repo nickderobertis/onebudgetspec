@@ -258,6 +258,11 @@ test("a setting the SDK cannot pass is refused before anything runs", async () =
     { "analysis.confidence": [0.9, undefined] },
     { "analysis.confidence": 10n },
     { "analysis.confidence": new Date(0) },
+    // JSON would write each as 0.9, an accepted setting, rather than what was checked.
+    { "analysis.confidence": Object.assign([1, 2], { toJSON: () => 0.9 }) },
+    {
+      analysis: Object.defineProperty({ confidence: 1.5 }, "toJSON", { value: () => ({}) }),
+    },
   ]) {
     await expect(configShow({ set, binary: noBinary })).rejects.toThrow(TypeError);
   }

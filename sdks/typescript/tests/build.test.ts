@@ -50,5 +50,6 @@ test("a rebuild never leaves dist/index.js missing or partial, and drops stale f
     "index.d.ts",
     "index.js",
     "report.d.ts",
+    "rfc3339.d.ts",
   ]);
 }, 60_000);

@@ -100,6 +100,8 @@ test("a refused figure is named by the binary and nothing is saved", async () =>
     [{ id: "max-over", value: 1, samples: [1, "two"] }, "samples[1] is a string"],
     [{ id: "max-over", value: "1" }, '"value" is a string'],
     [{ id: "max-over", value: 1, link: { url: "ftp://x.test", label: "R" } }, "scheme ftp"],
+    // A figure read from JSON keeps an own `__proto__` member, which the binary refuses.
+    [JSON.parse('{"id": "max-over", "value": 1, "__proto__": {"x": 1}}'), 'key "__proto__"'],
   ];
   for (const [figure, reason] of refused) {
     const dir = scratch();
@@ -147,6 +149,15 @@ test("a value or sample that is not finite, or figures of the wrong shape, are r
     ],
     // biome-ignore lint/suspicious/noSparseArray: the hole is the case, an element JSON writes as null.
     [{ id: "max-over", value: 1, samples: [1, , 2] }, /its samples\[1\] is missing/],
+    // JSON would write these samples as `[]`, which records none rather than the two checked.
+    [
+      { id: "max-over", value: 1, samples: Object.assign([1, 2], { toJSON: () => [] }) },
+      /its samples is an array with its own serialization/,
+    ],
+    [
+      { id: "max-over", value: 1, link: { url: "https://x.test", label: "x", toJSON: () => 1 } },
+      /its link is \[object Object\], which JSON cannot/,
+    ],
   ] as const) {
     await expect(loose({ figures: [figure], binary: noBinary })).rejects.toThrow(
       new RegExp(`figures\\[0\\] \\("max-over"\\): ${reason.source}`),

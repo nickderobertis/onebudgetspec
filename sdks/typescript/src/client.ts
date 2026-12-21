@@ -16,6 +16,7 @@ import type { ListReport } from "./generated/list-report.ts";
 import { BUNDLE_ROOTS, reportSchemas } from "./generated/schemas.ts";
 import type { Subjects } from "./generated/subjects.ts";
 import type { SubjectsReport } from "./generated/subjects-report.ts";
+import { dateTimeProblem } from "./rfc3339.ts";
 
 export { BUNDLE_ROOTS };
 
@@ -207,13 +208,22 @@ function jsonProblem(value: unknown, at: string): string | undefined {
     return Number.isFinite(value) ? undefined : `${at} is ${value}, not a finite JSON value`;
   }
   if (Array.isArray(value)) {
+    // A `toJSON` of the array's own or of a subclass writes something other than the items
+    // checked here.
+    if (Object.getPrototypeOf(value) !== Array.prototype || "toJSON" in value) {
+      return `${at} is an array with its own serialization, not a JSON value`;
+    }
     for (const [index, item] of value.entries()) {
       const problem = jsonProblem(item, `${at}[${index}]`);
       if (problem !== undefined) return problem;
     }
     return undefined;
   }
-  if (isObject(value) && Object.getPrototypeOf(value) === Object.prototype) {
+  if (
+    isObject(value) &&
+    Object.getPrototypeOf(value) === Object.prototype &&
+    !("toJSON" in value)
+  ) {
     for (const [key, member] of Object.entries(value)) {
       const problem = jsonProblem(member, `${at}.${key}`);
       if (problem !== undefined) return problem;
@@ -297,29 +307,11 @@ function run(
   });
 }
 
-/** An RFC 3339 timestamp, as the reports' `date-time` fields carry. */
-const RFC3339 = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(\.\d+)?(Z|[+-](\d{2}):(\d{2}))$/i;
-const DAYS_IN_MONTH = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
-/** Whether `value` is an RFC 3339 timestamp naming a real instant: a day its month has, and
- * every field in range. A second of 60 is refused: a leap second cannot be told from a
- * nonexistent one here. */
+/** Whether `value` is an RFC 3339 timestamp the binary reads, as the reports' `date-time`
+ * fields carry: a day its month has, every field in range, and a second of 60, which the
+ * binary reads and writes back as a leap second. */
 function isDateTime(value: string): boolean {
-  const parts = RFC3339.exec(value);
-  if (parts === null) return false;
-  // Groups 9 and 10 are the offset's hours and minutes, absent for `Z`.
-  const field = (group: number) => Number(parts[group] ?? 0);
-  const [year, month, day] = [field(1), field(2), field(3)];
-  const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
-  const days = (DAYS_IN_MONTH[month - 1] ?? 0) + (month === 2 && leap ? 1 : 0);
-  return (
-    day >= 1 &&
-    day <= days &&
-    field(4) <= 23 &&
-    field(5) <= 59 &&
-    field(6) <= 59 &&
-    field(9) <= 23 &&
-    field(10) <= 59
-  );
+  return dateTimeProblem(value) === undefined;
 }
 /** Each integer property the report schemas declare, by name, with its width in bits: the
  * `uint32` and `uint64` formats the binary's Rust types carry. */
@@ -359,32 +351,59 @@ function doubleFields(schema: unknown, found = new Set<string>()): Set<string> {
  * an integer literal is still held to its width. */
 const DOUBLE_FIELDS = doubleFields(reportSchemas);
 
+/** Why the literal of integer field `key`, parsed as `value` from `info`'s source text,
+ * does not fit its width, or `undefined` when it does or `key` is no integer field. */
+function integerProblem(key: string, value: unknown, info: unknown): string | undefined {
+  const bits = INTEGER_FIELDS.get(key);
+  if (bits === undefined || typeof value !== "number") return undefined;
+  const source = isObject(info) && typeof info.source === "string" ? info.source : undefined;
+  if (DOUBLE_FIELDS.has(key) && source !== undefined && !/^\d+$/.test(source)) return undefined;
+  const exact = source ?? (Number.isSafeInteger(value) ? String(value) : undefined);
+  if (exact === undefined) {
+    return (
+      `${key}: ${value} is past 2^53, which this runtime cannot check exactly; run on one ` +
+      "whose JSON.parse passes source text to a reviver (Node 21+, Bun)"
+    );
+  }
+  if (!/^\d+$/.test(exact) || BigInt(exact) >= 2n ** bits) {
+    return `${key}: ${exact} is not a ${bits}-bit unsigned integer`;
+  }
+  return undefined;
+}
+
+/** Drop every problem held against an object or array inside `value`. */
+function forgive(value: unknown, problems: Map<object, string>): void {
+  if (typeof value !== "object" || value === null) return;
+  problems.delete(value);
+  for (const member of Object.values(value)) forgive(member, problems);
+}
+
 /**
  * `stdout` parsed as JSON, with every integer field's literal checked exactly against its
  * width: a double holds integers exactly only to 2^53, so the largest uint64 and the first
  * integer past it parse to the same number, and only the source text tells them apart. Double
  * fields are left to the schema. A runtime that does not expose the source cannot check a
- * literal past 2^53, so it refuses one.
+ * literal past 2^53, so it refuses one. A subject's `context` is the caller's own JSON echoed
+ * back, so a member of it that shares an integer field's name, such as `value`, is not held
+ * to that width: a problem is held against the object holding its literal, and dropped once
+ * that object is found inside a `context`.
  */
 function parseReport(stdout: string): unknown {
-  return JSON.parse(stdout, (key: string, value: unknown, ...context: unknown[]) => {
-    const bits = INTEGER_FIELDS.get(key);
-    if (bits === undefined || typeof value !== "number") return value;
-    const [info] = context;
-    const source = isObject(info) && typeof info.source === "string" ? info.source : undefined;
-    if (DOUBLE_FIELDS.has(key) && source !== undefined && !/^\d+$/.test(source)) return value;
-    const exact = source ?? (Number.isSafeInteger(value) ? String(value) : undefined);
-    if (exact === undefined) {
-      throw new RangeError(
-        `${key}: ${value} is past 2^53, which this runtime cannot check exactly; run on one ` +
-          "whose JSON.parse passes source text to a reviver (Node 21+, Bun)",
-      );
-    }
-    if (!/^\d+$/.test(exact) || BigInt(exact) >= 2n ** bits) {
-      throw new RangeError(`${key}: ${exact} is not a ${bits}-bit unsigned integer`);
-    }
-    return value;
-  });
+  const problems = new Map<object, string>();
+  const parsed: unknown = JSON.parse(
+    stdout,
+    function (this: unknown, key: string, value: unknown, ...context: unknown[]) {
+      if (key === "context") forgive(value, problems);
+      const problem = integerProblem(key, value, context[0]);
+      if (problem !== undefined && typeof this === "object" && this !== null) {
+        if (!problems.has(this)) problems.set(this, problem);
+      }
+      return value;
+    },
+  );
+  const [first] = problems.values();
+  if (first !== undefined) throw new RangeError(first);
+  return parsed;
 }
 
 // Every format the schema names is known, so none is skipped as unknown.
@@ -450,6 +469,11 @@ function notJson(value: unknown, path: string): string | undefined {
     return Number.isFinite(value) ? undefined : `its ${path} ${value} is not a finite number`;
   }
   if (Array.isArray(value)) {
+    // A `toJSON` of the array's own or of a subclass writes something other than the items
+    // checked here.
+    if (Object.getPrototypeOf(value) !== Array.prototype || "toJSON" in value) {
+      return `its ${path} is an array with its own serialization, which JSON cannot hold as given`;
+    }
     for (let at = 0; at < value.length; at++) {
       if (!(at in value)) return `its ${path}[${at}] is missing`;
       const problem = notJson(value[at], `${path}[${at}]`);
@@ -457,7 +481,11 @@ function notJson(value: unknown, path: string): string | undefined {
     }
     return;
   }
-  if (isObject(value) && [Object.prototype, null].includes(Object.getPrototypeOf(value))) {
+  if (
+    isObject(value) &&
+    [Object.prototype, null].includes(Object.getPrototypeOf(value)) &&
+    !("toJSON" in value)
+  ) {
     for (const [name, member] of Object.entries(value)) {
       const problem = notJson(member, `${path}.${name}`);
       if (problem !== undefined) return problem;
@@ -481,7 +509,14 @@ function figure(index: number, item: unknown): Record<string, unknown> {
     if (problem !== undefined) {
       throw new RangeError(`figures[${index}] (${JSON.stringify(item.id)}): ${problem}`);
     }
-    snapshot[name] = member;
+    // Defined rather than assigned, so an own `__proto__` member, as JSON.parse reads one,
+    // stays a member for the binary to refuse instead of setting the copy's prototype.
+    Object.defineProperty(snapshot, name, {
+      value: member,
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
   }
   return snapshot;
 }

@@ -6,6 +6,7 @@ import { writeFileSync } from "node:fs";
 import { Ajv2020 } from "ajv/dist/2020.js";
 import type { Link } from "./generated/check-report.ts";
 import { reportSchemas } from "./generated/schemas.ts";
+import { dateTimeProblem } from "./rfc3339.ts";
 
 /** The environment variable naming the file a `reported` budget's command writes to. */
 const RESULT_ENV = "ONEBUDGETSPEC_RESULT";
@@ -45,16 +46,15 @@ function finite(value: unknown, what: string): number {
   return value;
 }
 
-/** RFC 3339's date-time: a date, a time with optional fraction, and an optional offset. */
-const RFC_3339 =
-  /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(Z|[+-](\d{2}):(\d{2}))?$/i;
+/** What `toISOString` writes for a year RFC 3339 can state; outside 0 to 9999 it writes a
+ * sign and six digits. */
+const ISO_STRING = /^\d{4}-/;
 
 function measuredAtText(measuredAt: unknown): string {
   if (measuredAt instanceof Date) {
     if (Number.isNaN(measuredAt.getTime())) throw new RangeError("measuredAt is an invalid Date");
     const text = measuredAt.toISOString();
-    // A year outside 0 to 9999 is written with a sign and six digits, which RFC 3339 has not.
-    if (!RFC_3339.test(text)) {
+    if (!ISO_STRING.test(text)) {
       throw new RangeError(`measuredAt ${text} is outside the years RFC 3339 can state, 0 to 9999`);
     }
     return text;
@@ -62,35 +62,21 @@ function measuredAtText(measuredAt: unknown): string {
   if (typeof measuredAt !== "string") {
     throw new TypeError(`measuredAt must be a Date or a string, not ${typeof measuredAt}`);
   }
-  const parts = RFC_3339.exec(measuredAt);
-  if (parts === null) {
-    throw new RangeError(`measuredAt ${JSON.stringify(measuredAt)} is not an RFC 3339 time`);
+  // Checked as the binary reads it and written as given, every digit of a fraction kept.
+  switch (dateTimeProblem(measuredAt)) {
+    case undefined:
+      return measuredAt;
+    case "format":
+      throw new RangeError(`measuredAt ${JSON.stringify(measuredAt)} is not an RFC 3339 time`);
+    case "no offset":
+      throw new RangeError(`measuredAt ${measuredAt} has no timezone; give it one, such as Z`);
+    case "offset seconds":
+      throw new RangeError(
+        `measuredAt ${measuredAt} has an offset with seconds; RFC 3339 states an offset in whole minutes`,
+      );
+    case "calendar":
+      throw new RangeError(`measuredAt ${measuredAt} is not a time on the calendar`);
   }
-  if (parts[7] === undefined) {
-    throw new RangeError(`measuredAt ${measuredAt} has no timezone; give it one, such as Z`);
-  }
-  // Each of the six groups matched digits, so none of these defaults is ever taken.
-  const [year = 0, month = 0, day = 0, hour = 0, minute = 0, second = 0] = parts
-    .slice(1, 7)
-    .map(Number);
-  // A day past its month's end, such as February 30th, is no date on the calendar.
-  const lastDay = new Date(Date.UTC(year, month, 0)).getUTCDate();
-  const offsetHours = Number(parts[8] ?? 0);
-  const offsetMinutes = Number(parts[9] ?? 0);
-  if (
-    month < 1 ||
-    month > 12 ||
-    day < 1 ||
-    day > lastDay ||
-    hour > 23 ||
-    minute > 59 ||
-    second > 60 ||
-    offsetHours > 23 ||
-    offsetMinutes > 59
-  ) {
-    throw new RangeError(`measuredAt ${measuredAt} is not a time on the calendar`);
-  }
-  return measuredAt;
 }
 
 function checkedLink(link: unknown): Link {

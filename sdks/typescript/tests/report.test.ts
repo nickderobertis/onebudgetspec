@@ -179,7 +179,7 @@ test("an invalid extra is refused by name without writing", () => {
     [{ measuredAt: "2026-13-04T05:06:07Z" }, RangeError, /not a time on the calendar/],
     [{ measuredAt: "2026-03-04T24:06:07Z" }, RangeError, /not a time on the calendar/],
     [{ measuredAt: "2026-03-04T05:06:07+25:00" }, RangeError, /not a time on the calendar/],
-    [{ measuredAt: "2026-03-04 05:06:07Z" }, RangeError, /not an RFC 3339 time/],
+    [{ measuredAt: "2026-03-04T05:06:07+00:00:01" }, RangeError, /in whole minutes/],
     [{ measuredAt: new Date(Number.NaN) }, RangeError, /invalid Date/],
     [{ measuredAt: new Date(Date.UTC(10000, 0, 1)) }, RangeError, /outside the years/],
     [{ measuredAt: new Date(Date.UTC(-1, 0, 1)) }, RangeError, /outside the years/],
@@ -203,3 +203,43 @@ test("an invalid extra is refused by name without writing", () => {
     link,
   });
 });
+
+/** The cases the binary's own tests hold its link and `measured_at` readers to. */
+const measuredValues = JSON.parse(
+  readFileSync(join(ROOT, "crates/onebudgetspec-core/tests/fixtures/measured-values.json"), "utf8"),
+) as {
+  links: { url: string; label: string; valid: boolean }[];
+  measured_at: { text: string; valid: boolean }[];
+};
+
+test.each(measuredValues.links)(
+  "the link %j is accepted exactly as the binary accepts it",
+  ({ url, label, valid }) => {
+    const result = join(scratch(), "result.json");
+    writeFileSync(result, "untouched");
+    process.env[RESULT_ENV] = result;
+    if (valid) {
+      expect(report(1, undefined, { link: { url, label } })).toBe(true);
+      expect(JSON.parse(readFileSync(result, "utf8")).link).toEqual({ url, label });
+    } else {
+      expect(() => report(1, undefined, { link: { url, label } })).toThrow(/link/);
+      expect(readFileSync(result, "utf8")).toBe("untouched");
+    }
+  },
+);
+
+test.each(measuredValues.measured_at)(
+  "the time %j is accepted exactly as the binary accepts it, and kept as given",
+  ({ text, valid }) => {
+    const result = join(scratch(), "result.json");
+    writeFileSync(result, "untouched");
+    process.env[RESULT_ENV] = result;
+    if (valid) {
+      expect(report(1, undefined, { measuredAt: text })).toBe(true);
+      expect(JSON.parse(readFileSync(result, "utf8")).measured_at).toBe(text);
+    } else {
+      expect(() => report(1, undefined, { measuredAt: text })).toThrow(/measuredAt/);
+      expect(readFileSync(result, "utf8")).toBe("untouched");
+    }
+  },
+);
