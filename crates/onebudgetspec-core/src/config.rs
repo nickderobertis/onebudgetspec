@@ -75,7 +75,7 @@ impl Layer {
     }
 }
 
-// llmlint: ignore-block[invalid_states_unrepresentable] `{value, layer, name?}` is the `config-show` wire shape both SDKs generate their models from and the plan fixes; a layer-tagged enum would change that schema and this public Rust API. `resolve` builds every setting in one place, naming a source for each layer but the default, and reading one back refuses a stated layer without a name and a default with one.
+// llmlint: ignore-block[invalid_states_unrepresentable] `{value, layer, name?}` is the `config-show` wire shape both SDKs generate their models from and other repositories build against; a layer-tagged enum would change that schema and this public Rust API. `resolve` builds every setting in one place, naming a source for each layer but the default, and reading one back refuses a stated layer without a name and a default with one.
 /// A resolved number: its value, its layer, and the flag's path, the variable or the file's
 /// name that stated it.
 #[non_exhaustive]
