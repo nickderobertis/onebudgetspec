@@ -1470,3 +1470,66 @@ fn one_loosening_accepts_one_regression_and_not_the_next_from_the_accepted_level
     );
     assert!(again.normal.mean > accepted.normal.mean, "{again:?}");
 }
+
+#[test]
+fn a_change_after_unmeasured_commits_begins_at_the_first_commit_after_the_measurement_before() {
+    let mut scenario = Scenario::new(107, 160);
+    scenario
+        .budgets
+        .push(budget("gapped", vec![Event::Shift { at: 80, by: 6.0 }]));
+    scenario.unmeasured.extend([77, 78, 79]);
+    let generated = scenario.generate();
+    let history = analysed(&generated);
+    let stretch = only(&history).newest().unwrap();
+    let [change] = &stretch.changes[..] else {
+        panic!("{:?}", stretch.changes);
+    };
+    let [regression] = &stretch.regressions[..] else {
+        panic!("{:?}", stretch.regressions);
+    };
+    // Commit 76 is the measurement before; the change may have begun at any commit since.
+    let first = generated.commit(77).committed_at;
+    assert_eq!(change.begins, first);
+    assert_eq!(regression.opened_at, first);
+    assert_ne!(regression.opened_at, generated.commit(80).committed_at);
+    let suspects: Vec<&Commit> = (77..=80).map(|at| generated.commit(at)).collect();
+    assert_eq!(change.suspects.commits.iter().collect::<Vec<_>>(), suspects);
+}
+
+#[test]
+fn a_missing_result_of_a_budget_commits_do_not_cause_is_placed_by_its_commits_time() {
+    let mut free = budget("free-missing", Vec::new());
+    free.commit_related = false;
+    let mut generated = one(109, 120, free);
+    for at in [30, 31, 90] {
+        drop_result(&mut generated, at, "free-missing");
+    }
+    let history = analysed(&generated);
+    let stretch = only(&history).newest().unwrap();
+    let absent: Vec<&Point> = stretch
+        .points
+        .iter()
+        .filter(|point| point.value().is_none())
+        .collect();
+    let commits: Vec<&Commit> = absent.iter().map(|point| &point.commit).collect();
+    assert_eq!(
+        commits,
+        vec![
+            generated.commit(30),
+            generated.commit(31),
+            generated.commit(90)
+        ]
+    );
+    for point in &absent {
+        assert_eq!(point.at(), point.commit.committed_at, "{point:?}");
+    }
+    // Every point, with a value or without, is in the order of its time.
+    let times: Vec<DateTime<Utc>> = stretch.points.iter().map(Point::at).collect();
+    assert!(times.is_sorted(), "{times:?}");
+    let measured = stretch
+        .points
+        .iter()
+        .find(|point| point.value().is_some())
+        .unwrap();
+    assert_ne!(measured.at(), measured.commit.committed_at);
+}
