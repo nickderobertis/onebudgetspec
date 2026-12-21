@@ -18,9 +18,8 @@ regex.workspace = true
 schemars.workspace = true
 serde.workspace = true
 # Each run of a file of many is read on its own, so one that does not parse leaves the
-# others; and every figure reads back exactly as it was written, which a compact history's
-# values need.
-serde_json = { workspace = true, features = ["raw_value", "float_roundtrip"] }
+# others.
+serde_json = { workspace = true, features = ["raw_value"] }
 serde-saphyr.workspace = true
 serde_path_to_error.workspace = true
 tempfile.workspace = true

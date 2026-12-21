@@ -12,9 +12,82 @@ use schemars::JsonSchema;
 use serde::de::{self, IgnoredAny, SeqAccess, Visitor};
 use serde::ser::SerializeSeq;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde_json::value::RawValue;
 
 use super::super::carried::LeftOut;
 use crate::measured::{Link, ListedWire, SavedAnalysis};
+
+/// A figure of the file, read from its text with correct rounding. `serde_json`'s own reading
+/// may land a last bit away from what was written, and turning on its exact reading would
+/// change how every other document is read, so the compact history reads its own figures
+/// alone this way, and each reads back exactly as it was written.
+pub(crate) struct Exact(f64);
+
+impl<'de> Deserialize<'de> for Exact {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let raw = Box::<RawValue>::deserialize(deserializer)?;
+        let text = raw.get();
+        match text.parse::<f64>() {
+            // Only a JSON number parses here, since serde_json has already read the text.
+            Ok(figure) if figure.is_finite() => Ok(Self(figure)),
+            _ => Err(de::Error::invalid_value(
+                de::Unexpected::Other(text),
+                &"a finite number",
+            )),
+        }
+    }
+}
+
+/// How a member of an array is read: its figures through [`Exact`], everything else as it is.
+pub(crate) trait Member: Sized {
+    type Read: for<'de> Deserialize<'de>;
+
+    fn from_read(read: Self::Read) -> Self;
+}
+
+macro_rules! read_as_is {
+    ($($ty:ty),+) => {
+        $(impl Member for $ty {
+            type Read = Self;
+
+            fn from_read(read: Self) -> Self {
+                read
+            }
+        })+
+    };
+}
+
+read_as_is!(usize, u32, i64, bool, DateTime<Utc>, Vec<usize>, [usize; 2]);
+
+impl Member for f64 {
+    type Read = Exact;
+
+    fn from_read(read: Exact) -> Self {
+        read.0
+    }
+}
+
+impl Member for [f64; 2] {
+    type Read = [Exact; 2];
+
+    fn from_read([one, other]: [Exact; 2]) -> Self {
+        [one.0, other.0]
+    }
+}
+
+impl<T: Member> Member for Option<T> {
+    type Read = Option<T::Read>;
+
+    fn from_read(read: Self::Read) -> Self {
+        read.map(T::from_read)
+    }
+}
+
+/// Every sample, each read through [`Exact`].
+fn exact_figures<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<f64>, D::Error> {
+    let figures = Vec::<Exact>::deserialize(deserializer)?;
+    Ok(figures.into_iter().map(|figure| figure.0).collect())
+}
 
 /// A struct written as a JSON array: its required members in order, then its optional ones,
 /// each written as `null` until the last one given, after which none is written.
@@ -68,12 +141,15 @@ macro_rules! array_wire {
                         let index = 0;
                         $(
                             let $req: $rty = seq
-                                .next_element()?
+                                .next_element::<<$rty as Member>::Read>()?
+                                .map(<$rty as Member>::from_read)
                                 .ok_or_else(|| de::Error::invalid_length(index, &self))?;
                             let index = index + 1;
                         )+
                         $($(
-                            let $opt: Option<$oty> = seq.next_element::<Option<$oty>>()?.flatten();
+                            let $opt: Option<$oty> = seq
+                                .next_element::<<Option<$oty> as Member>::Read>()?
+                                .and_then(<Option<$oty> as Member>::from_read);
                             let index = index + 1;
                         )+)?
                         if seq.next_element::<IgnoredAny>()?.is_some() {
@@ -212,7 +288,11 @@ pub(crate) struct ExtraWire {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<usize>,
     /// Every sample it took, in order.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "exact_figures"
+    )]
     pub samples: Vec<f64>,
     /// When its figure was really taken.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -316,6 +396,8 @@ array_wire! {
         claimed: f64
     }
 }
+
+read_as_is!(ExtraWire, LimitWire, MoveWire, SuspectsWire);
 
 /// How much a compact history left out so that it stays under its size limit.
 #[non_exhaustive]
