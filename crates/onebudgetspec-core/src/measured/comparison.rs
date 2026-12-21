@@ -23,7 +23,7 @@ use crate::history::{
     self, Base, BaseHistory, ChangeQuery, Commit, Judgement, Regression, Remeasured, RemovedBudget,
     SavedRuns, Step,
 };
-use crate::{Direction, Verdict};
+use crate::{Direction, Verdict, judge};
 
 /// Said once where an input's regression details were not saved with it.
 pub const REGRESSIONS_NOT_SAVED: &str = "Regression details were not saved with this comparison, so what it shows of them may be incomplete.";
@@ -554,8 +554,9 @@ pub fn read_input(bytes: &[u8]) -> Result<(MeasuredInput, Vec<String>), String> 
 
 /// Refuse a saved judgement no judging could have written, without judging again: each
 /// budget judged once and declared by the change's run, each removed one once and not
-/// declared, every expected range finite and ordered from at least one commit, and every
-/// accepted pair of limits finite.
+/// declared with an open regression, every expected range finite, holding its mean and from
+/// at least one commit, and every accepted pair of limits loosened to the result's own
+/// limit, which takes its value in.
 fn validate_saved(analysis: &ComparisonAnalysis, current: &MeasuredRun) -> Result<(), String> {
     let declared = |file: &str, id: &str| {
         current
@@ -579,17 +580,39 @@ fn validate_saved(analysis: &ComparisonAnalysis, current: &MeasuredRun) -> Resul
             let finite = [step.mean, step.low, step.high, step.sd]
                 .iter()
                 .all(|figure| figure.is_finite());
-            if !finite || step.low > step.high || step.sd < 0.0 || step.measurements == 0 {
+            let ordered = step.low <= step.mean && step.mean <= step.high;
+            if !finite || !ordered || step.sd < 0.0 || step.measurements == 0 {
                 return Err(format!(
-                    "{name}'s expected range must be finite, its low no higher than its high, \
-                     its deviation not negative and its commits at least one"
+                    "{name}'s expected range must be finite and hold its mean, its deviation \
+                     not negative and its commits at least one"
                 ));
             }
         }
-        if let Some((from, to)) = judged.accepted
-            && !(from.is_finite() && to.is_finite())
-        {
-            return Err(format!("{name}'s accepted limits must be finite"));
+        if let Some((from, to)) = judged.accepted {
+            let result = current
+                .run
+                .results
+                .results
+                .iter()
+                .find(|result| result.file == judged.file && result.id == judged.id);
+            let accepts = result.is_some_and(|result| {
+                let loosened = match result.direction {
+                    Direction::Max => to > from,
+                    Direction::Min => to < from,
+                };
+                from.is_finite()
+                    && to.to_bits() == result.threshold.to_bits()
+                    && loosened
+                    && result
+                        .actual
+                        .is_some_and(|value| judge(result.direction, to, value).0 != Verdict::Over)
+            });
+            if !accepts {
+                return Err(format!(
+                    "{name}'s accepted limits must loosen the limit to its result's own, which \
+                     takes its value in"
+                ));
+            }
         }
     }
     let mut removed = std::collections::BTreeSet::new();
@@ -601,6 +624,11 @@ fn validate_saved(analysis: &ComparisonAnalysis, current: &MeasuredRun) -> Resul
         if declared(&gone.file, &gone.id) {
             return Err(format!(
                 "{name} is removed but the change's run declares it"
+            ));
+        }
+        if !gone.regression.is_open() {
+            return Err(format!(
+                "{name} is removed with a regression that is not open"
             ));
         }
     }

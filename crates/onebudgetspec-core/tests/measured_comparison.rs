@@ -317,52 +317,72 @@ fn saved_analysis(budgets: Value, removed: Value) -> Value {
     analysis
 }
 
-#[test]
-fn a_saved_judgement_no_judging_could_write_is_refused_naming_what_is_wrong() {
+/// What reading the change's 120 under a limit of 140, saved with `analysis`, gives.
+fn read_saved(analysis: Value) -> Result<(), String> {
     let generated = generated();
     let input = MeasuredInput::new(onebudgetspec_core::comparison::ComparisonInput {
         schema_version: 1,
         current: pull_request(&generated, 120.0).run,
         baseline: Vec::new(),
     });
-    let regression = json!({
+    let mut written = serde_json::to_value(&input).unwrap();
+    written["analysis"] = analysis;
+    read_input(written.to_string().as_bytes()).map(|_| ())
+}
+
+fn refused_as(cases: Vec<(Value, &str)>) {
+    for (analysis, refused) in cases {
+        let error = read_saved(analysis).unwrap_err();
+        assert!(
+            error.starts_with("analysis: ") && error.contains(refused),
+            "{refused}: {error}"
+        );
+    }
+}
+
+/// A removed budget's open regression.
+fn open_regression() -> Value {
+    json!({
         "state": "open", "opened_at": "2026-01-01T00:00:00Z", "gradual": false,
         "normal": {"mean": 100.0, "noise": 2.0, "measurements": 10},
         "noise_ratio": 4.0, "amount": 8.0,
-    });
-    let judged =
-        |baseline: Value| json!({"file": "budgets.yaml", "id": "build", "baseline": baseline});
-    let read = |analysis: Value| {
-        let mut written = serde_json::to_value(&input).unwrap();
-        written["analysis"] = analysis;
-        read_input(written.to_string().as_bytes()).map(|_| ())
+    })
+}
+
+fn removed(id: &str, regression: &Value) -> Value {
+    json!({"file": "budgets.yaml", "id": id, "measure_unit": "s", "direction": "max", "regression": regression})
+}
+
+#[test]
+fn a_saved_budget_judgement_no_judging_could_write_is_refused_naming_what_is_wrong() {
+    let judged = |baseline: Value| {
+        saved_analysis(
+            json!([{"file": "budgets.yaml", "id": "build", "baseline": baseline}]),
+            json!([]),
+        )
+    };
+    // The result is 120 under a limit of 140: one loosened from 110 to it takes it in.
+    let accepted = |from: f64, to: f64| {
+        saved_analysis(
+            json!([{"file": "budgets.yaml", "id": "build", "accepted": [from, to]}]),
+            json!([]),
+        )
     };
     assert_eq!(
-        read(saved_analysis(
-            json!([judged(step(100.0, 95.0, 105.0, 2.0, 10))]),
-            json!([])
-        )),
+        read_saved(judged(step(100.0, 95.0, 105.0, 2.0, 10))),
         Ok(())
     );
-    for (analysis, refused) in [
-        (
-            saved_analysis(
-                json!([judged(step(100.0, 105.0, 95.0, 2.0, 10))]),
-                json!([]),
-            ),
-            "budgets.yaml#build's expected range must be finite",
-        ),
-        (
-            saved_analysis(
-                json!([judged(step(100.0, 95.0, 105.0, -2.0, 10))]),
-                json!([]),
-            ),
-            "budgets.yaml#build's expected range must be finite",
-        ),
-        (
-            saved_analysis(json!([judged(step(100.0, 95.0, 105.0, 2.0, 0))]), json!([])),
-            "budgets.yaml#build's expected range must be finite",
-        ),
+    assert_eq!(read_saved(accepted(110.0, 140.0)), Ok(()));
+    let range = "budgets.yaml#build's expected range must be finite and hold its mean";
+    let loosen = "budgets.yaml#build's accepted limits must loosen";
+    refused_as(vec![
+        (judged(step(110.0, 95.0, 105.0, 2.0, 10)), range),
+        (judged(step(100.0, 105.0, 95.0, 2.0, 10)), range),
+        (judged(step(100.0, 95.0, 105.0, -2.0, 10)), range),
+        (judged(step(100.0, 95.0, 105.0, 2.0, 0)), range),
+        (accepted(150.0, 140.0), loosen),
+        (accepted(110.0, 160.0), loosen),
+        (accepted(100.0, 110.0), loosen),
         (
             saved_analysis(
                 json!([{"file": "budgets.yaml", "id": "build"}, {"file": "budgets.yaml", "id": "build"}]),
@@ -374,30 +394,36 @@ fn a_saved_judgement_no_judging_could_write_is_refused_naming_what_is_wrong() {
             saved_analysis(json!([{"file": "budgets.yaml", "id": "gone"}]), json!([])),
             "budgets.yaml#gone is judged but the change's run does not declare it",
         ),
+    ]);
+}
+
+#[test]
+fn a_saved_removed_budget_no_judging_could_write_is_refused_naming_what_is_wrong() {
+    let open = open_regression();
+    let mut closed = open.clone();
+    closed["state"] = json!("fixed");
+    closed["closed_at"] = json!("2026-01-02T00:00:00Z");
+    assert_eq!(
+        read_saved(saved_analysis(json!([]), json!([removed("gone", &open)]))),
+        Ok(())
+    );
+    refused_as(vec![
         (
-            saved_analysis(
-                json!([]),
-                json!([{"file": "budgets.yaml", "id": "build", "measure_unit": "s", "direction": "max", "regression": regression}]),
-            ),
+            saved_analysis(json!([]), json!([removed("gone", &closed)])),
+            "budgets.yaml#gone is removed with a regression that is not open",
+        ),
+        (
+            saved_analysis(json!([]), json!([removed("build", &open)])),
             "budgets.yaml#build is removed but the change's run declares it",
         ),
         (
             saved_analysis(
                 json!([]),
-                json!([
-                    {"file": "budgets.yaml", "id": "gone", "measure_unit": "s", "direction": "max", "regression": regression},
-                    {"file": "budgets.yaml", "id": "gone", "measure_unit": "s", "direction": "max", "regression": regression},
-                ]),
+                json!([removed("gone", &open), removed("gone", &open)]),
             ),
             "budgets.yaml#gone is removed more than once",
         ),
-    ] {
-        let error = read(analysis).unwrap_err();
-        assert!(
-            error.starts_with("analysis: ") && error.contains(refused),
-            "{refused}: {error}"
-        );
-    }
+    ]);
 }
 
 /// `pr` with its one budget a minimum, limited at `limit`.
