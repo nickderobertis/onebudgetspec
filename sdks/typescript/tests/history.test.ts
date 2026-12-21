@@ -416,6 +416,20 @@ test("a budget the history does not hold rejects with the binary's message and s
   expect(error.message).toContain("no-such-budget");
 });
 
+test("a budget id or reference that looks like a flag reaches the binary as the operand it is", async () => {
+  const { options } = fixtureReader();
+  // Were it read as a flag, `--json` would be refused as given twice, and `-x` as unknown.
+  const error = await rejection(
+    historyBudget("--json", { ...options, unit: WIDGETS, ...WINDOW }),
+    OnebudgetspecError,
+  );
+  expect(error.exitCode).toBe(2);
+  expect(error.message).toContain("holds no budget --json");
+  const change = await historyChange("-x", { ...options, unit: WIDGETS });
+  expect(change.ref).toBe("-x");
+  expect(change.state).toBe("pending");
+});
+
 test("a provider that cannot start rejects every history call with status 3", async () => {
   const { options, cwd } = fixtureReader();
   writeFileSync(

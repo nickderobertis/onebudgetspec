@@ -307,6 +307,7 @@ fn library(fixture: &FixtureReader, question: &Value, out: &Path) -> Value {
         }
         "export" => {
             let mut query = ExportQuery::new(out);
+            query.units = strings(question, "units");
             for change in question["changes"].as_array().into_iter().flatten() {
                 let parts: Vec<String> = change
                     .as_array()

@@ -246,8 +246,24 @@
       "reference": "pull/8",
       "head": "8888888888888888888888888888888888888888"
     },
-    { "name": "config-widgets", "verb": "config", "unit": "example.test/owner/widgets" },
-    { "name": "config-gadgets", "verb": "config", "unit": "example.test/owner/gadgets" },
+    {
+      "name": "change-landed",
+      "verb": "change",
+      "unit": "example.test/owner/widgets",
+      "reference": "pull/7",
+      "head": "7777777777777777777777777777777777777777",
+      "commit": "8e6275feee32ce397c5f3ec0971c5d562a23485b"
+    },
+    {
+      "name": "config-widgets",
+      "verb": "config",
+      "unit": "example.test/owner/widgets"
+    },
+    {
+      "name": "config-gadgets",
+      "verb": "config",
+      "unit": "example.test/owner/gadgets"
+    },
     {
       "name": "config-gadgets-user",
       "verb": "config",
@@ -264,7 +280,9 @@
       "name": "config-flag",
       "verb": "config",
       "unit": "example.test/owner/widgets",
-      "set": { "analysis.min_noise_ratio": 5.5 }
+      "set": {
+        "analysis.min_noise_ratio": 5.5
+      }
     },
     {
       "name": "list-user",
@@ -276,7 +294,9 @@
     {
       "name": "list-flag",
       "verb": "list",
-      "set": { "analysis.min_noise_ratio": 5.5 },
+      "set": {
+        "analysis.min_noise_ratio": 5.5
+      },
       "since": "2026-01-01T00:00:00Z",
       "until": "2026-01-04T00:00:00Z"
     },
@@ -288,6 +308,11 @@
         ["example.test/owner/widgets", "feature/six"],
         ["example.test/owner/widgets", "pull/8", "8888888888888888888888888888888888888888"]
       ]
+    },
+    {
+      "name": "export-unit",
+      "verb": "export",
+      "units": ["example.test/owner/gadgets"]
     }
   ]
 }
