@@ -1,7 +1,8 @@
 //! `check --when-load-below N` measures only once the host's 1-minute load is under `N`:
 //! it waits, saying the load, and measures and records once the load falls. When
 //! `--wait-at-most` passes first it measures and records nothing, says what the load was and
-//! exits 4. Where no load is reported it refuses with 2 before measuring. The load is read
+//! exits 4. Where no load is reported it refuses with 2 before measuring, as it does a
+//! `--wait-at-most` given with no load to wait for. The load is read
 //! from the file `ONEBUDGETSPEC_LOAD_FROM` names, as a host whose own figure is kept
 //! elsewhere gives it, so a journey can move it; on Windows, with no such file, the platform
 //! itself reports none.
@@ -135,6 +136,21 @@ fn where_no_load_is_reported_it_refuses_before_measuring() {
 
     let (status, stderr) = check(&setup, None, &["--when-load-below", "0"]);
     assert_eq!(status, Some(2), "a load limit must be above 0: {stderr}");
+}
+
+#[test]
+fn a_wait_with_no_load_to_wait_for_is_refused_before_measuring() {
+    let host = Host::new();
+    let setup = quiet_host(&host);
+    fs::write(setup.path().join("load"), "0.1").expect("a quiet load");
+    let (status, stderr) = check(&setup, Some("load"), &["--wait-at-most", "5"]);
+    assert_eq!(status, Some(2), "{stderr}");
+    assert!(
+        stderr.contains("--when-load-below"),
+        "it names the flag the wait needs: {stderr}"
+    );
+    assert_eq!(measured(&setup), 0);
+    assert!(recorded(&setup).is_empty());
 }
 
 // Only Windows reports no load of its own; elsewhere the platform's load is always there.
