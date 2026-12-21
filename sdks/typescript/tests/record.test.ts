@@ -141,7 +141,10 @@ test("a value or sample that is not finite, or figures of the wrong shape, are r
     [{ id: "max-over", value: 1, measured_at: Number.NaN }, /its measured_at NaN is not a finite/],
     [{ id: "max-over", value: 1, unit: undefined }, /its unit is undefined, which JSON cannot/],
     [{ id: "max-over", value: 1, measured_at: new Date(0) }, /its measured_at is .*JSON cannot/],
-    [{ id: "max-over", value: 1, link: { url: () => "x", label: "x" } }, /its link\.url is/],
+    [
+      { id: "max-over", value: 1, link: { url: Symbol("x"), label: "x" } },
+      /its link\.url is Symbol/,
+    ],
     // biome-ignore lint/suspicious/noSparseArray: the hole is the case, an element JSON writes as null.
     [{ id: "max-over", value: 1, samples: [1, , 2] }, /its samples\[1\] is missing/],
   ] as const) {
@@ -153,13 +156,20 @@ test("a value or sample that is not finite, or figures of the wrong shape, are r
   await expect(loose({ figures: [3], binary: noBinary })).rejects.toThrow(/figures\[0\] must be/);
   // A class instance's inherited `toJSON` would write a figure other than the one checked.
   class Disguised {
-    id = "max-over";
-    value = 1;
+    readonly id: string;
+    readonly value: number;
+    constructor() {
+      this.id = "max-over";
+      this.value = 1;
+    }
     toJSON() {
-      return { id: "max-over", value: Number.NaN };
+      return { id: this.id, value: Number.NaN };
     }
   }
-  await expect(loose({ figures: [new Disguised()], binary: noBinary })).rejects.toThrow(
+  const disguised = new Disguised();
+  // JSON would write the NaN figure as `null`, which reads as absent rather than refused.
+  expect(JSON.parse(JSON.stringify(disguised))).toEqual({ id: "max-over", value: null });
+  await expect(loose({ figures: [disguised], binary: noBinary })).rejects.toThrow(
     /figures\[0\] must be a plain figure object/,
   );
 });
