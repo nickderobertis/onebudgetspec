@@ -542,6 +542,36 @@ struct Reader<'s> {
     unit: &'s Unit,
 }
 
+/// The kinds of thing a unit keeps in the cache, each under its own part of the key.
+#[derive(Clone, Copy)]
+enum KeyKind {
+    /// A stored listing of one artifact.
+    Listing,
+    /// The commits listed of the base branch.
+    Commits,
+    /// The changes asked about that wait for their result.
+    Pending,
+    /// One fetched entry's files.
+    Entry,
+    /// What one fetched entry holds, read once.
+    Summary,
+    /// The derived file.
+    Derived,
+}
+
+impl KeyKind {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Listing => "listing",
+            Self::Commits => "commits",
+            Self::Pending => "pending",
+            Self::Entry => "entry",
+            Self::Summary => "summary",
+            Self::Derived => "derived",
+        }
+    }
+}
+
 /// What the derived file of a unit is built from, and how.
 enum Sources {
     /// Compact histories, the first the one whose commits the base branch comes from.
@@ -562,8 +592,12 @@ enum Sources {
 }
 
 impl Reader<'_> {
-    fn key(&self, kind: &str, rest: &str) -> String {
-        format!("{KEY_LAYOUT}/{kind}/{}/{rest}", self.unit.repository)
+    fn key(&self, kind: KeyKind, rest: &str) -> String {
+        format!(
+            "{KEY_LAYOUT}/{}/{}/{rest}",
+            kind.as_str(),
+            self.unit.repository
+        )
     }
 
     fn cache(&self) -> &dyn Cache {
@@ -587,7 +621,7 @@ impl Reader<'_> {
     fn listing(&self, artifact: &str) -> Result<Option<StoredListing>, HistoryError> {
         Ok(self
             .cache()
-            .get(&self.key("listing", artifact))?
+            .get(&self.key(KeyKind::Listing, artifact))?
             .and_then(|bytes| StoredListing::read(&bytes)))
     }
 
@@ -596,7 +630,7 @@ impl Reader<'_> {
     fn commits(&self) -> Result<Option<StoredCommits>, HistoryError> {
         Ok(self
             .cache()
-            .get(&self.key("commits", &self.unit.base_ref))?
+            .get(&self.key(KeyKind::Commits, &self.unit.base_ref))?
             .and_then(|bytes| StoredCommits::read(&bytes)))
     }
 
@@ -663,7 +697,7 @@ impl Reader<'_> {
     fn pending(&self) -> Result<Pending, HistoryError> {
         Ok(self
             .cache()
-            .get(&self.key("pending", "changes"))?
+            .get(&self.key(KeyKind::Pending, "changes"))?
             .and_then(|bytes| Pending::read(&bytes))
             .unwrap_or_default())
     }
@@ -680,7 +714,7 @@ impl Reader<'_> {
     /// programs changing it at once each keep the other's change. A cache without claims
     /// changes it without one.
     fn update_pending(&self, change: impl FnOnce(&mut Pending)) -> Result<(), HistoryError> {
-        let key = self.key("pending", "changes");
+        let key = self.key(KeyKind::Pending, "changes");
         let claim = loop {
             match self.cache().claim(&key, CLAIM_SECONDS, None) {
                 Ok(ClaimState::Granted { claim }) => break Some(claim),
@@ -709,7 +743,7 @@ impl Reader<'_> {
     /// finished meanwhile, else one made now, asking only after the newest key held and
     /// handing back the newest mark.
     fn look(&self, artifact: &str, started: DateTime<Utc>) -> Result<StoredListing, HistoryError> {
-        let key = self.key("listing", artifact);
+        let key = self.key(KeyKind::Listing, artifact);
         let fresh = |stored: Option<&[u8]>| {
             stored
                 .and_then(StoredListing::read)
@@ -761,7 +795,7 @@ impl Reader<'_> {
 
     /// Entry `key`'s files, from the cache, else downloaded once.
     fn entry(&self, key: &str) -> Result<Bundle, HistoryError> {
-        let cache_key = self.key("entry", key);
+        let cache_key = self.key(KeyKind::Entry, key);
         let what = format!("entry {key} of {}", self.unit.repository);
         self.obtain(
             &cache_key,
@@ -793,7 +827,7 @@ impl Reader<'_> {
 
     /// What compact history entry `key` covers, from beside it, else worked out from it.
     fn summary(&self, key: &str, bundle: &Bundle) -> Result<Summary, HistoryError> {
-        let summary_key = self.key("summary", key);
+        let summary_key = self.key(KeyKind::Summary, key);
         let pack_sha256 = bundle.file(PACK_FILE).map(sha256_hex);
         if let Some(summary) = self
             .cache()
@@ -903,7 +937,7 @@ impl Reader<'_> {
 
     fn holds(&self, key: &str) -> bool {
         self.cache()
-            .get(&self.key("entry", key))
+            .get(&self.key(KeyKind::Entry, key))
             .ok()
             .flatten()
             .and_then(|bytes| Bundle::read(&bytes))
@@ -990,7 +1024,7 @@ impl Reader<'_> {
         if held.made_at.is_some() && shas.iter().all(|sha| listed.contains(sha.as_str())) {
             return Ok(held);
         }
-        let key = self.key("commits", &self.unit.base_ref);
+        let key = self.key(KeyKind::Commits, &self.unit.base_ref);
         let what = format!("the commits of {}", self.unit.repository);
         let fresh = |stored: Option<&[u8]>| {
             stored
@@ -1129,7 +1163,7 @@ impl Reader<'_> {
                 .collect(),
             Sources::Nothing => Vec::new(),
         };
-        let derived_key = self.key("derived", &self.unit.base_ref);
+        let derived_key = self.key(KeyKind::Derived, &self.unit.base_ref);
         if let Some(held) = self
             .cache()
             .get(&derived_key)?

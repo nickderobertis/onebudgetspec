@@ -539,11 +539,11 @@ enum CacheRequest<'a> {
         key: &'a str,
         seconds: u64,
         #[serde(skip_serializing_if = "Option::is_none")]
-        claim: Option<&'a str>,
+        claim: Option<&'a Mark>,
     },
     Release {
         key: &'a str,
-        claim: &'a str,
+        claim: &'a Mark,
     },
 }
 
@@ -624,7 +624,7 @@ impl Cache for ProgramCache {
         let request = CacheRequest::Claim {
             key,
             seconds,
-            claim: claim.map(Mark::as_str),
+            claim,
         };
         let answer: ClaimAnswer = serde_json::from_value(self.ask(&request)?).map_err(|error| {
             CacheError::new(format!(
@@ -640,11 +640,7 @@ impl Cache for ProgramCache {
     }
 
     fn release(&self, key: &str, claim: &Mark) -> Result<(), CacheError> {
-        self.ask(&CacheRequest::Release {
-            key,
-            claim: claim.as_str(),
-        })
-        .map(|_| ())
+        self.ask(&CacheRequest::Release { key, claim }).map(|_| ())
     }
 }
 
