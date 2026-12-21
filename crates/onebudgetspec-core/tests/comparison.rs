@@ -270,3 +270,109 @@ fn compare(input: &ComparisonInput) -> onebudgetspec_core::comparison::Compariso
     }
     onebudgetspec_core::compare(&input)
 }
+
+/// Where every base run, or only those of `which`, declares the budget otherwise by
+/// `change`: what `compare` counts and says, and the history of the same runs.
+fn scoped(
+    which: impl Fn(usize) -> bool,
+    change: impl Fn(&mut onebudgetspec_core::ListedBudget),
+) -> (
+    onebudgetspec_core::comparison::ComparisonRow,
+    onebudgetspec_core::history::BudgetHistory,
+) {
+    use onebudgetspec_core::history::{AnalysisSettings, Base, Commit, SavedRuns, analyse};
+    use onebudgetspec_core::measured::MeasuredRun;
+
+    let mut data = input(8);
+    let mut commits = Vec::new();
+    let mut saved = SavedRuns::new();
+    for (index, run) in data.baseline.iter_mut().enumerate() {
+        if which(index) {
+            change(&mut run.catalog[0]);
+            let result = &mut run.results.results[0];
+            result.unit.clone_from(&run.catalog[0].unit);
+            result.direction = run.catalog[0].direction;
+            let (verdict, headroom, percent) = onebudgetspec_core::judge(
+                result.direction,
+                result.threshold,
+                result.actual.unwrap(),
+            );
+            result.verdict = verdict;
+            result.headroom = Some(headroom);
+            result.headroom_percent = percent;
+        }
+        let at = chrono::DateTime::from_timestamp(
+            1_800_000_000 + 3600 * i64::try_from(index).unwrap(),
+            0,
+        )
+        .unwrap();
+        commits.insert(0, Commit::new(run.head_sha.clone(), "base", "Author", at));
+        saved.add(run.head_sha.clone(), MeasuredRun::new(run.clone()));
+    }
+    let row = compare(&data).rows.remove(0);
+    let current = MeasuredRun::new(data.current.clone());
+    let history = analyse(
+        &Base::new("owner/repo", "main", commits),
+        &saved,
+        Some(&current),
+        &AnalysisSettings::default(),
+    );
+    (row, history.budgets.into_iter().next().unwrap())
+}
+
+#[test]
+fn base_results_of_another_timeout_are_left_out_of_compare_yet_held_in_one_stretch_of_history() {
+    let timeout = |budget: &mut onebudgetspec_core::ListedBudget| budget.timeout_seconds = Some(30);
+    let (row, history) = scoped(|_| true, timeout);
+    assert_eq!(row.baseline_n, 0);
+    assert_eq!((row.mean, row.sd, row.sigma_change), (None, None, None));
+    assert_eq!(
+        row.unavailable.as_deref(),
+        Some("measurement/command scope mismatch (8 of 8 baseline samples)")
+    );
+    assert_eq!(history.stretches.len(), 1);
+    assert_eq!(history.stretches[0].points.len(), 8);
+
+    let (row, history) = scoped(|index| [1, 4, 6].contains(&index), timeout);
+    assert_eq!(row.baseline_n, 5);
+    // The five left are 10, 12, 13, 10 and 12, of 10 + index % 5 at indexes 0, 2, 3, 5, 7.
+    assert!((row.mean.unwrap() - 11.4).abs() < 1e-12, "{row:?}");
+    assert_eq!(
+        row.unavailable.as_deref(),
+        Some("measurement/command scope mismatch (3 of 8 baseline samples)")
+    );
+    assert_eq!(history.stretches.len(), 1);
+    assert_eq!(history.stretches[0].points.len(), 8);
+}
+
+/// A change to a base run's declaration of the budget.
+type Redeclare = fn(&mut onebudgetspec_core::ListedBudget);
+
+#[test]
+fn base_results_that_measure_something_else_are_left_out_of_compare_and_of_the_current_stretch() {
+    let changes: [(&str, Redeclare); 4] = [
+        ("unit", |budget| budget.unit = "s".into()),
+        ("direction", |budget| budget.direction = Direction::Min),
+        ("way of measuring", |budget| {
+            budget.measure = onebudgetspec_core::Measure::Elapsed;
+        }),
+        ("command", |budget| {
+            budget.command = vec!["node".into(), "old.js".into()];
+        }),
+    ];
+    for (what, change) in changes {
+        let (row, history) = scoped(|_| true, change);
+        assert_eq!(row.baseline_n, 0, "{what}");
+        assert!(!row.flag, "{what}");
+        assert_eq!(
+            row.unavailable.as_deref(),
+            Some("measurement/command scope mismatch (8 of 8 baseline samples)"),
+            "{what}"
+        );
+        let standing = &history.current.as_ref().unwrap().standing;
+        assert!(
+            matches!(standing, onebudgetspec_core::history::Standing::Unjudged { reason } if reason.contains("something else")),
+            "{what}: {standing:?}"
+        );
+    }
+}

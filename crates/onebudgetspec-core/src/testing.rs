@@ -1,0 +1,805 @@
+//! One seeded generator of saved base-branch histories, for tests of anything that reads
+//! them: this crate's and its dependents'. Built only with the `testing` feature.
+//!
+//! A [`Scenario`] names a repository, its commits and its budgets; each [`BudgetScenario`] says
+//! how its figure behaves (its level, its noise, and [`Event`]s such as shifts, gradual
+//! moves, fixes, limit and timeout changes, changes of what is measured, removals and
+//! renames) and how it is saved (replays, failures, samples, links). [`Scenario::generate`]
+//! gives the same [`Generated`] history for the same scenario on every machine.
+//!
+//! Every figure is drawn from its budget's own random stream whatever the events, so two
+//! scenarios that differ only in a limit or a timeout give the same values.
+//!
+//! ```
+//! use onebudgetspec_core::history::{AnalysisSettings, analyse};
+//! use onebudgetspec_core::testing::{BudgetScenario, Event, Scenario};
+//!
+//! let mut scenario = Scenario::new(7, 120);
+//! let mut budget = BudgetScenario::new("build-seconds", 100.0, 5.0);
+//! budget.events.push(Event::Shift { at: 60, by: 6.0 });
+//! scenario.budgets.push(budget);
+//! let generated = scenario.generate();
+//! let history = analyse(&generated.base, &generated.saved(), None, &AnalysisSettings::default());
+//! let stretch = history.budgets[0].newest().unwrap();
+//! assert_eq!(stretch.changes[0].suspects.commits[0], *generated.commit(60));
+//! ```
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use chrono::{DateTime, Duration, Utc};
+
+use crate::comparison::BudgetRun;
+use crate::history::{Base, Commit, SavedRuns};
+use crate::measured::{Extras, Link, MeasuredRun};
+use crate::{CheckReport, CheckResult, Direction, Host, ListedBudget, Measure, Verdict, judge};
+
+/// `SplitMix64`: small, seeded, and the same on every machine.
+#[derive(Debug, Clone)]
+pub struct Random(pub u64);
+
+impl Random {
+    /// The next 64 random bits.
+    pub fn next_bits(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+
+    /// Uniform in `[0, 1)`.
+    pub fn unit(&mut self) -> f64 {
+        // 53 random bits, exactly representable, over 2^53.
+        let bits = self.next_bits();
+        let high = u32::try_from(bits >> 32).unwrap_or(0);
+        let low = u32::try_from((bits >> 11) & 0x1F_FFFF).unwrap_or(0);
+        (f64::from(high) * 2_097_152.0 + f64::from(low)) / 9_007_199_254_740_992.0
+    }
+
+    /// Standard normal, by Box–Muller.
+    pub fn normal(&mut self) -> f64 {
+        (-2.0 * (1.0 - self.unit()).ln()).sqrt() * (std::f64::consts::TAU * self.unit()).cos()
+    }
+}
+
+/// The shape of a budget's noise, scaled to mean 0 and deviation 1.
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Shape {
+    /// Independent and bell shaped.
+    Bell,
+    /// Independent with a right tail, as most timings have: log-normal.
+    RightTailed,
+}
+
+impl Shape {
+    fn draw(self, random: &mut Random) -> f64 {
+        match self {
+            Self::Bell => random.normal(),
+            Self::RightTailed => {
+                let sigma = 0.385_f64;
+                let spread = (sigma * sigma).exp();
+                ((sigma * random.normal()).exp() - spread.sqrt()) / (spread * (spread - 1.0)).sqrt()
+            }
+        }
+    }
+}
+
+/// Something that happens to a budget at a commit, counted from 0, the oldest.
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq)]
+pub enum Event {
+    /// Its level moves by `by` times its noise from commit `at` on.
+    Shift {
+        /// The commit that moves it.
+        at: usize,
+        /// The move, in multiples of noise.
+        by: f64,
+    },
+    /// Its level moves by `by` times its noise, evenly over `commits` commits from `from`.
+    Gradual {
+        /// The first commit of the move.
+        from: usize,
+        /// How many commits it takes.
+        commits: usize,
+        /// The whole move, in multiples of noise.
+        by: f64,
+    },
+    /// Its level returns to where it began, undoing every shift and move before.
+    Fix {
+        /// The commit that fixes it.
+        at: usize,
+    },
+    /// Its limit becomes `threshold`.
+    Limit {
+        /// The commit that changes it.
+        at: usize,
+        /// The new limit.
+        threshold: f64,
+    },
+    /// Its timeout becomes `seconds`.
+    Timeout {
+        /// The commit that changes it.
+        at: usize,
+        /// The new timeout.
+        seconds: Option<u64>,
+    },
+    /// Its unit becomes `unit`, and its figures are `factor` times what they would otherwise be.
+    Unit {
+        /// The commit that changes it.
+        at: usize,
+        /// The new unit.
+        unit: String,
+        /// What every figure is multiplied by from then on.
+        factor: f64,
+    },
+    /// Its direction becomes `direction`.
+    Direction {
+        /// The commit that changes it.
+        at: usize,
+        /// The new direction.
+        direction: Direction,
+    },
+    /// Its way of measuring becomes `measure`.
+    Measure {
+        /// The commit that changes it.
+        at: usize,
+        /// The new way.
+        measure: Measure,
+    },
+    /// Its command becomes `command`.
+    Command {
+        /// The commit that changes it.
+        at: usize,
+        /// The new argv.
+        command: Vec<String>,
+    },
+    /// It leaves the catalog.
+    Remove {
+        /// The first commit without it.
+        at: usize,
+    },
+    /// Its id becomes `id`.
+    Rename {
+        /// The first commit with the new id.
+        at: usize,
+        /// The new id.
+        id: String,
+    },
+}
+
+/// How a replayed measurement is saved.
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReplayTimes {
+    /// With the start and end of the measurement it replays.
+    Same,
+    /// With fresh times, so nothing tells it is a replay.
+    Fresh,
+    /// With fresh times, but stating the `measured_at` of the measurement it replays; every
+    /// result of the budget states one.
+    MeasuredAt,
+}
+
+/// A share of commits whose measurement a build cache replays from the commit before.
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Replays {
+    /// The share of commits, from 0 to 1. A shift's or fix's commit never replays.
+    pub share: f64,
+    /// How the replays are saved.
+    pub times: ReplayTimes,
+}
+
+impl Replays {
+    /// `share` of commits replayed, saved as `times` says.
+    #[must_use]
+    pub fn new(share: f64, times: ReplayTimes) -> Self {
+        Self { share, times }
+    }
+}
+
+/// One budget of a [`Scenario`].
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq)]
+pub struct BudgetScenario {
+    /// Its id until a rename.
+    pub id: String,
+    /// Its budgets file.
+    pub file: String,
+    /// Its unit until a change.
+    pub unit: String,
+    /// Its direction until a change.
+    pub direction: Direction,
+    /// Its way of measuring until a change.
+    pub measure: Measure,
+    /// Its command until a change.
+    pub command: Vec<String>,
+    /// Its limit until a change.
+    pub threshold: f64,
+    /// Its timeout until a change.
+    pub timeout_seconds: Option<u64>,
+    /// Its level at the start.
+    pub mean: f64,
+    /// Its noise's deviation, in its unit.
+    pub noise_sd: f64,
+    /// Its noise's shape.
+    pub noise: Shape,
+    /// What happens to it.
+    pub events: Vec<Event>,
+    /// Which measurements a build cache replays.
+    pub replays: Option<Replays>,
+    /// The share of commits whose measurement fails, from 0 to 1.
+    pub failures: f64,
+    /// How many samples each measurement states; 0 states none.
+    pub samples: usize,
+    /// Whether each measurement links to a trace of its own.
+    pub link: bool,
+}
+
+impl BudgetScenario {
+    /// A `reported` budget `id` in `budgets.yaml`, in seconds under `max`, at `mean` with
+    /// bell-shaped noise of deviation `noise_sd`, its limit twice its mean, nothing
+    /// happening to it.
+    #[must_use]
+    pub fn new(id: impl Into<String>, mean: f64, noise_sd: f64) -> Self {
+        let id = id.into();
+        Self {
+            command: vec!["node".into(), "measure.js".into(), id.clone()],
+            id,
+            file: "budgets.yaml".into(),
+            unit: "s".into(),
+            direction: Direction::Max,
+            measure: Measure::Reported,
+            threshold: (2.0 * mean).abs().max(1.0),
+            timeout_seconds: None,
+            mean,
+            noise_sd,
+            noise: Shape::Bell,
+            events: Vec::new(),
+            replays: None,
+            failures: 0.0,
+            samples: 0,
+            link: false,
+        }
+    }
+
+    /// The declaration at commit `at`, or `None` once it is removed.
+    fn declared(&self, at: usize) -> Option<(ListedBudget, f64)> {
+        let mut budget = ListedBudget {
+            id: self.id.clone(),
+            file: self.file.clone(),
+            description: Some(format!("{} as generated", self.id)),
+            labels: Vec::new(),
+            measure: self.measure,
+            command: self.command.clone(),
+            unit: self.unit.clone(),
+            direction: self.direction,
+            threshold: self.threshold,
+            timeout_seconds: self.timeout_seconds,
+        };
+        let mut factor = 1.0;
+        for event in &self.events {
+            match event {
+                Event::Remove { at: from } if *from <= at => return None,
+                Event::Limit {
+                    at: from,
+                    threshold,
+                } if *from <= at => budget.threshold = *threshold,
+                Event::Timeout { at: from, seconds } if *from <= at => {
+                    budget.timeout_seconds = *seconds;
+                }
+                Event::Unit {
+                    at: from,
+                    unit,
+                    factor: by,
+                } if *from <= at => {
+                    budget.unit.clone_from(unit);
+                    factor = *by;
+                }
+                Event::Direction {
+                    at: from,
+                    direction,
+                } if *from <= at => budget.direction = *direction,
+                Event::Measure { at: from, measure } if *from <= at => budget.measure = *measure,
+                Event::Command { at: from, command } if *from <= at => {
+                    budget.command.clone_from(command);
+                }
+                Event::Rename { at: from, id } if *from <= at => budget.id.clone_from(id),
+                _ => {}
+            }
+        }
+        Some((budget, factor))
+    }
+
+    /// The intended level at commit `at`, before noise, in multiples of noise from the mean.
+    fn offset(&self, at: usize) -> f64 {
+        let fixed = self
+            .events
+            .iter()
+            .filter_map(|event| match event {
+                Event::Fix { at: from } if *from <= at => Some(*from),
+                _ => None,
+            })
+            .max();
+        let after_fix = |from: usize| fixed.is_none_or(|fix| from > fix);
+        self.events
+            .iter()
+            .map(|event| match event {
+                Event::Shift { at: from, by } if *from <= at && after_fix(*from) => *by,
+                Event::Gradual { from, commits, by } if *from <= at && after_fix(*from) => {
+                    let done = (at - from + 1).min(*commits);
+                    by * ratio(done, (*commits).max(1))
+                }
+                _ => 0.0,
+            })
+            .sum()
+    }
+
+    /// Whether commit `at` moves its level, so a build cache cannot replay it.
+    fn moves_at(&self, at: usize) -> bool {
+        self.events.iter().any(|event| match event {
+            Event::Shift { at: from, .. } | Event::Fix { at: from } => *from == at,
+            Event::Gradual { from, commits, .. } => (*from..from + commits).contains(&at),
+            _ => false,
+        })
+    }
+
+    fn event_commits(&self) -> impl Iterator<Item = usize> + '_ {
+        self.events.iter().map(|event| match event {
+            Event::Shift { at, .. }
+            | Event::Fix { at }
+            | Event::Limit { at, .. }
+            | Event::Timeout { at, .. }
+            | Event::Unit { at, .. }
+            | Event::Direction { at, .. }
+            | Event::Measure { at, .. }
+            | Event::Command { at, .. }
+            | Event::Remove { at }
+            | Event::Rename { at, .. } => *at,
+            Event::Gradual { from, .. } => *from,
+        })
+    }
+}
+
+fn ratio(part: usize, whole: usize) -> f64 {
+    f64::from(u32::try_from(part).unwrap_or(u32::MAX))
+        / f64::from(u32::try_from(whole).unwrap_or(u32::MAX))
+}
+
+/// A repository's base branch and its budgets.
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq)]
+pub struct Scenario {
+    /// What every random draw follows from.
+    pub seed: u64,
+    /// The repository every run states.
+    pub repository: String,
+    /// The base branch every run states.
+    pub base_ref: String,
+    /// How many commits the branch has.
+    pub commits: usize,
+    /// Its budgets.
+    pub budgets: Vec<BudgetScenario>,
+    /// Commits with no saved run.
+    pub unmeasured: BTreeSet<usize>,
+    /// The share of other commits with no saved run, from 0 to 1; never a commit an event
+    /// names.
+    pub gaps: f64,
+}
+
+impl Scenario {
+    /// `commits` commits of `owner/repo`'s `main`, every one measured, with no budgets yet.
+    #[must_use]
+    pub fn new(seed: u64, commits: usize) -> Self {
+        Self {
+            seed,
+            repository: "owner/repo".into(),
+            base_ref: "main".into(),
+            commits,
+            budgets: Vec::new(),
+            unmeasured: BTreeSet::new(),
+            gaps: 0.0,
+        }
+    }
+
+    /// The history this scenario gives.
+    #[must_use]
+    pub fn generate(&self) -> Generated {
+        let commits = self.branch();
+        let measured = self.measured_commits();
+        let mut streams: Vec<Streams> = (0..self.budgets.len())
+            .map(|index| Streams::new(self.seed, index))
+            .collect();
+        let mut last: Vec<Option<Saved>> = vec![None; self.budgets.len()];
+        let mut runs = Vec::with_capacity(measured.len());
+        let mut cursor = measured.iter().peekable();
+        for (at, commit) in commits.iter().enumerate() {
+            let is_measured = cursor.next_if(|next| **next == at).is_some();
+            let mut taken = Vec::new();
+            for (index, budget) in self.budgets.iter().enumerate() {
+                // Every draw happens at every commit, so no event or gap moves another's.
+                let draws = streams[index].draw(budget);
+                if is_measured {
+                    taken.extend(self.measure(budget, index, at, commit, &draws, &mut last[index]));
+                }
+            }
+            if is_measured {
+                runs.push(self.run(at, commit, taken));
+            }
+        }
+        let mut newest_first = commits;
+        newest_first.reverse();
+        Generated {
+            base: Base::new(self.repository.clone(), self.base_ref.clone(), newest_first),
+            runs,
+            measured,
+        }
+    }
+
+    /// The branch's commits, oldest first.
+    fn branch(&self) -> Vec<Commit> {
+        let mut naming = Random(self.seed ^ 0x5EED_0FC0_3317);
+        let start: DateTime<Utc> = DateTime::from_timestamp(1_767_225_600, 0).unwrap_or_default();
+        (0..self.commits)
+            .map(|at| {
+                let sha = format!(
+                    "{:016x}{:016x}{:08x}",
+                    naming.next_bits(),
+                    naming.next_bits(),
+                    naming.next_bits() >> 32
+                );
+                let mut commit = Commit::new(
+                    sha.clone(),
+                    format!("commit {at}"),
+                    "Generated Author",
+                    start + Duration::hours(i64::try_from(at).unwrap_or(0)),
+                );
+                commit.url = Some(format!(
+                    "https://example.test/{}/commit/{sha}",
+                    self.repository
+                ));
+                commit
+            })
+            .collect()
+    }
+
+    /// The commits with a saved run: every one but those `unmeasured` names and the random
+    /// `gaps`, which never fall on a commit an event names, so that each event is saved.
+    fn measured_commits(&self) -> Vec<usize> {
+        let named: BTreeSet<usize> = self
+            .budgets
+            .iter()
+            .flat_map(BudgetScenario::event_commits)
+            .collect();
+        let mut gaps = Random(self.seed ^ 0x6A95);
+        (0..self.commits)
+            .filter(|at| {
+                let gap = gaps.unit() < self.gaps && !named.contains(at);
+                !gap && !self.unmeasured.contains(at)
+            })
+            .collect()
+    }
+
+    /// Budget `budget`'s declaration, result and extras at measured commit `at`; `None`
+    /// once it is removed. `last` is its last saved measurement, which a replay copies.
+    fn measure(
+        &self,
+        budget: &BudgetScenario,
+        index: usize,
+        at: usize,
+        commit: &Commit,
+        draws: &Draws,
+        last: &mut Option<Saved>,
+    ) -> Option<(ListedBudget, CheckResult, Extras)> {
+        let (declared, factor) = budget.declared(at)?;
+        let started = commit.committed_at
+            + Duration::minutes(10)
+            + Duration::seconds(10 * i64::try_from(index).unwrap_or(0));
+        let mut fresh = Saved {
+            value: (budget.mean + budget.noise_sd * (budget.offset(at) + draws.noise)) * factor,
+            started_at: started,
+            ended_at: started + Duration::seconds(5),
+            measured_at: None,
+        };
+        let times = budget.replays.map(|replays| replays.times);
+        if times == Some(ReplayTimes::MeasuredAt) {
+            fresh.measured_at = Some(fresh.ended_at);
+        }
+        let replays = budget
+            .replays
+            .is_some_and(|replays| draws.replay < replays.share && !budget.moves_at(at));
+        let saved = match (replays, last.as_ref(), times) {
+            (true, Some(before), Some(ReplayTimes::Same)) => before.clone(),
+            (true, Some(before), Some(ReplayTimes::Fresh)) => Saved {
+                value: before.value,
+                ..fresh
+            },
+            (true, Some(before), Some(ReplayTimes::MeasuredAt)) => Saved {
+                value: before.value,
+                measured_at: before.measured_at,
+                ..fresh
+            },
+            _ => fresh,
+        };
+        let failed = draws.failure < budget.failures && !budget.moves_at(at);
+        let result = result(&declared, (!failed).then_some(&saved));
+        let mut extras = Extras::default();
+        if !failed {
+            extras.measured_at = saved.measured_at;
+            extras.samples = draws
+                .samples
+                .iter()
+                .map(|z| saved.value + 0.1 * budget.noise_sd * z)
+                .collect();
+            if budget.link {
+                extras.link = Link::new(
+                    format!(
+                        "https://example.test/{}/trace/{}/{}",
+                        self.repository, commit.sha, declared.id
+                    ),
+                    "trace",
+                )
+                .ok();
+            }
+            *last = Some(saved);
+        }
+        Some((declared, result, extras))
+    }
+
+    /// Saved as attempt 2 and completed half an hour after its commit, so that an earlier
+    /// attempt or a later completion of the same commit can be made beside it.
+    fn run(
+        &self,
+        at: usize,
+        commit: &Commit,
+        taken: Vec<(ListedBudget, CheckResult, Extras)>,
+    ) -> MeasuredRun {
+        let mut catalog = Vec::with_capacity(taken.len());
+        let mut results = Vec::with_capacity(taken.len());
+        let mut extras = Vec::with_capacity(taken.len());
+        for (budget, result, extra) in taken {
+            extras.push((budget.file.clone(), budget.id.clone(), extra));
+            catalog.push(budget);
+            results.push(result);
+        }
+        let mut run = MeasuredRun::new(BudgetRun {
+            schema_version: 1,
+            repository: self.repository.clone(),
+            head_sha: commit.sha.clone(),
+            base_ref: self.base_ref.clone(),
+            run_id: format!("{}", 1_000_000 + at),
+            run_url: format!(
+                "https://example.test/{}/runs/{}",
+                self.repository,
+                1_000_000 + at
+            ),
+            attempt: 2,
+            completed_at: (commit.committed_at + Duration::minutes(30)).to_rfc3339(),
+            catalog,
+            results: CheckReport {
+                schema_version: 1,
+                results,
+            },
+            unavailable: Vec::new(),
+            enforcement_exclude_labels: Vec::new(),
+            result_notes: Vec::new(),
+        });
+        for (file, id, extra) in extras {
+            run.set_extras(&file, &id, extra);
+        }
+        run
+    }
+}
+
+/// One budget's draws at one commit.
+struct Draws {
+    noise: f64,
+    replay: f64,
+    failure: f64,
+    samples: Vec<f64>,
+}
+
+/// Each budget's own random streams, one per kind of draw.
+struct Streams {
+    noise: Random,
+    replay: Random,
+    failure: Random,
+    samples: Random,
+}
+
+impl Streams {
+    fn new(seed: u64, index: usize) -> Self {
+        let budget = u64::try_from(index)
+            .unwrap_or(0)
+            .wrapping_mul(0xA24B_AED4_963E_E407);
+        let stream = |kind: u64| Random(seed ^ budget ^ kind.wrapping_mul(0x9FB2_1C65_1E98_DF25));
+        Self {
+            noise: stream(1),
+            replay: stream(2),
+            failure: stream(3),
+            samples: stream(4),
+        }
+    }
+
+    fn draw(&mut self, budget: &BudgetScenario) -> Draws {
+        Draws {
+            noise: budget.noise.draw(&mut self.noise),
+            replay: self.replay.unit(),
+            failure: self.failure.unit(),
+            samples: (0..budget.samples).map(|_| self.samples.normal()).collect(),
+        }
+    }
+}
+
+/// One saved measurement, which a replay copies.
+#[derive(Debug, Clone)]
+struct Saved {
+    value: f64,
+    started_at: DateTime<Utc>,
+    ended_at: DateTime<Utc>,
+    measured_at: Option<DateTime<Utc>>,
+}
+
+fn result(budget: &ListedBudget, saved: Option<&Saved>) -> CheckResult {
+    let started = saved.map_or_else(DateTime::default, |saved| saved.started_at);
+    let mut result = CheckResult {
+        id: budget.id.clone(),
+        file: budget.file.clone(),
+        labels: budget.labels.clone(),
+        unit: budget.unit.clone(),
+        direction: budget.direction,
+        threshold: budget.threshold,
+        verdict: Verdict::Error,
+        actual: None,
+        headroom: None,
+        headroom_percent: None,
+        detail: None,
+        error: Some("the command exited with status 1".into()),
+        started_at: started,
+        ended_at: saved.map_or(started, |saved| saved.ended_at),
+        host: Host {
+            load1: None,
+            cpus: 1,
+            mem_available_mib: None,
+            conditions: BTreeMap::new(),
+        },
+    };
+    if let Some(saved) = saved {
+        let (verdict, headroom, percent) = judge(budget.direction, budget.threshold, saved.value);
+        result.verdict = verdict;
+        result.actual = Some(saved.value);
+        result.headroom = Some(headroom);
+        result.headroom_percent = percent;
+        result.error = None;
+    }
+    result
+}
+
+/// A saved run that must be left out of a history.
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Invalid {
+    /// Text that is not a saved run.
+    Unparseable,
+    /// A run whose first verdict contradicts its value.
+    ContradictedVerdict,
+    /// A run whose first value is a number too large to be finite.
+    TooLarge,
+    /// A run of another repository.
+    OtherRepository,
+    /// A run of another base branch.
+    OtherBase,
+    /// A pull request's run, whose commit never reached the base branch.
+    PullRequest,
+    /// An earlier attempt at a commit already held (attempt 1 of 2), completed later, with
+    /// other values.
+    EarlierAttempt,
+}
+
+/// A generated history: its base branch and one saved run per measured commit.
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq)]
+pub struct Generated {
+    /// The base branch, its commits newest first.
+    pub base: Base,
+    /// One run per measured commit, oldest first.
+    pub runs: Vec<MeasuredRun>,
+    /// The commit, counted from 0 the oldest, each run measured.
+    pub measured: Vec<usize>,
+}
+
+impl Generated {
+    /// Commit `at`, counted from 0, the oldest.
+    ///
+    /// # Panics
+    /// When the branch has no commit `at`.
+    #[must_use]
+    pub fn commit(&self, at: usize) -> &Commit {
+        let count = self.base.commits.len();
+        &self.base.commits[count - 1 - at]
+    }
+
+    /// The run of commit `at`, when it was measured.
+    #[must_use]
+    pub fn run_at(&self, at: usize) -> Option<&MeasuredRun> {
+        self.measured
+            .iter()
+            .position(|measured| *measured == at)
+            .map(|index| &self.runs[index])
+    }
+
+    /// Every run, each added by the name `run <commit>`.
+    #[must_use]
+    pub fn saved(&self) -> SavedRuns {
+        let mut saved = SavedRuns::new();
+        for (run, at) in self.runs.iter().zip(&self.measured) {
+            saved.add(format!("run {at}"), run.clone());
+        }
+        saved
+    }
+
+    /// Each run as the JSON document a host saves, by the name `run <commit>.json`.
+    #[must_use]
+    pub fn documents(&self) -> Vec<(String, Vec<u8>)> {
+        self.runs
+            .iter()
+            .zip(&self.measured)
+            .map(|(run, at)| {
+                (
+                    format!("run {at}.json"),
+                    serde_json::to_vec(run).unwrap_or_default(),
+                )
+            })
+            .collect()
+    }
+
+    /// A saved document that a history must leave out, made from the run of commit `at`.
+    ///
+    /// # Panics
+    /// When commit `at` was not measured.
+    #[must_use]
+    pub fn invalid(&self, kind: Invalid, at: usize) -> Vec<u8> {
+        let Some(run) = self.run_at(at) else {
+            panic!("commit {at} has no run to make an invalid one from");
+        };
+        let mut run = run.clone();
+        match kind {
+            Invalid::Unparseable => return b"{\"schema_version\": 1, \"repository\": ".to_vec(),
+            Invalid::ContradictedVerdict => {
+                let result = &mut run.run.results.results[0];
+                result.verdict = match result.verdict {
+                    Verdict::Within => Verdict::Over,
+                    _ => Verdict::Within,
+                };
+            }
+            Invalid::TooLarge => {
+                run.run.results.results[0].actual = Some(123_456_789.0);
+                let text = serde_json::to_string(&run).unwrap_or_default();
+                return text.replacen("123456789.0", "1e999", 1).into_bytes();
+            }
+            Invalid::OtherRepository => run.run.repository = "someone/else".into(),
+            Invalid::OtherBase => run.run.base_ref = "release".into(),
+            Invalid::PullRequest => {
+                run.run.head_sha = format!("{}-pull-request", run.run.head_sha);
+                run.run.run_id = format!("{}-pull-request", run.run.run_id);
+            }
+            Invalid::EarlierAttempt => {
+                run.run.attempt = 1;
+                run.run.completed_at = "2099-01-01T00:00:00+00:00".into();
+                for result in &mut run.run.results.results {
+                    if let Some(actual) = result.actual {
+                        let moved = actual * 3.0 + 1.0;
+                        let (verdict, headroom, percent) =
+                            judge(result.direction, result.threshold, moved);
+                        result.actual = Some(moved);
+                        result.verdict = verdict;
+                        result.headroom = Some(headroom);
+                        result.headroom_percent = percent;
+                    }
+                }
+            }
+        }
+        serde_json::to_vec(&run).unwrap_or_default()
+    }
+}

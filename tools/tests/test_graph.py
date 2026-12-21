@@ -3,6 +3,7 @@
 import json
 import os
 import subprocess
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -53,6 +54,20 @@ def test_an_untyped_project_an_unknown_edge_and_a_missing_cargo_edge_are_refused
     assert (
         "onebudgetspec: Cargo depends on ['onebudgetspec-core'], which its project.json omits"
         in found
+    )
+
+
+def test_a_crate_depending_on_itself_is_no_missing_edge(tmp_path: Path) -> None:
+    root = copy_tree(
+        tmp_path, "crates", "sdks/python/project.json", "npm", "conformance/project.json"
+    )
+    manifest = tomllib.loads((root / "crates/onebudgetspec-core/Cargo.toml").read_text())
+    assert manifest["dev-dependencies"]["onebudgetspec-core"]["path"] == "."
+    assert not any(problem.startswith("onebudgetspec-core:") for problem in graph.problems(root))
+    _edit(root, "crates/onebudgetspec", {"implicitDependencies": []})
+    assert (
+        "onebudgetspec: Cargo depends on ['onebudgetspec-core'], which its project.json omits"
+        in graph.problems(root)
     )
 
 

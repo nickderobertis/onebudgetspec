@@ -46,6 +46,8 @@ mod reporter;
 mod schema;
 mod select;
 pub mod subjects;
+#[cfg(feature = "testing")]
+pub mod testing;
 pub mod text;
 
 pub use error::Error;
