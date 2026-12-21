@@ -1021,3 +1021,86 @@ fn what_a_file_keeps_of_limits_and_measurements_stays_bounded_and_the_judgement_
     assert_eq!(only(&history).newest().unwrap().remeasured.as_ref().unwrap().at, generated.commit(272).committed_at);
     assert_bounded(&file, "changing", 0, before(&changing.events, 130));
 }
+
+#[test]
+fn every_file_written_matches_the_history_pack_schema_and_one_without_line_still_loads() {
+    let total = 465;
+    let mut scenario = Scenario::new(71, total);
+    let mut stairs = stair_budget("stairs", total);
+    stairs.samples = 2;
+    stairs.link = true;
+    stairs.failures = 0.05;
+    stairs.replays = Some(Replays::new(0.2, ReplayTimes::MeasuredAt));
+    let mut taken = shaped("taken", total, |at| if at < 40 { 100.0 } else { 130.0 });
+    taken.threshold = 120.0;
+    taken.events.push(Event::Limit { at: 50, threshold: 128.0 });
+    taken.events.push(Event::Limit { at: 80, threshold: 140.0 });
+    let mut loose = shaped("loose", total, |at| if at < 40 { 100.0 } else { 130.0 });
+    loose.threshold = 120.0;
+    loose.events.push(Event::Limit { at: 50, threshold: 125.0 });
+    let mut moved = shaped("moved", total, |at| if at < 20 { 100.0 } else { 106.0 });
+    moved.events.push(Event::Unit { at: 60, unit: "ms".into(), factor: 1000.0 });
+    let creeping = shaped("creeping", total, |at| match at {
+        0..30 => 100.0,
+        30..70 => 100.0 + 6.0 * real(at - 30) / 40.0,
+        _ => 106.0,
+    });
+    scenario.budgets.extend([stairs, taken, loose, moved, creeping]);
+    let mut generated = scenario.generate();
+    // One run could not measure one budget.
+    let last = generated.runs.len() - 3;
+    let run = &mut generated.runs[last].run;
+    run.results.results.retain(|result| result.id != "loose");
+    run.unavailable.push(onebudgetspec_core::comparison::UnavailableBudget {
+        file: "budgets.yaml".into(),
+        id: "loose".into(),
+        reason: "the runner was busy".into(),
+    });
+    let [file] = files_at(&generated, 40, &[generated.runs.len()]).try_into().unwrap();
+    let bundle = onebudgetspec_core::schema_bundle();
+    let validator = jsonschema::validator_for(&bundle["roots"]["history-pack"]).unwrap();
+    let written = serde_json::to_value(&file).unwrap();
+    let errors: Vec<String> = validator.iter_errors(&written).map(|e| e.to_string()).collect();
+    assert!(errors.is_empty(), "{errors:?}");
+    // Every member a file can state is stated somewhere in this one.
+    let text = written.to_string();
+    for member in ["\"error\"", "\"samples\"", "\"measured_at\"", "\"link\"", "\"loosest\"", "\"left_out\"", "\"span\"", "\"gap\"", "\"unavailable\":[["] {
+        assert!(text.contains(member), "{member}");
+    }
+    let steps = |value: &serde_json::Value| -> Vec<serde_json::Value> {
+        value["carried"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|item| item["steps"].as_array().unwrap().clone())
+            .collect()
+    };
+    assert!(steps(&written).iter().any(|step| step.as_array().unwrap().len() == 12));
+    assert!(steps(&written).iter().any(|step| !step[9].is_null()));
+    assert!(!written["carried"].as_array().unwrap().iter().all(|item| item["remeasured"].as_array().unwrap().is_empty()));
+    let small = within(&generated, size_of(&file) / 3).history;
+    let written_small = serde_json::to_value(&small).unwrap();
+    assert!(written_small.get("dropped").is_some());
+    assert!(validator.is_valid(&written_small));
+
+    // A file written before steps stated `line` loads and judges as it did without it.
+    let mut older = written.clone();
+    for item in older["carried"].as_array_mut().unwrap() {
+        for step in item["steps"].as_array_mut().unwrap() {
+            step.as_array_mut().unwrap().truncate(11);
+        }
+    }
+    assert!(validator.is_valid(&older));
+    let read: HistoryPack = serde_json::from_value(older).unwrap();
+    assert_eq!(read.runs(), file.runs());
+
+    // A result with a member too many is refused by the schema and by the reader alike.
+    let mut wrong = written.clone();
+    wrong["runs"][0]["results"][0].as_array_mut().unwrap().extend([serde_json::json!({}), serde_json::json!(1)]);
+    assert!(!validator.is_valid(&wrong));
+    assert!(serde_json::from_value::<HistoryPack>(wrong).is_err());
+    // So is an index past its table.
+    let mut wrong = written;
+    wrong["runs"][0]["catalog"] = serde_json::json!(99);
+    assert!(serde_json::from_value::<HistoryPack>(wrong).is_err());
+}
