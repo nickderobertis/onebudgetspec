@@ -507,6 +507,12 @@ impl Bundle {
     }
 }
 
+/// The branch a compact history names, read without the rest of it.
+#[derive(Deserialize)]
+struct PackBranch {
+    base_ref: String,
+}
+
 /// One unit read through a store.
 struct Reader<'s> {
     store: &'s Store,
@@ -1100,7 +1106,16 @@ impl Reader<'_> {
     fn build(&self, sources: Sources) -> Held {
         let mut saved = SavedRuns::new();
         let (repository, base_ref, commits) = match sources {
-            Sources::Packs(packs) => {
+            Sources::Packs(mut packs) => {
+                // A host lists an entry under a branch, but only a compact history that
+                // itself names this unit's branch is read as it: one naming another is left
+                // out, its branch, commits and runs alike.
+                packs.retain(|(_, bundle)| {
+                    bundle.file(PACK_FILE).is_none_or(|bytes| {
+                        serde_json::from_slice::<PackBranch>(bytes)
+                            .map_or(true, |pack| pack.base_ref == self.unit.base_ref)
+                    })
+                });
                 let base = packs
                     .first()
                     .and_then(|(_, bundle)| bundle.file(PACK_FILE))

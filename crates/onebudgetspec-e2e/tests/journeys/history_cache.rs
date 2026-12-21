@@ -298,6 +298,36 @@ fn a_derived_file_missing_damaged_or_behind_is_rebuilt_into_the_same_answer() {
 }
 
 #[test]
+fn a_compact_history_naming_another_branch_is_left_out_though_listed_under_the_base() {
+    let host = Host::new();
+    let history = generated(37, 12);
+    save_history(&host, &history, 10);
+    // A newer entry the host lists under the base branch, whose compact history is of
+    // another branch with commits of its own.
+    let other = generated(38, 12);
+    let mut stray: Value = serde_json::from_slice(&pack_at(&other, 11)).expect("JSON");
+    assert_eq!(stray["base_ref"], json!(history.base.base_ref));
+    stray["base_ref"] = json!("release");
+    host.save(
+        HISTORY,
+        "h0011",
+        &history.base.base_ref,
+        &other.commit(11).sha,
+        saved_at(&history, 11),
+        &[(PACK_FILE, serde_json::to_vec(&stray).expect("JSON"))],
+    );
+    let setup = Setup::new(&host, CacheKind::Host, "");
+    refresh(&setup, &["--unit", REPOSITORY]).expect_status(0);
+    let held = history::held(&setup.store(&host), &unit()).expect("held");
+    assert_eq!(held.base.base_ref, history.base.base_ref);
+    assert_eq!(held.base.commits.len(), 11, "the base branch's own commits");
+    assert_eq!(
+        held.analyse(None, &AnalysisSettings::default()),
+        expected(&history, 10)
+    );
+}
+
+#[test]
 fn a_cache_the_testing_writer_filled_gives_what_one_the_provider_filled_gives() {
     let history = generated(23, 90);
     let host = Host::new();
