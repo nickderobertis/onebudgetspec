@@ -746,8 +746,7 @@ mod tests {
     /// A result as a run saved it: `actual` judged against `threshold` under `max`, its
     /// headroom and percentage what judging the figure the run held gave.
     fn saved(actual: f64, threshold: f64, held: f64) -> crate::CheckResult {
-        let (verdict, headroom, percent) =
-            crate::judge(crate::Direction::Max, threshold, held);
+        let (verdict, headroom, percent) = crate::judge(crate::Direction::Max, threshold, held);
         serde_json::from_value(serde_json::json!({
             "id": "near", "file": "budgets.yaml", "labels": [], "unit": "s",
             "direction": "max", "threshold": threshold, "verdict": verdict,

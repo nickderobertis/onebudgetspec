@@ -39,7 +39,7 @@ use super::{
     Baseline, BudgetHistory, BudgetRow, BudgetState, ChangeKind, ChangeQuery, Commit,
     EarlierLeftOut, Found, Held, History, HistoryChange, HistoryError, HistorySetup, Reach,
     RegressionState, Store, Stretch, Suspects, Totals, Unit, Window, between, held,
-    held_change_result, overview, refresh, refreshed_at, row, totals,
+    held_branch_head, held_change_result, overview, refresh, refreshed_at, row, totals,
 };
 use crate::Direction;
 use crate::config::{self, Analysis, ConfigError, Sources};
@@ -1135,6 +1135,12 @@ fn judged_change(
     held: &Held,
     change: &ChangeQuery,
 ) -> Result<HistoryChange, QueryError> {
+    // A change asked about by its reference alone is its branch's newest result.
+    let mut change = change.clone();
+    if change.head.is_none() && change.commit.is_none() {
+        change.head = held_branch_head(reader.store, unit, &change.reference)?;
+    }
+    let change = &change;
     let sha = change.head.as_deref().or(change.commit.as_deref());
     let result: Option<MeasuredRun> = match sha {
         Some(sha) => held_change_result(reader.store, unit, sha)?,
@@ -1147,14 +1153,18 @@ fn judged_change(
         }
         None => reader.analysis_of(held)?,
     };
-    Ok(judge_change_over(
+    let mut document = judge_change_over(
         held,
         Ok(result.as_ref()),
         change,
         &analysis,
         &unit.repository,
     )
-    .document)
+    .document;
+    if change.head.is_none() && change.commit.is_none() {
+        document.reason = Some(format!("no result of branch {} yet", change.reference));
+    }
+    Ok(document)
 }
 
 /// A name for a file that is the same wherever it is worked out: the first 20 hexadecimal

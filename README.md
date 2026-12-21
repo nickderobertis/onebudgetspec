@@ -594,8 +594,9 @@ $ onebudgetspec history export --out site --change "github.com/owner/name:pull/7
 ```
 
 `history change` judges the newest result of the change's `--head`, its whole commit SHA,
-against the base as it stood before the change landed, so that reading never moves later; its totals are the whole
-change's, whatever `--search` and `--state` keep. A row reads `worse` where the result is
+or with no `--head` the newest result saved by a run of the branch `REF` names, against the
+base as it stood before the change landed, so that reading never moves later; its totals are
+the whole change's, whatever `--search` and `--state` keep. A row reads `worse` where the result is
 adverse and outside its step's expected range; `accepted` where the change's own limit is
 looser than the base's and takes the result in (over it, still `worse`); `learning` where it
 measures something else than the base. A budget the base declares with a regression open
@@ -603,7 +604,7 @@ and the change no longer declares is listed under `removed`. With `--commit`, th
 commit it landed as, each row then follows the base: `worse` while the regression it opened
 stays open, `fixed` or `accepted` once it closes so, and `normal` once later base results
 do not confirm it or the budget is measured differently or removed. A change with no result
-yet, or asked about with no `--head`, is `pending`, and every refresh looks for it again. A repository keeping its results in
+yet is `pending`, and every refresh looks for it again. A repository keeping its results in
 a folder has no changes to ask about.
 
 `history export --out DIR` writes `index.json` (a `history-index`: every row, the totals

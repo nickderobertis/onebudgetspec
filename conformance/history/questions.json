@@ -32,6 +32,7 @@
     {"name": "shifts-one-day", "verb": "shifts", "units": ["example.test/owner/widgets"], "since": "2026-01-02T12:00:00Z", "until": "2026-01-03T12:00:00Z"},
     {"name": "change", "verb": "change", "unit": "example.test/owner/widgets", "reference": "pull/7", "head": "7777777777777777777777777777777777777777"},
     {"name": "change-narrowed", "verb": "change", "unit": "example.test/owner/widgets", "reference": "pull/7", "head": "7777777777777777777777777777777777777777", "search": "E", "sort": "name", "limit": 3, "cursor": "3"},
+    {"name": "change-branch", "verb": "change", "unit": "example.test/owner/widgets", "reference": "feature/six"},
     {"name": "change-pending", "verb": "change", "unit": "example.test/owner/widgets", "reference": "pull/8", "head": "8888888888888888888888888888888888888888"},
     {"name": "config-widgets", "verb": "config", "unit": "example.test/owner/widgets"},
     {"name": "config-gadgets", "verb": "config", "unit": "example.test/owner/gadgets"},
@@ -40,6 +41,6 @@
     {"name": "config-flag", "verb": "config", "unit": "example.test/owner/widgets", "set": {"analysis.min_noise_ratio": 5.5}},
     {"name": "list-user", "verb": "list", "user_file": "analysis:\n  min_noise_ratio: 4.5\n  confidence: 0.99\n", "since": "2026-01-01T00:00:00Z", "until": "2026-01-04T00:00:00Z"},
     {"name": "list-flag", "verb": "list", "set": {"analysis.min_noise_ratio": 5.5}, "since": "2026-01-01T00:00:00Z", "until": "2026-01-04T00:00:00Z"},
-    {"name": "export", "verb": "export", "changes": [["example.test/owner/widgets", "pull/7", "7777777777777777777777777777777777777777"], ["example.test/owner/widgets", "pull/8"]]}
+    {"name": "export", "verb": "export", "changes": [["example.test/owner/widgets", "pull/7", "7777777777777777777777777777777777777777"], ["example.test/owner/widgets", "feature/six"], ["example.test/owner/widgets", "pull/8", "8888888888888888888888888888888888888888"]]}
   ]
 }

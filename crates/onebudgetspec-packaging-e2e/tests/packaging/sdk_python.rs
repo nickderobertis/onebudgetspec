@@ -87,7 +87,7 @@ window = {"since": "2026-01-01T00:00:00Z", "until": "2026-01-04T00:00:00Z"}
 dump = lambda answer: answer.model_dump(mode="json", by_alias=True, exclude_unset=True)
 refresh = sdk.history_refresh(cwd=work)
 out = work / "export"
-sdk.history_export(out, cwd=work, changes=[(widgets, "pull/7", "7" * 40), (widgets, "pull/8")])
+sdk.history_export(out, cwd=work, changes=[(widgets, "pull/7", "7" * 40), (widgets, "feature/six"), (widgets, "pull/8", "8" * 40)])
 print(json.dumps({
     "refresh": refresh,
     "list": dump(sdk.history_list(cwd=work, **window)),

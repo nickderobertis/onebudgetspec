@@ -20,6 +20,12 @@ use crate::common::{Run, run_in, validate};
 const MANY: &str = "example.test/owner/many";
 /// The pull request whose result drops a budget worse on the base.
 const DROPPING: &str = "7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a";
+/// The branch of a pull request named without its head: its newest result is judged.
+const ADDING: &str = "feature/adding";
+/// The head of that branch's newest result, which no longer declares budget-10.
+const ADDING_HEAD: &str = "8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c";
+/// The head of an older result of that branch, which declares every budget.
+const ADDING_OLDER: &str = "8d8d8d8d8d8d8d8d8d8d8d8d8d8d8d8d8d8d8d8d";
 /// A pull request with no result yet.
 const WAITING: &str = "9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b";
 
@@ -67,31 +73,61 @@ fn setup(history: &Generated) -> (Host, Setup) {
     let host = Host::new();
     host.set_commits(&history.base.commits);
     save_history(&host, history, 59);
-    // A pull request's result, not on the base, that no longer declares budget-00, worse.
-    let mut dropping = history.runs.last().expect("a run").clone();
-    dropping.run.head_sha = DROPPING.into();
-    dropping.run.run_id = "dropping".into();
-    dropping
-        .run
-        .catalog
-        .retain(|budget| budget.id != "budget-00");
-    dropping
-        .run
-        .results
-        .results
-        .retain(|result| result.id != "budget-00");
-    dropping
-        .run
-        .unavailable
-        .retain(|budget| budget.id != "budget-00");
-    host.save(
-        RESULTS,
-        "results-dropping",
-        "feature/dropping",
-        DROPPING,
-        saved_at(history, 59) + Duration::hours(1),
-        &[(RUN_FILE, serde_json::to_vec(&dropping).expect("JSON"))],
-    );
+    // Pull requests' results, none on the base: one that no longer declares budget-00,
+    // named by its head, with budget-04 worse; one named by its branch alone, whose newest
+    // result no longer declares budget-10 and has budget-06 worse, and an older one that
+    // declares every budget and has nothing worse.
+    let pulls = [
+        (
+            "dropping",
+            "feature/dropping",
+            DROPPING,
+            Some("budget-00"),
+            Some("budget-04"),
+            1,
+        ),
+        ("adding-older", ADDING, ADDING_OLDER, None, None, 2),
+        (
+            "adding",
+            ADDING,
+            ADDING_HEAD,
+            Some("budget-10"),
+            Some("budget-06"),
+            3,
+        ),
+    ];
+    for (name, branch, head, without, worse, hours) in pulls {
+        let mut pull = history.runs.last().expect("a run").clone();
+        pull.run.head_sha = head.into();
+        pull.run.run_id = name.into();
+        if let Some(without) = without {
+            pull.run.catalog.retain(|budget| budget.id != without);
+            pull.run
+                .results
+                .results
+                .retain(|result| result.id != without);
+            pull.run.unavailable.retain(|budget| budget.id != without);
+        }
+        if let Some(worse) = worse {
+            let actual = pull
+                .run
+                .results
+                .results
+                .iter()
+                .find(|result| result.id == worse)
+                .and_then(|result| result.actual)
+                .expect("a value");
+            crate::comparison::set(&mut pull, worse, actual + 40.0);
+        }
+        host.save(
+            RESULTS,
+            &format!("results-{name}"),
+            branch,
+            head,
+            saved_at(history, 59) + Duration::hours(hours),
+            &[(RUN_FILE, serde_json::to_vec(&pull).expect("JSON"))],
+        );
+    }
     let setup = Setup::new(&host, CacheKind::Host, &format!("  - repository: {MANY}\n"));
     (host, setup)
 }
@@ -299,7 +335,7 @@ impl Exported {
         let out = setup.path().join("export");
         let out_text = out.to_string_lossy().into_owned();
         let with_head = format!("{MANY}:pull/7:{DROPPING}");
-        let without_head = format!("{MANY}:pull/8");
+        let without_head = format!("{MANY}:{ADDING}");
         let waiting = format!("{MANY}:pull/9:{WAITING}");
         let index = json(
             &setup,
@@ -524,8 +560,9 @@ fn a_budget_removed_renamed_or_moved_is_read_by_its_old_file_and_id() {
     }
 }
 
-/// Each change the export was told to hold is the change's own answer with every row; one
-/// with no result yet is written pending; without the option there is none.
+/// Each change the export was told to hold is the change's own answer with every row, the
+/// one named without its head its branch's newest result; one with no result yet is written
+/// pending; without the option there is none.
 #[test]
 fn each_change_it_holds_is_the_change_s_own_answer_with_every_row() {
     let exported = Exported::new();
@@ -535,7 +572,7 @@ fn each_change_it_holds_is_the_change_s_own_answer_with_every_row() {
     assert_eq!(exported.len(), 3);
     for (entry, (reference, head)) in exported.iter().zip([
         ("pull/7", Some(DROPPING)),
-        ("pull/8", None),
+        (ADDING, None),
         ("pull/9", Some(WAITING)),
     ]) {
         assert_eq!(entry["ref"], reference);
@@ -552,18 +589,48 @@ fn each_change_it_holds_is_the_change_s_own_answer_with_every_row() {
             args.extend(["--head", head]);
         }
         assert_eq!(file, json(setup, &args), "{reference}");
-        match reference {
-            "pull/7" => {
-                assert_eq!(file["state"], "measured");
-                assert!(
-                    file["rows"].as_array().map(Vec::len) > Some(50),
-                    "rows past the first 50"
-                );
-                assert_eq!(file["removed"][0]["id"], "budget-00", "{}", file["removed"]);
+        let (judged, removed) = match reference {
+            "pull/7" => (DROPPING, "budget-00"),
+            ADDING => (ADDING_HEAD, "budget-10"),
+            _ => {
+                assert_eq!(file["state"], "pending", "{file}");
+                assert_eq!(file["rows"], json!([]), "{file}");
+                continue;
             }
-            _ => assert_eq!(file["state"], "pending", "{file}"),
-        }
+        };
+        assert_eq!(file["state"], "measured", "{reference}");
+        assert_eq!(
+            file["head"], judged,
+            "{reference}: its newest result is judged"
+        );
+        assert!(
+            file["rows"].as_array().map(Vec::len) > Some(50),
+            "{reference}: rows past the first 50"
+        );
+        assert_eq!(
+            file["totals"]["budgets"],
+            file["rows"].as_array().map(Vec::len).expect("rows"),
+            "{reference}: totals are the whole change's"
+        );
+        assert_eq!(
+            file["totals"]["worse"], 1,
+            "{reference}: {}",
+            file["totals"]
+        );
+        assert_eq!(file["removed"][0]["id"], removed, "{}", file["removed"]);
+        assert!(
+            file["analysis"].is_object(),
+            "{reference}: its judgement's settings"
+        );
     }
+
+    // A branch no saved result names is pending, and says so.
+    let none = json(
+        setup,
+        &["history", "change", "feature/none", "--unit", MANY],
+    );
+    assert_eq!(none["state"], "pending", "{none}");
+    assert_eq!(none["reason"], "no result of branch feature/none yet");
 
     // Without the option there is no such file, and the list is empty.
     let plain = setup.path().join("plain");

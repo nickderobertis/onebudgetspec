@@ -173,7 +173,7 @@ pub use setup::{
 };
 pub use store::{
     HistoryError, KEY_LAYOUT, RENEW_EVERY, ROLLING_FILE, RUN_FILE, Refreshed, Store, change_result,
-    held, held_change_result, refresh, refreshed_at,
+    held, held_branch_head, held_change_result, refresh, refreshed_at,
 };
 
 pub use regressions::{

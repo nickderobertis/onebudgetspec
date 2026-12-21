@@ -8,6 +8,7 @@ use chrono::{DateTime, Duration, Utc};
 use onebudgetspec_core::history::cache::{HostCache, Program, ProgramCache};
 use onebudgetspec_core::history::provider::ProgramProvider;
 use onebudgetspec_core::history::{Commit, PACK_FILE, Store, Unit, pack_append};
+use onebudgetspec_core::measured::MeasuredRun;
 use onebudgetspec_core::testing::{BudgetScenario, Event, Generated, Scenario};
 use serde_json::{Value, json};
 
@@ -467,6 +468,14 @@ pub const GADGETS: &str = "example.test/owner/gadgets";
 pub const PULL_REQUEST: &str = "pull/7";
 /// Its head commit.
 pub const PULL_HEAD: &str = "7777777777777777777777777777777777777777";
+/// A pull request of widgets named by its branch alone, whose newest result the fixture's CI
+/// saved and no base history holds: it no longer declares `build-seconds`, and
+/// `bundle-kib` is worse.
+pub const BRANCH_REQUEST: &str = "feature/six";
+/// The head of its newest result.
+pub const BRANCH_HEAD: &str = "6666666666666666666666666666666666666666";
+/// The head of an older result of that branch, the base's newest run unchanged.
+pub const BRANCH_OLDER_HEAD: &str = "6565656565656565656565656565656565656565";
 /// A pull request of widgets whose head has no result yet.
 pub const PENDING_REQUEST: &str = "pull/8";
 /// Its head commit.
@@ -609,6 +618,29 @@ pub fn write_fixture_host(directory: &Path) {
                     serde_json::to_vec_pretty(&pull).expect("JSON"),
                 )],
             );
+            for (at, head, changed) in [(3, BRANCH_OLDER_HEAD, false), (4, BRANCH_HEAD, true)] {
+                let mut pull = history.runs.last().expect("a run").clone();
+                pull.run.head_sha = head.into();
+                pull.run.run_id = format!("six-run-{at}");
+                pull.run.run_url = format!("https://example.test/owner/widgets/actions/runs/6{at}");
+                let completed = newest.committed_at + Duration::hours(at);
+                pull.run.completed_at = completed.to_rfc3339();
+                if changed {
+                    drop_budget(&mut pull, "build-seconds");
+                    worsen(&mut pull, "bundle-kib", 30.0);
+                }
+                host.add(
+                    RESULTS,
+                    &format!("results-six-{at}"),
+                    BRANCH_REQUEST,
+                    head,
+                    completed,
+                    &[(
+                        onebudgetspec_core::history::RUN_FILE,
+                        serde_json::to_vec_pretty(&pull).expect("JSON"),
+                    )],
+                );
+            }
         }
     }
     fs::write(
@@ -624,6 +656,31 @@ pub fn write_fixture_host(directory: &Path) {
         .expect("JSON"),
     )
     .expect("written");
+}
+
+/// `run` no longer declaring budget `id`.
+fn drop_budget(run: &mut MeasuredRun, id: &str) {
+    run.run.catalog.retain(|budget| budget.id != id);
+    run.run.results.results.retain(|result| result.id != id);
+    run.run.unavailable.retain(|budget| budget.id != id);
+}
+
+/// Budget `id`'s result in `run` measured `by` more, judged against its limit.
+fn worsen(run: &mut MeasuredRun, id: &str, by: f64) {
+    let result = run
+        .run
+        .results
+        .results
+        .iter_mut()
+        .find(|result| result.id == id)
+        .expect("the budget's result");
+    let value = result.actual.expect("a value") + by;
+    let (verdict, headroom, percent) =
+        onebudgetspec_core::judge(result.direction, result.threshold, value);
+    result.verdict = verdict;
+    result.actual = Some(value);
+    result.headroom = Some(headroom);
+    result.headroom_percent = percent;
 }
 
 /// One repository's state directory as the stand-in provider reads it.

@@ -28,7 +28,7 @@ const widgets = "example.test/owner/widgets";
 const window = { since: "2026-01-01T00:00:00Z", until: "2026-01-04T00:00:00Z" };
 const refresh = await sdk.historyRefresh({ cwd });
 const out = join(cwd, "export");
-await sdk.historyExport({ cwd, out, changes: [[widgets, "pull/7", "7".repeat(40)], [widgets, "pull/8"]] });
+await sdk.historyExport({ cwd, out, changes: [[widgets, "pull/7", "7".repeat(40)], [widgets, "feature/six"], [widgets, "pull/8", "8".repeat(40)]] });
 const files = {};
 const walk = (directory) => {
   for (const name of readdirSync(directory)) {

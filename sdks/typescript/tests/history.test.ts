@@ -283,6 +283,45 @@ test("paging by name through next_cursor gives every row once, alphabetically", 
   expect(pages).toBe(Math.ceil(names.length / 3));
 });
 
+test("an export holds each change it is told to as historyChange answers it", async () => {
+  const { options, cwd } = fixtureReader();
+  // Two unlanded changes with results, one named by its head and one by its branch alone,
+  // and one with no result yet.
+  const asked: HistoryExportChange[] = [
+    [WIDGETS, "pull/7", "7".repeat(40)],
+    [WIDGETS, "feature/six"],
+    [WIDGETS, "pull/8", "8".repeat(40)],
+  ];
+  const out = join(cwd, "export");
+  const index = await historyExport({ ...options, out, changes: asked });
+  const files = exported(out);
+  expect(index.exported_changes.map((entry) => [entry.unit, entry.ref, entry.head])).toEqual([
+    [WIDGETS, "pull/7", "7".repeat(40)],
+    [WIDGETS, "feature/six", undefined],
+    [WIDGETS, "pull/8", "8".repeat(40)],
+  ]);
+  const states: string[] = [];
+  for (const entry of index.exported_changes) {
+    const answer = await historyChange(entry.ref, {
+      ...options,
+      unit: entry.unit,
+      head: entry.head ?? undefined,
+      limit: 1000,
+    });
+    expect(files[`changes/${entry.key}.json`]).toEqual(answer);
+    states.push(answer.state);
+  }
+  expect(states).toEqual(["measured", "measured", "pending"]);
+  const six = await historyChange("feature/six", { ...options, unit: WIDGETS, limit: 1000 });
+  expect(six.head).toBe("6".repeat(40));
+  expect(six.removed.map((removed) => removed.id)).toEqual(["build-seconds"]);
+  expect(six.totals.worse).toBe(1);
+
+  const plain = join(cwd, "plain");
+  expect((await historyExport({ ...options, out: plain })).exported_changes).toEqual([]);
+  expect(Object.keys(exported(plain)).filter((path) => path.startsWith("changes/"))).toEqual([]);
+});
+
 test("a budget the history does not hold rejects with the binary's message and status 2", async () => {
   const { options, cwd } = fixtureReader();
   const error = await rejection(

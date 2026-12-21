@@ -1,0 +1,396 @@
+{
+  "schema_version": 1,
+  "repository": "example.test/owner/widgets",
+  "head_sha": "6666666666666666666666666666666666666666",
+  "base_ref": "main",
+  "run_id": "six-run-4",
+  "run_url": "https://example.test/owner/widgets/actions/runs/64",
+  "attempt": 2,
+  "completed_at": "2026-01-03T15:00:00+00:00",
+  "catalog": [
+    {
+      "id": "bundle-kib",
+      "file": "apps/web/budgets.yaml",
+      "description": "bundle-kib as generated",
+      "labels": [
+        "size",
+        "web"
+      ],
+      "measure": "reported",
+      "command": [
+        "node",
+        "measure.js",
+        "bundle-kib"
+      ],
+      "unit": "s",
+      "direction": "max",
+      "threshold": 800.0,
+      "timeout_seconds": null
+    },
+    {
+      "id": "api-latency",
+      "file": "services/api/budgets.yaml",
+      "description": "api-latency as generated",
+      "labels": [
+        "latency"
+      ],
+      "measure": "reported",
+      "command": [
+        "node",
+        "measure.js",
+        "api-latency"
+      ],
+      "unit": "s",
+      "direction": "max",
+      "threshold": 1000.0,
+      "timeout_seconds": null
+    },
+    {
+      "id": "frame-rate",
+      "file": "apps/web/perf/budgets.yaml",
+      "description": "frame-rate as generated",
+      "labels": [
+        "web",
+        "latency"
+      ],
+      "measure": "reported",
+      "command": [
+        "node",
+        "measure.js",
+        "frame-rate"
+      ],
+      "unit": "fps",
+      "direction": "min",
+      "threshold": 30.0,
+      "timeout_seconds": null
+    },
+    {
+      "id": "requests",
+      "file": "services/api/budgets.yaml",
+      "description": "requests as generated",
+      "labels": [],
+      "measure": "reported",
+      "command": [
+        "node",
+        "measure.js",
+        "requests"
+      ],
+      "unit": "requests",
+      "direction": "max",
+      "threshold": 10.0,
+      "timeout_seconds": null
+    },
+    {
+      "id": "cache-free",
+      "file": "ops/budgets.yaml",
+      "description": "cache-free as generated",
+      "labels": [
+        "host"
+      ],
+      "measure": "reported",
+      "command": [
+        "node",
+        "measure.js",
+        "cache-free"
+      ],
+      "unit": "gib",
+      "direction": "max",
+      "threshold": 1000.0,
+      "timeout_seconds": null,
+      "commit_related": false
+    },
+    {
+      "id": "first-contentful-paint",
+      "file": "apps/web/budgets.yaml",
+      "description": "first-paint as generated",
+      "labels": [
+        "web"
+      ],
+      "measure": "reported",
+      "command": [
+        "node",
+        "measure.js",
+        "first-paint"
+      ],
+      "unit": "s",
+      "direction": "max",
+      "threshold": 1600.0,
+      "timeout_seconds": null
+    },
+    {
+      "id": "queue-depth",
+      "file": "services/queue/budgets.yaml",
+      "description": "queue-depth as generated",
+      "labels": [],
+      "measure": "reported",
+      "command": [
+        "node",
+        "measure.js",
+        "queue-depth"
+      ],
+      "unit": "s",
+      "direction": "max",
+      "threshold": 40.0,
+      "timeout_seconds": null
+    },
+    {
+      "id": "heap-mib",
+      "file": "services/api/deep/er/budgets.yaml",
+      "description": "heap-mib as generated",
+      "labels": [
+        "memory"
+      ],
+      "measure": "reported",
+      "command": [
+        "node",
+        "measure.js",
+        "heap-mib"
+      ],
+      "unit": "s",
+      "direction": "max",
+      "threshold": 600.0,
+      "timeout_seconds": null
+    },
+    {
+      "id": "dependency-count",
+      "file": "budgets.yaml",
+      "description": "dependency-count as generated",
+      "labels": [
+        "size"
+      ],
+      "measure": "reported",
+      "command": [
+        "node",
+        "measure.js",
+        "dependency-count"
+      ],
+      "unit": "s",
+      "direction": "max",
+      "threshold": 84.0,
+      "timeout_seconds": null
+    }
+  ],
+  "results": {
+    "schema_version": 1,
+    "results": [
+      {
+        "id": "bundle-kib",
+        "file": "apps/web/budgets.yaml",
+        "labels": [
+          "size",
+          "web"
+        ],
+        "unit": "s",
+        "direction": "max",
+        "threshold": 800.0,
+        "verdict": "within",
+        "actual": 431.97714875530346,
+        "headroom": 368.02285124469654,
+        "headroom_percent": 46.00285640558707,
+        "detail": null,
+        "error": null,
+        "started_at": "2026-01-03T11:10:10Z",
+        "ended_at": "2026-01-03T11:10:15Z",
+        "host": {
+          "load1": null,
+          "cpus": 1,
+          "mem_available_mib": null,
+          "conditions": {}
+        }
+      },
+      {
+        "id": "api-latency",
+        "file": "services/api/budgets.yaml",
+        "labels": [
+          "latency"
+        ],
+        "unit": "s",
+        "direction": "max",
+        "threshold": 1000.0,
+        "verdict": "within",
+        "actual": 61.012547248513016,
+        "headroom": 938.987452751487,
+        "headroom_percent": 93.8987452751487,
+        "detail": null,
+        "error": null,
+        "started_at": "2026-01-03T11:10:20Z",
+        "ended_at": "2026-01-03T11:10:25Z",
+        "host": {
+          "load1": null,
+          "cpus": 1,
+          "mem_available_mib": null,
+          "conditions": {}
+        }
+      },
+      {
+        "id": "frame-rate",
+        "file": "apps/web/perf/budgets.yaml",
+        "labels": [
+          "web",
+          "latency"
+        ],
+        "unit": "fps",
+        "direction": "min",
+        "threshold": 30.0,
+        "verdict": "within",
+        "actual": 55.04226504117718,
+        "headroom": 25.04226504117718,
+        "headroom_percent": 83.47421680392394,
+        "detail": null,
+        "error": null,
+        "started_at": "2026-01-03T11:10:30Z",
+        "ended_at": "2026-01-03T11:10:35Z",
+        "host": {
+          "load1": null,
+          "cpus": 1,
+          "mem_available_mib": null,
+          "conditions": {}
+        }
+      },
+      {
+        "id": "requests",
+        "file": "services/api/budgets.yaml",
+        "labels": [],
+        "unit": "requests",
+        "direction": "max",
+        "threshold": 10.0,
+        "verdict": "within",
+        "actual": 3.0,
+        "headroom": 7.0,
+        "headroom_percent": 70.0,
+        "detail": null,
+        "error": null,
+        "started_at": "2026-01-03T11:10:40Z",
+        "ended_at": "2026-01-03T11:10:45Z",
+        "host": {
+          "load1": null,
+          "cpus": 1,
+          "mem_available_mib": null,
+          "conditions": {}
+        }
+      },
+      {
+        "id": "cache-free",
+        "file": "ops/budgets.yaml",
+        "labels": [
+          "host"
+        ],
+        "unit": "gib",
+        "direction": "max",
+        "threshold": 1000.0,
+        "verdict": "within",
+        "actual": 500.38652581352994,
+        "headroom": 499.61347418647006,
+        "headroom_percent": 49.96134741864701,
+        "detail": null,
+        "error": null,
+        "started_at": "2026-01-03T11:10:50Z",
+        "ended_at": "2026-01-03T11:10:55Z",
+        "host": {
+          "load1": null,
+          "cpus": 1,
+          "mem_available_mib": null,
+          "conditions": {}
+        }
+      },
+      {
+        "id": "first-contentful-paint",
+        "file": "apps/web/budgets.yaml",
+        "labels": [
+          "web"
+        ],
+        "unit": "s",
+        "direction": "max",
+        "threshold": 1600.0,
+        "verdict": "within",
+        "actual": 801.079709757504,
+        "headroom": 798.920290242496,
+        "headroom_percent": 49.932518140156,
+        "detail": null,
+        "error": null,
+        "started_at": "2026-01-03T11:11:10Z",
+        "ended_at": "2026-01-03T11:11:15Z",
+        "host": {
+          "load1": null,
+          "cpus": 1,
+          "mem_available_mib": null,
+          "conditions": {}
+        }
+      },
+      {
+        "id": "queue-depth",
+        "file": "services/queue/budgets.yaml",
+        "labels": [],
+        "unit": "s",
+        "direction": "max",
+        "threshold": 40.0,
+        "verdict": "within",
+        "actual": 19.616312675098072,
+        "headroom": 20.383687324901928,
+        "headroom_percent": 50.95921831225482,
+        "detail": null,
+        "error": null,
+        "started_at": "2026-01-03T11:11:20Z",
+        "ended_at": "2026-01-03T11:11:25Z",
+        "host": {
+          "load1": null,
+          "cpus": 1,
+          "mem_available_mib": null,
+          "conditions": {}
+        }
+      },
+      {
+        "id": "heap-mib",
+        "file": "services/api/deep/er/budgets.yaml",
+        "labels": [
+          "memory"
+        ],
+        "unit": "s",
+        "direction": "max",
+        "threshold": 600.0,
+        "verdict": "within",
+        "actual": 312.1729390527359,
+        "headroom": 287.8270609472641,
+        "headroom_percent": 47.97117682454402,
+        "detail": null,
+        "error": null,
+        "started_at": "2026-01-03T11:11:30Z",
+        "ended_at": "2026-01-03T11:11:35Z",
+        "host": {
+          "load1": null,
+          "cpus": 1,
+          "mem_available_mib": null,
+          "conditions": {}
+        }
+      },
+      {
+        "id": "dependency-count",
+        "file": "budgets.yaml",
+        "labels": [
+          "size"
+        ],
+        "unit": "s",
+        "direction": "max",
+        "threshold": 84.0,
+        "verdict": "within",
+        "actual": 42.0,
+        "headroom": 42.0,
+        "headroom_percent": 50.0,
+        "detail": null,
+        "error": null,
+        "started_at": "2026-01-03T11:11:40Z",
+        "ended_at": "2026-01-03T11:11:45Z",
+        "host": {
+          "load1": null,
+          "cpus": 1,
+          "mem_available_mib": null,
+          "conditions": {}
+        }
+      }
+    ]
+  },
+  "unavailable": [],
+  "analysis": {
+    "min_noise_ratio": 3.5
+  }
+}

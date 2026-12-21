@@ -347,6 +347,38 @@ pub fn held_change_result(
     change_result(store, unit, head_sha)
 }
 
+/// The head of the newest result saved by a run of branch `reference`, which names a change
+/// asked about with no head, as the listing the cache holds names it: a repository the
+/// cache has never listed is listed first; else nothing is asked, and a branch no listed
+/// result names, or the base branch, is `None`, which the next [`refresh`] may change.
+///
+/// # Errors
+/// As [`change_result`].
+pub fn held_branch_head(
+    store: &Store,
+    unit: &Unit,
+    reference: &str,
+) -> Result<Option<String>, HistoryError> {
+    checked(unit)?;
+    let reader = Reader { store, unit };
+    let Measurements::Ci { artifact, .. } = &unit.measurements else {
+        return Ok(None);
+    };
+    if reference.trim().is_empty() || reference == unit.base_ref {
+        return Ok(None);
+    }
+    let listing = match reader.listing(artifact)? {
+        Some(listing) => listing,
+        None => reader.look(artifact, Utc::now())?,
+    };
+    Ok(listing
+        .entries
+        .iter()
+        .filter(|entry| entry.branch == reference && !entry.head_sha.trim().is_empty())
+        .max_by_key(|entry| entry.created_at)
+        .map(|entry| entry.head_sha.clone()))
+}
+
 /// When the cache last looked for `unit`'s newer results: when its stored listing of
 /// compact histories, or for a folder its list of commits, was made; `None` when it never
 /// looked. Reads the cache alone.

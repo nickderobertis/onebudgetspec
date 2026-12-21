@@ -271,6 +271,46 @@ def test_paging_by_name_gives_every_row_once_in_order(fixture: Reader, built_bin
     assert names == sorted(set(names))
 
 
+def test_an_export_holds_each_change_it_is_told_to_as_history_change_answers_it(
+    fixture: Reader, built_binary: Path
+) -> None:
+    """Two unlanded changes, one named by its head and one by its branch, and one pending.
+
+    Each ``changes/<key>.json`` is the whole answer ``history_change`` gives; without the
+    option there is no such file.
+    """
+    asked: list[tuple[str, str] | tuple[str, str, str]] = [
+        (WIDGETS, "pull/7", "7" * 40),
+        (WIDGETS, "feature/six"),
+        (WIDGETS, "pull/8", "8" * 40),
+    ]
+    out = fixture.path / "export"
+    index = history_export(out, fixture.path, changes=asked, binary=built_binary)
+    files = _exported(out)
+    named = [(entry.unit, entry.ref, entry.head) for entry in index.exported_changes]
+    assert named == [
+        (WIDGETS, "pull/7", "7" * 40),
+        (WIDGETS, "feature/six", None),
+        (WIDGETS, "pull/8", "8" * 40),
+    ]
+    answers = []
+    for entry, (unit, reference, head) in zip(index.exported_changes, named, strict=True):
+        answer = history_change(
+            reference, fixture.path, unit=unit, head=head, limit=1000, binary=built_binary
+        )
+        assert files[f"changes/{entry.key}.json"] == _json(answer), reference
+        answers.append(answer)
+    assert [answer.state for answer in answers] == ["measured", "measured", "pending"]
+    six = answers[1]
+    assert six.head == "6" * 40, "the branch's newest result is judged"
+    assert [removed.id for removed in six.removed] == ["build-seconds"]
+    assert six.totals.worse == 1
+
+    plain = fixture.path / "plain"
+    assert history_export(plain, fixture.path, binary=built_binary).exported_changes == []
+    assert not [path for path in _exported(plain) if path.startswith("changes/")]
+
+
 def test_a_budget_no_history_holds_is_refused_with_the_binary_s_message(
     fixture: Reader, built_binary: Path
 ) -> None:

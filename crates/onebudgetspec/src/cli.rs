@@ -301,7 +301,8 @@ pub struct HistoryChangeArgs {
     /// The repository.
     #[arg(long, value_name = "REPOSITORY")]
     pub unit: String,
-    /// Its head commit, whose newest result is judged.
+    /// Its head commit, whose newest result is judged; without it, the newest result of
+    /// the branch REF names.
     #[arg(long, value_name = "SHA")]
     pub head: Option<String>,
     /// The base commit it landed as, to follow it after landing.
