@@ -2045,11 +2045,18 @@ fn select(
             }
             last_mark = Some((index, mark_index));
             let Some(limit) = &mark.limit else { continue };
-            let in_force = stretch.step_at(mark_index);
+            // A change whose step the history no longer holds states that step's mean, and
+            // the step before it held was not in force then.
+            let in_force = match mark.level {
+                Some(_) => None,
+                None => stretch.step_at(mark_index),
+            };
             let step = in_force.and_then(|step| placed.get(&(index, step)).copied());
-            let mean = in_force
-                .and_then(|step| stretch.stretch.steps.get(step))
-                .map_or(0.0, |step| step.mean);
+            let mean = mark.level.unwrap_or_else(|| {
+                in_force
+                    .and_then(|step| stretch.stretch.steps.get(step))
+                    .map_or(0.0, |step| step.mean)
+            });
             let order = match at {
                 MarkAt::Carried(order) => *order,
                 MarkAt::Held(position) => model.universe.len() - 1 - position,

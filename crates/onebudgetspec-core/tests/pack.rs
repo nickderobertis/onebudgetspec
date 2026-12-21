@@ -880,3 +880,144 @@ fn a_regression_keeps_its_opening_however_many_later_steps_make_it_worse() {
         assert_eq!(judged(&closed).suspects, judged(&open).suspects);
     }
 }
+
+/// That two readers give a budget's newest stretch the same regressions and baseline: what a
+/// history judges by when a compact one no longer holds its older steps and stretches whole.
+fn assert_same_newest(left: &BudgetHistory, right: &BudgetHistory) {
+    let newest = |budget: &BudgetHistory| {
+        let mut only = budget.clone();
+        only.stretches = only.stretches.split_off(only.stretches.len() - 1);
+        only
+    };
+    assert_same_judgement(&newest(left), &newest(right));
+}
+
+/// What a budget's carried history in `file` holds, held to its bounds: at most 13 steps and
+/// 10 limit changes beside the loosest and those its steps name, the rest counted, given the
+/// limit changes and changes of what is measured there were before the oldest run held.
+fn assert_bounded(file: &HistoryPack, id: &str, limits_before: usize, remeasured_before: usize) {
+    let counts = file.carried("budgets.yaml", id).unwrap();
+    assert!(counts.steps <= 13 && counts.limits <= 10, "{counts:?}");
+    let kept = counts.limits + usize::from(counts.loosest) + counts.accepted;
+    assert_eq!(counts.left_out.limits as usize, limits_before - kept, "{counts:?}");
+    assert_eq!(
+        counts.left_out.remeasured as usize,
+        remeasured_before - counts.remeasured,
+        "{counts:?}"
+    );
+}
+
+/// How many of `events` are at a commit before `before`.
+fn before(events: &[Event], before: usize) -> usize {
+    events
+        .iter()
+        .filter(|event| match event {
+            Event::Limit { at, .. } | Event::Unit { at, .. } => *at < before,
+            _ => false,
+        })
+        .count()
+}
+
+#[test]
+fn what_a_file_keeps_of_limits_and_measurements_stays_bounded_and_the_judgement_does_not_change() {
+    let defaults = AnalysisSettings::default();
+    // 30 loosenings after it opened, the loosest the first, none holding its level, then one
+    // that does.
+    let mut loosened = shaped("loosened", 340, |at| if at < 40 { 100.0 } else { 130.0 });
+    loosened.threshold = 120.0;
+    loosened.events.push(Event::Limit { at: 50, threshold: 128.0 });
+    for turn in 0..29 {
+        loosened.events.push(Event::Limit { at: 53 + 6 * turn, threshold: 110.0 });
+        loosened.events.push(Event::Limit {
+            at: 56 + 6 * turn,
+            threshold: 111.0 + 0.1 * real(turn),
+        });
+    }
+    loosened.events.push(Event::Limit { at: 320, threshold: 110.0 });
+    loosened.events.push(Event::Limit { at: 325, threshold: 140.0 });
+    let mut scenario = Scenario::new(61, 340);
+    scenario.budgets.push(loosened.clone());
+    let generated = scenario.generate();
+    let files = files_at(&generated, 20, &[310, 340]);
+    let history = alike(&generated, 310, &files[0], &defaults);
+    assert_same_newest(only(&history), only(&every_run(&generated, 310, &defaults)));
+    let open = regressions(only(&history)).last().copied().cloned().unwrap();
+    assert!(open.is_open(), "{open:?}");
+    assert_eq!(judged(&open).suspects, vec![sha(&generated, 40)]);
+    assert!(files[0].carried("budgets.yaml", "loosened").unwrap().loosest);
+    assert_bounded(&files[0], "loosened", before(&loosened.events, 110), 0);
+    let history = alike(&generated, 340, &files[1], &defaults);
+    assert_same_newest(only(&history), only(&every_run(&generated, 340, &defaults)));
+    let taken = regressions(only(&history)).last().copied().cloned().unwrap();
+    assert_eq!(taken.state, RegressionState::Accepted);
+    assert_eq!(judged(&taken).closed_by, vec![sha(&generated, 325)]);
+    assert_eq!(judged(&taken).limit, Some((110.0, 140.0)));
+    assert_eq!(taken.opened_at, open.opened_at);
+
+    // Accepted by a loosening, then 30 limit changes inside the same step.
+    let mut accepted = shaped("accepted", 330, |at| if at < 40 { 100.0 } else { 130.0 });
+    accepted.threshold = 120.0;
+    accepted.events.push(Event::Limit { at: 50, threshold: 140.0 });
+    for turn in 0..30 {
+        let threshold = if turn % 2 == 0 { 145.0 } else { 150.0 };
+        accepted.events.push(Event::Limit { at: 53 + 3 * turn, threshold });
+    }
+    let mut scenario = Scenario::new(63, 330);
+    scenario.budgets.push(accepted.clone());
+    let generated = scenario.generate();
+    let [file] = files_at(&generated, 20, &[330]).try_into().unwrap();
+    let history = alike(&generated, 330, &file, &defaults);
+    assert_same_newest(only(&history), only(&every_run(&generated, 330, &defaults)));
+    let taken = regressions(only(&history)).last().copied().cloned().unwrap();
+    assert_eq!(taken.state, RegressionState::Accepted);
+    assert_eq!(judged(&taken).closed_by, vec![sha(&generated, 50)]);
+    assert_eq!(judged(&taken).limit, Some((120.0, 140.0)));
+    assert_bounded(&file, "accepted", before(&accepted.events, 130), 0);
+
+    // Opened only after steps no longer held, with a loosening among them that came before
+    // the opening and so accepts nothing.
+    let gap_levels: Vec<f64> = std::iter::repeat_n(100.0, 20)
+        .chain((0..30).map(|at| 100.0 - 2.6 * real(at) / 30.0))
+        .chain(std::iter::repeat_n(97.4, 20))
+        .chain(std::iter::repeat_n(100.6, 15))
+        .chain(std::iter::repeat_n(97.4, 15))
+        .chain(std::iter::repeat_n(100.6, 15))
+        .chain(std::iter::repeat_n(104.2, 15))
+        .chain(rising(104.2, 1.04, 11, 15))
+        .collect();
+    let mut gapped = shaped("gapped", 495, |at| gap_levels.get(at).copied().unwrap_or(*gap_levels.last().unwrap()));
+    gapped.threshold = 103.0;
+    gapped.events.push(Event::Limit { at: 92, threshold: 105.0 });
+    let mut scenario = Scenario::new(65, 495);
+    scenario.budgets.push(gapped.clone());
+    let generated = scenario.generate();
+    let [file] = files_at(&generated, 20, &[495]).try_into().unwrap();
+    let history = alike(&generated, 495, &file, &defaults);
+    assert_same_newest(only(&history), only(&every_run(&generated, 495, &defaults)));
+    let open = regressions(only(&history)).last().copied().cloned().unwrap();
+    assert!(open.is_open(), "{open:?}");
+    assert_eq!(judged(&open).suspects, vec![sha(&generated, 115)]);
+    let counts = file.carried("budgets.yaml", "gapped").unwrap();
+    assert_eq!(counts.steps, 13);
+    assert!(counts.left_out.steps >= 3, "{counts:?}");
+    assert_bounded(&file, "gapped", before(&gapped.events, 295), 0);
+
+    // The unit changes 30 times.
+    let mut changing = shaped("changing", 330, |at| if at < 20 { 100.0 } else { 106.0 });
+    for turn in 0..30 {
+        changing.events.push(if turn % 2 == 0 {
+            Event::Unit { at: 40 + 8 * turn, unit: "ms".into(), factor: 1000.0 }
+        } else {
+            Event::Unit { at: 40 + 8 * turn, unit: "s".into(), factor: 1.0 }
+        });
+    }
+    let mut scenario = Scenario::new(67, 330);
+    scenario.budgets.push(changing.clone());
+    let generated = scenario.generate();
+    let [file] = files_at(&generated, 20, &[330]).try_into().unwrap();
+    let history = alike(&generated, 330, &file, &defaults);
+    let truth = every_run(&generated, 330, &defaults);
+    assert_same_newest(only(&history), only(&truth));
+    assert_eq!(only(&history).newest().unwrap().remeasured.as_ref().unwrap().at, generated.commit(272).committed_at);
+    assert_bounded(&file, "changing", 0, before(&changing.events, 130));
+}
