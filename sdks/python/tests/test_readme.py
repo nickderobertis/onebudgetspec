@@ -10,6 +10,7 @@ for every history question but the one it says takes none.
 
 import inspect
 import re
+import subprocess
 from collections.abc import Callable
 from pathlib import Path
 from typing import NamedTuple
@@ -117,7 +118,9 @@ def test_every_python_call_the_root_readme_lists_has_the_parameters_it_states() 
     assert _held(_root_calls(), lambda name: {"save_results"} if name == "check" else set()) >= 7
 
 
-def test_every_call_this_sdk_s_readme_lists_has_the_parameters_it_states() -> None:
+def test_every_call_this_sdk_s_readme_lists_has_the_parameters_it_states(
+    built_binary: Path,
+) -> None:
     """Every history question, with ``refresh`` stated once for all but the one named."""
     stated = re.search(
         r"`refresh=False` \(look for\s+newer results first; not `(\w+)`\)", _sdk_readme()
@@ -128,15 +131,18 @@ def test_every_call_this_sdk_s_readme_lists_has_the_parameters_it_states() -> No
     assert "refresh" not in inspect.signature(onebudgetspec_sdk.history_refresh).parameters
     calls = _sdk_calls()
     names = {call.name for call in calls}
-    assert {
-        "history_list",
-        "history_tree",
-        "history_budget",
-        "history_shifts",
-        "history_change",
-        "history_export",
-        "history_refresh",
-    } <= names
+    # A history call for each question the binary asks, each one listed.
+    asked = subprocess.run(
+        [built_binary, "history", "--help"], capture_output=True, text=True, check=True
+    ).stdout
+    verbs = {
+        line.split()[0]
+        for line in asked.split("Commands:")[1].split("\n\n")[0].splitlines()
+        if line.strip() and line.split()[0] != "help"
+    }
+    exported = {name for name in onebudgetspec_sdk.__all__ if name.startswith("history_")}
+    assert exported == {f"history_{verb}" for verb in verbs}
+    assert exported <= names
     assert (
         _held(
             calls,

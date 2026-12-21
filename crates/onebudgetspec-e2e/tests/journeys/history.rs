@@ -18,7 +18,7 @@ use onebudgetspec_e2e::history::{
 };
 use serde_json::{Value, json};
 
-use crate::common::{Run, run_in, validate};
+use crate::common::{Run, history_verbs, run_in, validate};
 
 fn files(directory: &Path) -> Vec<(PathBuf, Vec<u8>)> {
     let mut found = Vec::new();
@@ -925,7 +925,7 @@ fn a_blank_repository_reference_or_commit_is_refused_naming_it() {
     };
     let out = fixture.path().join("blank-export");
     let out_text = out.to_string_lossy().into_owned();
-    for question in [
+    let blank_units = [
         vec!["history", "list", "--unit", ""],
         vec!["history", "list", "--unit", WIDGETS, "--unit", " "],
         vec!["history", "tree", "--unit", ""],
@@ -933,7 +933,16 @@ fn a_blank_repository_reference_or_commit_is_refused_naming_it() {
         vec!["history", "shifts", "--unit", ""],
         vec!["history", "change", "pull/7", "--unit", ""],
         vec!["history", "export", "--out", &out_text, "--unit", ""],
-    ] {
+    ];
+    // Every question that takes a unit, which is every one but `refresh`, whose own refusal
+    // is the text it prints.
+    let mut asked_each: std::collections::BTreeSet<String> = blank_units
+        .iter()
+        .map(|question| question[1].to_owned())
+        .collect();
+    asked_each.insert("refresh".into());
+    assert_eq!(asked_each, history_verbs());
+    for question in blank_units {
         let run = asked(&[&question[..], &["--json"]].concat());
         refused(&run, "a unit names an empty repository");
     }

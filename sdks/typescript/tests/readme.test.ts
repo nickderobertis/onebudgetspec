@@ -23,7 +23,8 @@ import type {
   RecordOptions,
   ValidateOptions,
 } from "../src/index.ts";
-import { ROOT } from "./helpers.ts";
+import * as sdk from "../src/index.ts";
+import { ROOT, runCli } from "./helpers.ts";
 
 type Keys<T> = Record<keyof Required<T>, true>;
 
@@ -250,4 +251,22 @@ test("every call this SDK's README lists names its options type's every key", ()
       keys: Object.keys(typed[name] ?? {}).toSorted(),
     });
   }
+});
+
+test("there is one history call for each question the binary asks, and the README lists each", () => {
+  const asked = runCli(["history", "--help"], ROOT);
+  expect(asked.status).toBe(0);
+  const commands = asked.stdout.split("Commands:")[1]?.split(/\r?\n\r?\n/)[0] ?? "";
+  const verbs = commands
+    .split(/\r?\n/)
+    .map((line) => line.trim().split(/\s+/)[0] ?? "")
+    .filter((verb) => verb !== "" && verb !== "help");
+  expect(verbs.length).toBeGreaterThan(0);
+  const calls = verbs.map((verb) => `history${verb[0]?.toUpperCase()}${verb.slice(1)}`).toSorted();
+  const exported = Object.entries(sdk)
+    .filter(([name, value]) => name.startsWith("history") && typeof value === "function")
+    .map(([name]) => name)
+    .toSorted();
+  expect(exported).toEqual(calls);
+  expect(Object.keys(HISTORY).toSorted()).toEqual(calls);
 });

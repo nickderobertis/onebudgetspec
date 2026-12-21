@@ -31,7 +31,7 @@ use onebudgetspec_e2e::history::{
 };
 use serde_json::{Value, json};
 
-use crate::common::{Run, run_in};
+use crate::common::{Run, history_verbs, run_in};
 
 fn refresh(setup: &Setup, args: &[&str]) -> Run {
     let environment = setup.environment();
@@ -1202,7 +1202,7 @@ fn a_filled_cache_answers_every_question_asking_nothing_from_any_program() {
     let out = out.to_string_lossy();
     let change = format!("{WIDGETS}:pull/7:{PULL_HEAD}");
     let window = ["--since", "2026-01-01", "--until", "2026-01-04"];
-    for question in [
+    let questions = [
         vec!["history", "list"],
         vec!["history", "tree", "--unit", WIDGETS],
         vec!["history", "budget", "build-seconds", "--unit", WIDGETS],
@@ -1212,7 +1212,16 @@ fn a_filled_cache_answers_every_question_asking_nothing_from_any_program() {
         ],
         vec!["history", "export", "--out", &out, "--change", &change],
         vec!["config", "show", "--unit", WIDGETS],
-    ] {
+    ];
+    // Every history question but `refresh`, whose asking is the point.
+    let mut asked_each: std::collections::BTreeSet<String> = questions
+        .iter()
+        .filter(|question| question[0] == "history")
+        .map(|question| question[1].to_owned())
+        .collect();
+    asked_each.insert("refresh".into());
+    assert_eq!(asked_each, history_verbs());
+    for question in questions {
         let mut args = question.clone();
         if question[0] == "history" && !["change", "export"].contains(&question[1]) {
             args.extend(window);
