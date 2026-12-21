@@ -392,10 +392,11 @@ impl CommitDoc {
 /// oldest run completed.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct Summary {
-    /// The SHA-256 of the compact history file it was worked out from, so a summary beside
-    /// another file, or a damaged one, is worked out again.
+    /// The SHA-256 of the compact history file it was worked out from and of what it says of
+    /// it ([`Summary::sealed`]), so a summary beside another file, or one whose contents were
+    /// damaged, is worked out again.
     #[serde(default)]
-    pack_sha256: Option<String>,
+    seal: Option<String>,
     runs: Vec<String>,
     commits: Vec<String>,
     newest: Option<String>,
@@ -424,6 +425,31 @@ impl StoredCommits {
             distinct_names(stored.commits.iter().map(|commit| commit.sha.as_str()))
         })
     }
+}
+
+impl Summary {
+    /// The seal of this summary of the compact history file whose SHA-256 is `pack_sha256`.
+    fn sealed(&self, pack_sha256: &str) -> String {
+        let said = serde_json::to_vec(&(
+            pack_sha256,
+            &self.runs,
+            &self.commits,
+            &self.newest,
+            &self.oldest_completed,
+        ))
+        .unwrap_or_default();
+        sha256_hex(&said)
+    }
+}
+
+/// The SHA-256 of `bytes`, in lowercase hex.
+fn sha256_hex(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .fold(String::new(), |mut hex, byte| {
+            let _ = write!(hex, "{byte:02x}");
+            hex
+        })
 }
 
 /// The changes asked about that have no result yet.
@@ -739,19 +765,16 @@ impl Reader<'_> {
     /// What compact history entry `key` covers, from beside it, else worked out from it.
     fn summary(&self, key: &str, bundle: &Bundle) -> Result<Summary, HistoryError> {
         let summary_key = self.key("summary", key);
-        let pack_sha256 = bundle.file(PACK_FILE).map(|bytes| {
-            Sha256::digest(bytes)
-                .iter()
-                .fold(String::new(), |mut hex, byte| {
-                    let _ = write!(hex, "{byte:02x}");
-                    hex
-                })
-        });
+        let pack_sha256 = bundle.file(PACK_FILE).map(sha256_hex);
         if let Some(summary) = self
             .cache()
             .get(&summary_key)?
             .and_then(|bytes| serde_json::from_slice::<Summary>(&bytes).ok())
-            .filter(|summary| pack_sha256.is_some() && summary.pack_sha256 == pack_sha256)
+            .filter(|summary| {
+                pack_sha256
+                    .as_deref()
+                    .is_some_and(|pack| summary.seal.as_deref() == Some(&*summary.sealed(pack)))
+            })
         {
             return Ok(summary);
         }
@@ -761,7 +784,7 @@ impl Reader<'_> {
             .map(|pack| {
                 let commits = pack.commits();
                 Summary {
-                    pack_sha256: pack_sha256.clone(),
+                    seal: None,
                     runs: pack
                         .runs()
                         .iter()
@@ -782,6 +805,10 @@ impl Reader<'_> {
                 }
             })
             .unwrap_or_default();
+        let summary = Summary {
+            seal: pack_sha256.as_deref().map(|pack| summary.sealed(pack)),
+            ..summary
+        };
         self.put_json(&summary_key, &summary)?;
         Ok(summary)
     }
@@ -1052,7 +1079,7 @@ impl Reader<'_> {
             }
             Sources::Folder { files, commits } => files
                 .iter()
-                .map(|(name, _)| format!("file {name}"))
+                .map(|(name, bytes)| format!("file {name} {}", sha256_hex(bytes)))
                 .chain(std::iter::once(commits_mark(commits)))
                 .collect(),
             Sources::Nothing => Vec::new(),

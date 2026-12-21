@@ -1335,12 +1335,11 @@ fn a_stored_listing_summary_or_derived_file_that_reads_but_does_not_hold_togethe
     let held = history::held(&store, &unit).unwrap();
     let spent = store.spent();
 
-    // A summary beside another compact history, here one covering nothing, is worked out
-    // again from the entry held, asking nothing.
+    // A summary whose contents were damaged, its seal kept, here to cover nothing, is
+    // worked out again from the entry held, asking nothing.
     let summary_key = "v1/summary/owner/repo/only";
     let summary = memory.value(summary_key);
     memory.alter(summary_key, |summary| {
-        summary["pack_sha256"] = serde_json::json!("0".repeat(64));
         summary["runs"] = serde_json::json!([]);
         summary["commits"] = serde_json::json!([]);
     });
@@ -1376,6 +1375,45 @@ fn a_stored_listing_summary_or_derived_file_that_reads_but_does_not_hold_togethe
         2,
         "the refresh's listing and this one alone"
     );
+}
+
+#[test]
+fn a_folder_run_replaced_under_its_own_name_is_read_anew() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut scenario = Scenario::new(41, 3);
+    scenario.budgets.push(BudgetScenario::new("b", 5.0, 1.0));
+    let generated = scenario.generate();
+    let folder = dir.path().join("runs");
+    fs::create_dir_all(&folder).unwrap();
+    for (at, run) in generated.runs.iter().enumerate() {
+        fs::write(
+            folder.join(format!("{at}.json")),
+            serde_json::to_vec(run).unwrap(),
+        )
+        .unwrap();
+    }
+    let provider = || OnlyRuns {
+        results: Results {
+            entries: Vec::new(),
+        },
+        commits: generated.base.commits.clone(),
+    };
+    let store = Store::new(provider(), Memory::default());
+    let unit = Unit::new("owner/repo").measured(Measurements::Folder {
+        path: folder.clone(),
+    });
+    let before = history::held(&store, &unit).unwrap();
+
+    // The run of 0.json is saved again with another reading, under the same name.
+    let mut run = serde_json::to_value(&generated.runs[0]).unwrap();
+    let actual = run["results"]["results"][0]["actual"].as_f64().unwrap();
+    run["results"]["results"][0]["actual"] = serde_json::json!(actual + 100.0);
+    fs::write(folder.join("0.json"), serde_json::to_vec(&run).unwrap()).unwrap();
+
+    let after = history::held(&store, &unit).unwrap();
+    assert_ne!(after, before, "the replaced run is read");
+    let fresh = Store::new(provider(), Memory::default());
+    assert_eq!(after, history::held(&fresh, &unit).unwrap());
 }
 
 #[test]
