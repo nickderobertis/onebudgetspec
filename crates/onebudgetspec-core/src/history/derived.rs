@@ -12,10 +12,11 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 use super::pack::Dropped;
+use super::rows::{BudgetRow, budget_row, rank};
 use super::{
     AnalysisSettings, Base, CarriedCounts, Commit, HISTORY_COMMITS, History, HistoryPack, Judged,
-    Reach, Read, Reading, Rejected, SampleRange, SavedRuns, Taken, judge_held, readings, replays,
-    same_measurement, side_by_side, window,
+    Reach, Read, Reading, Rejected, SampleRange, SavedRuns, Taken, Window, judge_each, judge_held,
+    readings, replays, same_measurement, side_by_side, window,
 };
 use crate::ListedBudget;
 use crate::measured::SavedAnalysis;
@@ -333,21 +334,9 @@ impl Held {
         let mut newest_catalog: HashSet<(&str, &str)> = HashSet::new();
         let newest = positions.last().copied();
         for budget in &self.budgets {
-            let kept: Vec<Read<'_>> = budget
-                .reads
-                .iter()
-                .filter(|read| Some(read.position) != own)
-                .filter(|read| landed.is_none_or(|landed| read.position > landed))
-                .map(|read| {
-                    let (declared, extras) = &budget.versions[read.version];
-                    Read {
-                        position: read.position,
-                        budget: declared,
-                        extras: std::borrow::Cow::Borrowed(extras),
-                        taken: read.taken(),
-                    }
-                })
-                .collect();
+            let kept = budget.reads_where(|position| {
+                Some(position) != own && landed.is_none_or(|landed| position > landed)
+            });
             if kept.is_empty() {
                 continue;
             }
@@ -369,6 +358,59 @@ impl Held {
             self.rejected.clone(),
             current,
         )
+    }
+
+    /// The rows [`overview`](super::overview) gives over [`Held::analyse`]'s history, ranked,
+    /// each budget's history worked out and dropped in turn rather than held all at once.
+    pub(super) fn rows(
+        &self,
+        settings: &AnalysisSettings,
+        unit: &str,
+        window: &Window,
+    ) -> Vec<BudgetRow> {
+        let newest = self.positions.last().copied();
+        let budgets: Vec<&HeldBudget> = self
+            .budgets
+            .iter()
+            .filter(|budget| !budget.reads.is_empty())
+            .collect();
+        let newest_catalog = newest.map(|newest| {
+            budgets
+                .iter()
+                .filter(|budget| budget.reads.last().map(|read| read.position) == Some(newest))
+                .map(|budget| (budget.file.as_str(), budget.id.as_str()))
+                .collect()
+        });
+        let judged = Judged {
+            base: &self.base,
+            settings,
+            reach: self.reach,
+            positions: &self.positions,
+            newest_catalog,
+            pack: self.pack.as_ref(),
+        };
+        let mut rows: Vec<BudgetRow> = judge_each(
+            &judged,
+            budgets,
+            None,
+            |budget| {
+                (
+                    (budget.file.as_str(), budget.id.as_str()),
+                    budget.reads_where(|_| true),
+                )
+            },
+            |history| {
+                history
+                    .declared()
+                    .then(|| budget_row(settings, &history, unit, window))
+                    .flatten()
+            },
+        )
+        .into_iter()
+        .flatten()
+        .collect();
+        rank(&mut rows);
+        rows
     }
 
     /// The derived file: this, and the names of what it was built from.
@@ -491,17 +533,31 @@ impl Held {
 }
 
 impl HeldBudget {
+    /// Its reads at the positions `keep` keeps, oldest first, as the analysis reads them.
+    fn reads_where(&self, keep: impl Fn(usize) -> bool) -> Vec<Read<'_>> {
+        self.reads
+            .iter()
+            .filter(|read| keep(read.position))
+            .map(|read| {
+                let (declared, extras) = &self.versions[read.version];
+                Read {
+                    position: read.position,
+                    budget: declared,
+                    extras: std::borrow::Cow::Borrowed(extras),
+                    taken: read.taken(),
+                }
+            })
+            .collect()
+    }
+
     /// The budget `doc` and its encoded readings `section` describe, of a history of
     /// `count` commits whose runs are at `held_positions`, when it holds together.
     fn read(
-        mut doc: BudgetDoc,
+        doc: BudgetDoc,
         section: &[u8],
         count: usize,
         held_positions: &HashSet<usize>,
     ) -> Option<Self> {
-        let mut encoded = DerivedFile::readings(&doc, section)?;
-        encoded.append(&mut doc.reads);
-        doc.reads = encoded;
         {
             let versions: Vec<(ListedBudget, BudgetExtras)> = doc
                 .versions
@@ -513,11 +569,22 @@ impl HeldBudget {
                     Some((declared, extras))
                 })
                 .collect::<Option<_>>()?;
-            let reads: Option<Vec<HeldRead>> = doc
-                .reads
-                .into_iter()
-                .map(|read| read.held(versions.len(), count))
-                .collect();
+            // Each encoded reading is checked as it is decoded, then those the header holds.
+            let encoded = doc.encoded.unwrap_or(0);
+            let reads: Option<Vec<HeldRead>> = DerivedFile::decoded(encoded, section)
+                .and_then(|decoded| {
+                    let mut reads = Vec::with_capacity(encoded + doc.reads.len());
+                    for read in decoded {
+                        reads.push(read?.held(versions.len(), count)?);
+                    }
+                    Some(reads)
+                })
+                .and_then(|mut reads| {
+                    for read in doc.reads {
+                        reads.push(read.held(versions.len(), count)?);
+                    }
+                    Some(reads)
+                });
             let own = versions
                 .iter()
                 .all(|(declared, _)| declared.file == doc.file && declared.id == doc.id);
@@ -795,18 +862,42 @@ impl DerivedFile {
     }
 
     /// The `encoded` readings `section` holds of `budget`, and nothing else.
+    #[cfg(any(test, feature = "testing"))]
     fn readings(budget: &BudgetDoc, section: &[u8]) -> Option<Vec<ReadDoc>> {
         let count = budget.encoded.unwrap_or(0);
-        let mut cursor = Cursor(section);
+        let mut reads = Vec::with_capacity(count + budget.reads.len());
+        for read in Self::decoded(count, section)? {
+            reads.push(read?);
+        }
+        Some(reads)
+    }
+
+    /// Each of the `count` readings `section` holds, decoded in turn, `None` for one that
+    /// does not decode and, after the last, for bytes left over; `None` at once for a
+    /// count the section cannot hold.
+    fn decoded(count: usize, section: &[u8]) -> Option<impl Iterator<Item = Option<ReadDoc>>> {
         // Every reading takes at least 3 bytes, so no count claims more than are there.
         if count > section.len() / 3 {
             return None;
         }
-        let mut reads = Vec::with_capacity(count + budget.reads.len());
-        for _ in 0..count {
-            reads.push(ReadDoc::read(&mut cursor)?);
-        }
-        cursor.0.is_empty().then_some(reads)
+        let mut cursor = Cursor(section);
+        let mut left = count;
+        Some(std::iter::from_fn(move || {
+            if left == 0 {
+                // Past the last reading: nothing more, or one `None` for bytes left over.
+                return (!cursor.0.is_empty()).then(|| {
+                    cursor.0 = &[];
+                    None
+                });
+            }
+            left -= 1;
+            let read = ReadDoc::read(&mut cursor);
+            if read.is_none() {
+                left = 0;
+                cursor.0 = &[];
+            }
+            Some(read)
+        }))
     }
 }
 

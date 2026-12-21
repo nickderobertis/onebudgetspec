@@ -37,9 +37,9 @@ use super::documents::{
     IndexRemoved, IndexRow, ListedUnit, Shift, ShiftsUnit, TreeChild, TreeKind,
 };
 use super::{
-    Baseline, BudgetHistory, BudgetRow, BudgetState, ChangeKind, ChangeQuery, Commit,
+    Baseline, BudgetHistory, BudgetRow, BudgetState, ChangeKind, ChangeQuery, Commit, Dropped,
     EarlierLeftOut, Found, Held, History, HistoryChange, HistoryError, HistorySetup, Reach,
-    RegressionState, Store, Stretch, Suspects, Totals, Unit, Window, between, held,
+    RegressionState, Rejected, Store, Stretch, Suspects, Totals, Unit, Window, between, held,
     held_branch_head, held_change_result, overview, refresh, refreshed_at, row, totals,
 };
 use crate::Direction;
@@ -143,28 +143,23 @@ impl<'a> Reader<'a> {
 
     /// Every one of `units`, loaded side by side.
     fn load_all(&self, units: &[Unit]) -> Result<Vec<Loaded>, QueryError> {
-        std::thread::scope(|scope| {
-            let loading: Vec<_> = units
-                .iter()
-                .map(|unit| {
-                    let started =
-                        std::thread::Builder::new().spawn_scoped(scope, move || self.load(unit));
-                    (unit, started)
-                })
-                .collect();
-            loading
-                .into_iter()
-                .map(|(unit, started)| match started {
-                    Ok(handle) => handle.join().unwrap_or_else(|_| {
-                        Err(QueryError::Invalid(
-                            "a repository's history could not be read".into(),
-                        ))
-                    }),
-                    // No thread could be started: this repository is read here instead.
-                    Err(_) => self.load(unit),
-                })
-                .collect()
-        })
+        each_unit(units, |unit| self.load(unit))
+    }
+
+    /// The rows of `unit` over `window`, ranked, and what a list says of it beside them.
+    /// Each budget's history is dropped once its row is worked out, and what the cache held
+    /// once every row is, so a large repository is never held whole beside the others.
+    fn load_rows(
+        &self,
+        unit: &Unit,
+        window: &Window,
+    ) -> Result<(Summary, Vec<BudgetRow>), QueryError> {
+        let held = held(self.store, unit)?;
+        let analysis = self.analysis_of(&held)?;
+        let rows = held.rows(&analysis.values(), &unit.repository, window);
+        let summary = Summary::new(unit, &held, analysis, refreshed_at(self.store, unit)?);
+        release(held);
+        Ok((summary, rows))
     }
 
     /// The settings `held`'s repository is judged by: its newest saved run's.
@@ -188,6 +183,35 @@ impl<'a> Reader<'a> {
     }
 }
 
+/// `work` of every one of `units`, side by side, in their order.
+fn each_unit<R: Send>(
+    units: &[Unit],
+    work: impl Fn(&Unit) -> Result<R, QueryError> + Sync,
+) -> Result<Vec<R>, QueryError> {
+    let work = &work;
+    std::thread::scope(|scope| {
+        let loading: Vec<_> = units
+            .iter()
+            .map(|unit| {
+                let started = std::thread::Builder::new().spawn_scoped(scope, move || work(unit));
+                (unit, started)
+            })
+            .collect();
+        loading
+            .into_iter()
+            .map(|(unit, started)| match started {
+                Ok(handle) => handle.join().unwrap_or_else(|_| {
+                    Err(QueryError::Invalid(
+                        "a repository's history could not be read".into(),
+                    ))
+                }),
+                // No thread could be started: this repository is read here instead.
+                Err(_) => work(unit),
+            })
+            .collect()
+    })
+}
+
 /// A repository's history as the cache holds it, judged.
 struct Loaded {
     unit: Unit,
@@ -195,6 +219,47 @@ struct Loaded {
     analysis: Analysis,
     history: History,
     refreshed_at: Option<DateTime<Utc>>,
+}
+
+impl Loaded {
+    fn summary(&self) -> Summary {
+        Summary::new(
+            &self.unit,
+            &self.held,
+            self.analysis.clone(),
+            self.refreshed_at,
+        )
+    }
+}
+
+/// What a list says of a repository beside its rows.
+struct Summary {
+    unit: Unit,
+    analysis: Analysis,
+    refreshed_at: Option<DateTime<Utc>>,
+    runs: u32,
+    limited: bool,
+    rejected: Vec<Rejected>,
+    dropped: Option<Dropped>,
+}
+
+impl Summary {
+    fn new(
+        unit: &Unit,
+        held: &Held,
+        analysis: Analysis,
+        refreshed_at: Option<DateTime<Utc>>,
+    ) -> Self {
+        Self {
+            unit: unit.clone(),
+            analysis,
+            refreshed_at,
+            runs: u32::try_from(held.commits().len()).unwrap_or(u32::MAX),
+            limited: held.reach == Reach::Limited,
+            rejected: held.rejected.clone(),
+            dropped: held.dropped,
+        }
+    }
 }
 
 /// How rows are ordered.
@@ -518,30 +583,30 @@ fn label(repository: &str) -> String {
     }
 }
 
-fn listed_unit(loaded: &Loaded, totals: Totals) -> ListedUnit {
+fn listed_unit(summary: &Summary, totals: Totals) -> ListedUnit {
     ListedUnit {
-        unit: loaded.unit.repository.clone(),
-        label: label(&loaded.unit.repository),
-        refreshed_at: loaded.refreshed_at,
-        runs: u32::try_from(loaded.held.commits().len()).unwrap_or(u32::MAX),
-        limited: loaded.held.reach == Reach::Limited,
-        analysis: loaded.analysis.clone(),
+        unit: summary.unit.repository.clone(),
+        label: label(&summary.unit.repository),
+        refreshed_at: summary.refreshed_at,
+        runs: summary.runs,
+        limited: summary.limited,
+        analysis: summary.analysis.clone(),
         totals,
     }
 }
 
 /// Each saved run left out and why, and what each compact file left out for size.
-fn notes(loaded: &[Loaded]) -> Vec<String> {
+fn notes(summaries: &[Summary]) -> Vec<String> {
     let mut notes = Vec::new();
-    for loaded in loaded {
-        let unit = &loaded.unit.repository;
-        for rejected in &loaded.history.rejected {
+    for summary in summaries {
+        let unit = &summary.unit.repository;
+        for rejected in &summary.rejected {
             notes.push(format!(
                 "{unit}: left out {}: {}",
                 rejected.name, rejected.reason
             ));
         }
-        if let Some(dropped) = loaded.history.dropped.filter(|dropped| !dropped.is_empty()) {
+        if let Some(dropped) = summary.dropped.filter(|dropped| !dropped.is_empty()) {
             let mut parts = Vec::new();
             let count = |count: u32, one: &str, many: &str| {
                 format!("{count} {}", if count == 1 { one } else { many })
@@ -644,25 +709,25 @@ fn page<T>(
 pub fn list(reader: &Reader<'_>, query: &ListQuery) -> Result<HistoryList, QueryError> {
     let units = reader.units(&query.units)?;
     reader.refreshed(&units, query.refresh)?;
-    let loaded = reader.load_all(&units)?;
     let window = window_of(query.since, query.until)?;
+    let loaded = each_unit(&units, |unit| reader.load_rows(unit, &window))?;
     let mut rows = Vec::new();
     let mut listed = Vec::new();
-    for loaded in &loaded {
-        let kept: Vec<BudgetRow> = overview(&loaded.history, &loaded.unit.repository, &window)
-            .rows
+    let mut summaries = Vec::new();
+    for (summary, unit_rows) in loaded {
+        let kept: Vec<BudgetRow> = unit_rows
             .into_iter()
             .filter(|row| query.filter.keeps(row))
             .collect();
-        listed.push(listed_unit(loaded, totals(&kept)));
+        listed.push(listed_unit(&summary, totals(&kept)));
+        summaries.push(summary);
         rows.extend(kept);
     }
     let all = totals(&rows);
     rows.retain(|row| query.states.is_empty() || query.states.contains(&row.state));
     rows.sort_by(|left, right| compare(query.sort, left, right));
     let (rows, next_cursor) = page(rows, query.limit, query.cursor)?;
-    let notes = notes(&loaded);
-    release(loaded);
+    let notes = notes(&summaries);
     Ok(HistoryList {
         schema_version: SCHEMA_VERSION,
         observed_at: Utc::now(),
@@ -1280,7 +1345,7 @@ pub fn export(reader: &Reader<'_>, query: &ExportQuery) -> Result<HistoryIndex, 
     for loaded in &loaded {
         let repository = &loaded.unit.repository;
         let overview = overview(&loaded.history, repository, &window);
-        listed.push(listed_unit(loaded, overview.totals));
+        listed.push(listed_unit(&loaded.summary(), overview.totals));
         for row in overview.rows {
             let changes = loaded
                 .history
@@ -1331,7 +1396,7 @@ pub fn export(reader: &Reader<'_>, query: &ExportQuery) -> Result<HistoryIndex, 
         totals: totals(&all),
         rows,
         next_cursor: None,
-        notes: notes(&loaded),
+        notes: notes(&loaded.iter().map(Loaded::summary).collect::<Vec<_>>()),
         removed,
         exported_changes: changes_written
             .iter()

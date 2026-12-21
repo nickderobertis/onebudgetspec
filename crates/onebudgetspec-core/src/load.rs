@@ -13,9 +13,9 @@ use crate::model::{
     Measure, RESERVED_CONDITION_NAMES, SCHEMA_VERSION, UNIT_PATTERN,
 };
 
-static ID: LazyLock<Regex> = LazyLock::new(|| compile(ID_PATTERN));
+pub(crate) static ID: LazyLock<Regex> = LazyLock::new(|| compile(ID_PATTERN));
 static LABEL: LazyLock<Regex> = LazyLock::new(|| compile(LABEL_PATTERN));
-static UNIT: LazyLock<Regex> = LazyLock::new(|| compile(UNIT_PATTERN));
+pub(crate) static UNIT: LazyLock<Regex> = LazyLock::new(|| compile(UNIT_PATTERN));
 static CONDITION_NAME: LazyLock<Regex> = LazyLock::new(|| compile(CONDITION_NAME_PATTERN));
 
 fn compile(pattern: &str) -> Regex {

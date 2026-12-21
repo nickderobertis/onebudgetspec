@@ -9,7 +9,8 @@
 //! scaling by a power of two is exact, and every rule here is the same at any scale.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::BTreeMap;
+use std::sync::{Mutex, PoisonError};
 
 use super::{
     AnalysisSettings, GRADUAL_EVIDENCE, GRADUAL_MIN_MEASUREMENTS, GRADUAL_SHARE, LARGEST_RATIO,
@@ -414,18 +415,26 @@ impl Rules<'_> {
             return None;
         }
         let sums = self.sums;
-        let total = sums.total(to) - sums.total(from);
-        let gain = |split: usize| {
-            let left = sums.total(split) - sums.total(from);
-            let right = total - left;
-            left * left / real(split - from) + right * right / real(to - split)
-        };
+        let start = sums.total(from);
+        let total = sums.total(to) - start;
+        let first = (from + least).max(self.held_from);
+        if first >= to {
+            return None;
+        }
+        // Every candidate is held one by one, so their sums are consecutive entries, and
+        // the counts on each side, whole numbers far under 2^53, step by exactly 1.
+        let totals = &sums.sum[sums.at(first)..sums.at(to)];
+        let (mut on_left, mut on_right) = (real(first - from), real(to - first));
         let mut best: Option<(usize, f64)> = None;
-        for split in (from + least).max(self.held_from)..to {
-            let between = gain(split);
+        for (split, prefix) in (first..to).zip(totals) {
+            let left = prefix - start;
+            let right = total - left;
+            let between = left * left / on_left + right * right / on_right;
             if best.is_none_or(|(_, most)| between > most) {
                 best = Some((split, between));
             }
+            on_left += 1.0;
+            on_right -= 1.0;
         }
         let (at, _) = best?;
         // A best split nearer the end means the new level is still too young to place.
@@ -616,16 +625,57 @@ pub(super) fn real(count: usize) -> f64 {
 /// The two-sided Student t quantile leaving `outside` in both tails together, with
 /// `freedom` degrees of freedom (at least 1).
 pub(super) fn student(outside: f64, freedom: usize) -> f64 {
-    // Each thread keeps its own: budgets are worked out side by side, and a quantile is
-    // the same wherever it is found.
+    // Budgets are worked out side by side on threads that live for one query, and a quantile
+    // is the same wherever it is found: each is solved once for the process, and each thread
+    // keeps those it asked for in a table by tail, then by freedom.
     thread_local! {
-        static FOUND: RefCell<HashMap<(u64, usize), f64>> = RefCell::default();
+        static FOUND: RefCell<Vec<(u64, Vec<f64>)>> = const { RefCell::new(Vec::new()) };
     }
+    static SOLVED: Mutex<BTreeMap<(u64, usize), f64>> = Mutex::new(BTreeMap::new());
     let freedom = freedom.max(1);
-    let key = (outside.to_bits(), freedom);
-    if let Some(quantile) = FOUND.with_borrow(|found| found.get(&key).copied()) {
+    let tail = outside.to_bits();
+    let known = FOUND.with_borrow(|found| {
+        found
+            .iter()
+            .find(|(bits, _)| *bits == tail)
+            .and_then(|(_, table)| table.get(freedom).copied())
+            .filter(|quantile| !quantile.is_nan())
+    });
+    if let Some(quantile) = known {
         return quantile;
     }
+    let solved = SOLVED
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get(&(tail, freedom))
+        .copied();
+    let quantile = solved.unwrap_or_else(|| {
+        let quantile = solve_student(outside, freedom);
+        SOLVED
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert((tail, freedom), quantile);
+        quantile
+    });
+    FOUND.with_borrow_mut(|found| {
+        let at = found
+            .iter()
+            .position(|(bits, _)| *bits == tail)
+            .unwrap_or_else(|| {
+                found.push((tail, Vec::new()));
+                found.len() - 1
+            });
+        let table = &mut found[at].1;
+        if table.len() <= freedom {
+            table.resize(freedom + 1, f64::NAN);
+        }
+        table[freedom] = quantile;
+    });
+    quantile
+}
+
+/// [`student`]'s quantile, solved.
+fn solve_student(outside: f64, freedom: usize) -> f64 {
     let df = real(freedom);
     // P(|T| > t) = I(df / (df + t^2); df / 2, 1 / 2), solved for t by bisection.
     let (mut low, mut high) = (0.0_f64, 1e9_f64);
@@ -637,9 +687,7 @@ pub(super) fn student(outside: f64, freedom: usize) -> f64 {
             high = middle;
         }
     }
-    let quantile = f64::midpoint(low, high);
-    FOUND.with_borrow_mut(|found| found.insert(key, quantile));
-    quantile
+    f64::midpoint(low, high)
 }
 
 fn ln_gamma(x: f64) -> f64 {

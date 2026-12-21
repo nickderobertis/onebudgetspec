@@ -925,13 +925,49 @@ pub(in crate::history) fn judge_held<'a>(
     rejected: Vec<Rejected>,
     current: Option<&'a MeasuredRun>,
 ) -> History {
-    let base = held.base;
+    let valid = current.filter(|current| comparison::validate_run(&current.run).is_ok());
+    for budget in valid.iter().flat_map(|run| &run.run.catalog) {
+        readings
+            .entry((budget.file.as_str(), budget.id.as_str()))
+            .or_default();
+    }
+    let budgets = judge_each(
+        held,
+        readings.into_iter().collect(),
+        current,
+        |reads| reads,
+        |budget| budget,
+    );
+    History {
+        reach: held.reach,
+        commits: held
+            .positions
+            .iter()
+            .map(|position| held.base.commits[*position].clone())
+            .collect(),
+        budgets,
+        rejected,
+        settings: *held.settings,
+        dropped: held.pack.and_then(HistoryPack::dropped),
+    }
+}
+
+/// `each` of every budget's history, in the order of `budgets`, each worked out from the
+/// key and reads `reads_of` gives it and given to `each` as soon as it is, so that no more
+/// than one budget's history a thread is held at once when `each` keeps less of it.
+pub(in crate::history) fn judge_each<'a, T: Send, R: Send>(
+    held: &Judged<'a>,
+    budgets: Vec<T>,
+    current: Option<&'a MeasuredRun>,
+    reads_of: impl Fn(T) -> ((&'a str, &'a str), Vec<Read<'a>>) + Sync,
+    each: impl Fn(BudgetHistory) -> R + Sync,
+) -> Vec<R> {
     let carried = held
         .pack
         .map(HistoryPack::carried_budgets)
         .unwrap_or_default();
     let ctx = Context {
-        base,
+        base: held.base,
         settings: held.settings,
         saved: held.pack.map(HistoryPack::settings),
     };
@@ -939,11 +975,6 @@ pub(in crate::history) fn judge_held<'a>(
     let current = current
         .filter(|_| current_error.is_none())
         .map(|run| (run, Index::new(run)));
-    for budget in current.iter().flat_map(|(run, _)| &run.run.catalog) {
-        readings
-            .entry((budget.file.as_str(), budget.id.as_str()))
-            .or_default();
-    }
     let judging = Judging {
         ctx: &ctx,
         positions: held.positions,
@@ -951,26 +982,15 @@ pub(in crate::history) fn judge_held<'a>(
         current: current.as_ref(),
         current_error: current_error.as_deref(),
     };
-    let budgets = side_by_side(readings.into_iter().collect(), |((file, id), reads)| {
-        judging.budget(
+    side_by_side(budgets, |budget| {
+        let ((file, id), reads) = reads_of(budget);
+        each(judging.budget(
             file,
             id,
             reads,
             carried.get(&(file.to_owned(), id.to_owned())),
-        )
-    });
-    History {
-        reach: held.reach,
-        commits: held
-            .positions
-            .iter()
-            .map(|position| base.commits[*position].clone())
-            .collect(),
-        budgets,
-        rejected,
-        settings: *held.settings,
-        dropped: held.pack.and_then(HistoryPack::dropped),
-    }
+        ))
+    })
 }
 
 /// The budgets one thread works out before the others are started: fewer gain nothing from
