@@ -157,7 +157,7 @@ use serde_json::value::RawValue;
 
 use std::borrow::Cow;
 
-use carried::{CarriedBudget, CarriedLimit, CarriedStep, CarriedStretch};
+use carried::{Before, CarriedBudget, CarriedLimit, CarriedStep, CarriedStretch};
 use regressions::Mark;
 
 use crate::comparison::UnavailableBudget;
@@ -1527,8 +1527,8 @@ fn carried_move(
             )
         });
     }
-    if into.gap {
-        return into.claimed.map(|amount| {
+    if let Before::Gone { claimed } = into.before {
+        return claimed.map(|amount| {
             (
                 found(Change {
                     amount,

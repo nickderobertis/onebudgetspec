@@ -49,11 +49,11 @@ use wire::{
 };
 
 use super::carried::{
-    CarriedBudget, CarriedChange, CarriedLimit, CarriedStep, CarriedStretch, MoveIn,
+    Before, CarriedBudget, CarriedChange, CarriedLimit, CarriedStep, CarriedStretch, MoveIn,
 };
 use super::{
-    AnalysisSettings, Base, Commit, Context, HISTORY_COMMITS, MarkAt, Read, Span, Suspects, Taken,
-    Worked, sample_range, steps, stretches,
+    AnalysisSettings, Base, Commit, Context, HISTORY_COMMITS, MarkAt, Read, SUSPECTS_LISTED, Span,
+    Suspects, Taken, Worked, sample_range, steps, stretches,
 };
 use crate::comparison::{self, BudgetRun, UnavailableBudget};
 use crate::measured::{BudgetExtras, Extras, Link, ListedWire, MeasuredRun, SavedAnalysis};
@@ -409,7 +409,12 @@ fn result_of(
     result: &ResultWire,
     done: DateTime<Utc>,
 ) -> Result<(CheckResult, Extras), String> {
-    let started = done - Duration::nanoseconds(result.start);
+    let started = done
+        .checked_sub_signed(Duration::nanoseconds(result.start))
+        .ok_or("a result's start is out of range")?;
+    let ended = started
+        .checked_add_signed(Duration::nanoseconds(result.length))
+        .ok_or("a result's length is out of range")?;
     let extra = result.extra.clone().unwrap_or_default();
     let error = extra
         .error
@@ -434,7 +439,7 @@ fn result_of(
         detail: None,
         error: None,
         started_at: started,
-        ended_at: started + Duration::nanoseconds(result.length),
+        ended_at: ended,
         host: Host {
             load1: None,
             cpus: 0,
@@ -528,57 +533,114 @@ fn validate(wire: &PackWire) -> Result<(), String> {
     Ok(())
 }
 
-/// Every index the carried histories of `wire` name held to its table, and every number
-/// finite.
+/// Every index the carried histories of `wire` name held to its table and in order, every
+/// declaration they name valid and of their own budget, every number finite, and every
+/// limit and deviation not below zero.
 fn validate_carried(wire: &PackWire) -> Result<(), String> {
+    let declared: Vec<ListedBudget> = wire
+        .budgets
+        .iter()
+        .map(|budget| budget.clone().split().0)
+        .collect();
+    comparison::validate_declarations(&declared)
+        .map_err(|reason| format!("a listed budget is not valid: {reason}"))?;
     let earlier = wire.earlier.len();
-    let suspects_ok = |suspects: &SuspectsWire| suspects.commits.iter().all(|c| *c < earlier);
-    let limit_ok = |limit: &LimitWire| {
-        limit.from.is_finite()
-            && limit.to.is_finite()
-            && suspects_ok(&limit.suspects)
-            && limit.level.is_none_or(f64::is_finite)
-    };
     for item in &wire.carried {
-        let steps_ok = item.steps.iter().all(|step| {
-            step.first < earlier
-                && step.last < earlier
-                && step.mean.is_finite()
-                && step.sd.is_finite()
-                && step.sd >= 0.0
-                && step.measurements > 0
-                && step.limit.is_finite()
-                && step
-                    .gradual
-                    .is_none_or(|[amount, sd]| amount.is_finite() && sd.is_finite())
-                && step.accepted.as_ref().is_none_or(limit_ok)
-                && step.suspects.as_ref().is_none_or(|into| {
-                    into.commits.iter().all(|c| *c < earlier)
-                        && into.span.is_none_or(|[first, last]| {
-                            first < earlier && last < earlier + wire.commits.len()
-                        })
-                        && into.claimed.is_none_or(f64::is_finite)
-                        && (into.begins.is_some()
-                            || !into.commits.is_empty()
-                            || into.span.is_some())
-                })
-        });
+        let own = declared
+            .get(item.budget)
+            .map(|budget| (&budget.file, &budget.id));
+        let of_own = |entry: usize| {
+            declared
+                .get(entry)
+                .is_some_and(|budget| Some((&budget.file, &budget.id)) == own)
+        };
         let remeasured_ok = item.remeasured.iter().all(|change| {
-            change.from < wire.budgets.len()
-                && change.to < wire.budgets.len()
+            of_own(change.from)
+                && of_own(change.to)
+                && change.from != change.to
                 && change.commit < earlier
-                && suspects_ok(&change.suspects)
-        });
-        if item.budget >= wire.budgets.len()
+                && suspects_ok(&change.suspects, earlier)
+        }) && item
+            .remeasured
+            .windows(2)
+            .all(|pair| pair[0].commit < pair[1].commit);
+        let steps_ok = item
+            .steps
+            .iter()
+            .all(|step| step_ok(step, earlier, wire.commits.len()))
+            && item
+                .steps
+                .windows(2)
+                .all(|pair| pair[0].last < pair[1].first);
+        let limits_ok = item.limits.iter().all(|limit| limit_ok(limit, earlier))
+            && item.limits.windows(2).all(|pair| pair[0].at <= pair[1].at);
+        if own.is_none()
             || !steps_ok
-            || !item.limits.iter().all(limit_ok)
-            || !item.loosest.as_ref().is_none_or(limit_ok)
+            || !limits_ok
+            || !item
+                .loosest
+                .as_ref()
+                .is_none_or(|limit| limit_ok(limit, earlier))
             || !remeasured_ok
         {
-            return Err("a carried history names something not listed or is not finite".into());
+            return Err(
+                "a carried history names something not listed, out of order or not valid".into(),
+            );
         }
     }
     Ok(())
+}
+
+/// Whether `commits`, of `total` suspected, are at most [`SUSPECTS_LISTED`] distinct
+/// commits of `earlier`, oldest first.
+fn listed_ok(total: u32, commits: &[usize], earlier: usize) -> bool {
+    commits.len() <= SUSPECTS_LISTED
+        && usize::try_from(total).is_ok_and(|total| total >= commits.len())
+        && commits.windows(2).all(|pair| pair[0] < pair[1])
+        && commits.iter().all(|commit| *commit < earlier)
+}
+
+fn suspects_ok(suspects: &SuspectsWire, earlier: usize) -> bool {
+    listed_ok(suspects.total, &suspects.commits, earlier)
+}
+
+fn limit_ok(limit: &LimitWire, earlier: usize) -> bool {
+    limit.from.is_finite()
+        && limit.from >= 0.0
+        && limit.to.is_finite()
+        && limit.to >= 0.0
+        && suspects_ok(&limit.suspects, earlier)
+        && limit.level.is_none_or(f64::is_finite)
+}
+
+/// Whether `step` names commits of `earlier` in order, and the move into it, whose span may
+/// end among the `held` commits after them, names them too.
+fn step_ok(step: &StepWire, earlier: usize, held: usize) -> bool {
+    step.first <= step.last
+        && step.last < earlier
+        && step.mean.is_finite()
+        && step.sd.is_finite()
+        && step.sd >= 0.0
+        && step.measurements > 0
+        && step.limit.is_finite()
+        && step.limit >= 0.0
+        && step.line.is_none_or(f64::is_finite)
+        && step
+            .gradual
+            .is_none_or(|[amount, sd]| amount.is_finite() && sd.is_finite() && sd >= 0.0)
+        && step
+            .accepted
+            .as_ref()
+            .is_none_or(|limit| limit_ok(limit, earlier))
+        && step.suspects.as_ref().is_none_or(|into| {
+            listed_ok(into.total, &into.commits, earlier)
+                && into.span.is_none_or(|[first, last]| {
+                    first < earlier && first <= last && last < earlier + held
+                })
+                && into.claimed.is_none_or(f64::is_finite)
+                && (into.claimed.is_none() || into.gap == Some(true))
+                && (into.begins.is_some() || !into.commits.is_empty() || into.span.is_some())
+        })
 }
 
 /// Each budget's carried history, its commits placed in commit order by `order`, which maps
@@ -670,8 +732,13 @@ impl Decoding<'_> {
                 }),
             },
             began_at: into.began_at,
-            gap: into.gap.unwrap_or(false),
-            claimed: into.claimed,
+            before: if into.gap == Some(true) {
+                Before::Gone {
+                    claimed: into.claimed,
+                }
+            } else {
+                Before::Held
+            },
         });
         CarriedStep {
             first: self.commit(step.first),
@@ -792,7 +859,7 @@ pub fn pack_append_within(
     for run in runs {
         model.add(run)?;
     }
-    let (wire, notes) = model.fit(limit);
+    let (wire, notes) = model.within_or_smallest(limit);
     Ok(Packed {
         notes,
         history: HistoryPack { wire },
@@ -810,7 +877,7 @@ pub(super) fn fold(
     for run in runs {
         model.add(run)?;
     }
-    let (wire, _) = model.fit(usize::MAX);
+    let (wire, _) = model.within_or_smallest(usize::MAX);
     Ok(HistoryPack { wire })
 }
 
@@ -1246,10 +1313,15 @@ impl Model {
                     .unwrap_or_else(|| "measurement error".to_owned())
             }),
         };
-        let started = result.map(|result| run.completed - Duration::nanoseconds(result.start));
-        let ended = result
-            .zip(started)
-            .map(|(result, started)| started + Duration::nanoseconds(result.length));
+        // A held result's times are in range: a file's were checked as it was read, and a
+        // run's were taken from its own times.
+        let started = result.and_then(|result| {
+            run.completed
+                .checked_sub_signed(Duration::nanoseconds(result.start))
+        });
+        let ended = result.zip(started).and_then(|(result, started)| {
+            started.checked_add_signed(Duration::nanoseconds(result.length))
+        });
         let mut extra = Extras::default();
         if let Some(result) = result {
             extra.samples.clone_from(&result.samples);
@@ -1270,8 +1342,9 @@ impl Model {
     }
 
     /// The file under `limit` bytes, leaving out only as much as it must, and a sentence for
-    /// each kind of thing it left out.
-    fn fit(&self, limit: usize) -> (PackWire, Vec<String>) {
+    /// each kind of thing it left out; where even the newest run alone passes `limit`, the
+    /// smallest file it can make.
+    fn within_or_smallest(&self, limit: usize) -> (PackWire, Vec<String>) {
         if self.runs.is_empty() {
             return self.done(&Leaving::default(), &[]);
         }
@@ -1452,7 +1525,6 @@ impl Model {
                 unavailable,
             });
         }
-        // Which steps and budgets go for size.
         let older = older_steps(carried);
         let gone: HashSet<(usize, usize)> = older.iter().take(leaving.steps).copied().collect();
         dropped.steps = count(gone.len());
@@ -1693,8 +1765,10 @@ struct MoveModel {
     commits: Vec<usize>,
     span: Option<[usize; 2]>,
     began_at: Option<DateTime<Utc>>,
+    /// Whether the step before it is no longer held.
     gap: bool,
-    claimed: Option<f64>,
+    /// The substantial shift into it the saved settings found, written only across a gap.
+    shift: Option<f64>,
 }
 
 #[derive(Debug, Clone)]
@@ -1801,9 +1875,6 @@ impl Selection {
                 let before_gone = step.index > 0 && index > 0 && !kept[index - 1];
                 let into = step.into.clone().map(|mut into| {
                     into.gap = into.gap || before_gone;
-                    if !into.gap {
-                        into.claimed = None;
-                    }
                     into
                 });
                 let accepted = step.accepted.map(|limit| {
@@ -1934,7 +2005,7 @@ impl ItemModel {
                             span: into.span.map(|[first, last]| [at(first), at(last)]),
                             began_at: into.began_at,
                             gap: into.gap.then_some(true),
-                            claimed: into.claimed,
+                            claimed: into.shift.filter(|_| into.gap),
                         }
                     }),
                 })
@@ -2146,7 +2217,10 @@ fn select(
                     .map(|found| found.change.amount);
                 let into = match carried.and_then(|c| c.into.as_ref()) {
                     Some(into) => Some(MoveModel {
-                        claimed: claimed.or(into.claimed),
+                        shift: claimed.or(match into.before {
+                            Before::Gone { claimed } => claimed,
+                            Before::Held => None,
+                        }),
                         ..moved(into, &orders, &order_of)
                     }),
                     None if step_index > 0 => {
@@ -2164,7 +2238,7 @@ fn select(
                                 .map(|span| [order_of(&span.first.sha), order_of(&span.last.sha)]),
                             began_at,
                             gap: false,
-                            claimed,
+                            shift: claimed,
                         })
                     }
                     None => None,
@@ -2344,8 +2418,11 @@ fn moved(
             .as_ref()
             .map(|span| [order_of(&span.first.sha), order_of(&span.last.sha)]),
         began_at: into.began_at,
-        gap: into.gap,
-        claimed: into.claimed,
+        gap: matches!(into.before, Before::Gone { .. }),
+        shift: match into.before {
+            Before::Gone { claimed } => claimed,
+            Before::Held => None,
+        },
     }
 }
 

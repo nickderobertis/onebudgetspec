@@ -147,10 +147,18 @@ pub(super) struct MoveIn {
     pub suspects: Suspects,
     /// For a gradual move, the time of the first measurement its line was fitted to.
     pub began_at: Option<DateTime<Utc>>,
-    /// Whether the step before it is no longer held.
-    pub gap: bool,
-    /// Across such a gap, the substantial shift into it the saved settings claimed.
-    pub claimed: Option<f64>,
+    /// Whether the step before it is still held.
+    pub before: Before,
+}
+
+/// Whether the step before a carried step is still held.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) enum Before {
+    /// It is held, so the move is worked out from the two steps.
+    Held,
+    /// It is no longer held; `claimed` is the substantial shift into the step the saved
+    /// settings found, where they found one.
+    Gone { claimed: Option<f64> },
 }
 
 /// A change of limit a carried history holds.

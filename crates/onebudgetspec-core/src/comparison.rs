@@ -442,6 +442,45 @@ fn statistics(row: &mut ComparisonRow, samples: &[f64]) {
     }
 }
 
+/// Each of `declarations` held to what a saved run's catalog entry must be, wherever it was
+/// read from.
+pub(crate) fn validate_declarations<'a>(
+    declarations: impl IntoIterator<Item = &'a ListedBudget>,
+) -> Result<(), String> {
+    let id_pattern = regex::Regex::new(crate::model::ID_PATTERN).map_err(|e| e.to_string())?;
+    let unit_pattern = regex::Regex::new(crate::model::UNIT_PATTERN).map_err(|e| e.to_string())?;
+    declarations
+        .into_iter()
+        .try_for_each(|b| validate_declaration(b, &id_pattern, &unit_pattern))
+}
+
+fn validate_declaration(
+    b: &ListedBudget,
+    id_pattern: &regex::Regex,
+    unit_pattern: &regex::Regex,
+) -> Result<(), String> {
+    if !valid_relative_path(&b.file) {
+        return Err(format!(
+            "{}: path must be normalized repository-relative",
+            b.file
+        ));
+    }
+    if !id_pattern.is_match(&b.id)
+        || !unit_pattern.is_match(&b.unit)
+        || b.command.is_empty()
+        || b.command[0].is_empty()
+        || b.threshold < 0.0
+        || b.timeout_seconds == Some(0)
+        || b.labels.iter().any(|label| !id_pattern.is_match(label))
+    {
+        return Err(format!("{}: invalid catalog measurement declaration", b.id));
+    }
+    if !b.threshold.is_finite() {
+        return Err("nonfinite threshold or duplicate catalog entry".into());
+    }
+    Ok(())
+}
+
 /// Validate a saved run at the untrusted-input boundary.
 ///
 /// # Errors
@@ -472,23 +511,8 @@ pub fn validate_run(run: &BudgetRun) -> Result<(), String> {
     }
     let mut keys = std::collections::BTreeSet::new();
     for b in &run.catalog {
-        if !valid_relative_path(&b.file) {
-            return Err(format!(
-                "{}: path must be normalized repository-relative",
-                b.file
-            ));
-        }
-        if !id_pattern.is_match(&b.id)
-            || !unit_pattern.is_match(&b.unit)
-            || b.command.is_empty()
-            || b.command[0].is_empty()
-            || b.threshold < 0.0
-            || b.timeout_seconds == Some(0)
-            || b.labels.iter().any(|label| !id_pattern.is_match(label))
-        {
-            return Err(format!("{}: invalid catalog measurement declaration", b.id));
-        }
-        if !b.threshold.is_finite() || !keys.insert((&b.file, &b.id)) {
+        validate_declaration(b, &id_pattern, &unit_pattern)?;
+        if !keys.insert((&b.file, &b.id)) {
             return Err("nonfinite threshold or duplicate catalog entry".into());
         }
     }
