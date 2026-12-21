@@ -2,7 +2,7 @@
 
 Each call reads the committed fixture host in ``conformance/history/host`` through the
 stand-in provider, with a fresh host cache and no user file, and its answer, less the times
-it was observed and refreshed, is the one in ``conformance/history/answers.json``.
+it was observed and refreshed, is the one in ``conformance/history/answers/<question>.json``.
 """
 
 import json
@@ -258,7 +258,10 @@ def test_every_shared_question_is_answered_as_the_binary_and_library_answer_it(
     """
     listed = json.loads((HISTORY / "questions.json").read_text())["questions"]
     questions = [Question.model_validate(question) for question in listed]
-    answers = json.loads((HISTORY / "answers.json").read_text())
+    answers = {
+        path.stem: json.loads(path.read_text(encoding="utf-8"))
+        for path in (HISTORY / "answers").glob("*.json")
+    }
     assert {question.name for question in questions} == set(answers)
     for question in questions:
         name, windows = question.name, question.verb == "export"

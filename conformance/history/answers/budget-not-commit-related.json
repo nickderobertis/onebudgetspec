@@ -1,0 +1,206 @@
+{
+  "analysis": {
+    "confidence": { "layer": "default", "value": 0.997 },
+    "min_measurements": { "layer": "default", "value": 5 },
+    "min_measurements_after": { "layer": "default", "value": 3 },
+    "min_noise_ratio": { "layer": "project", "name": "run 1000059", "value": 3.5 },
+    "noise_floor_percent": { "layer": "default", "value": 1.0 }
+  },
+  "limits": [
+    {
+      "at": "2026-01-01T00:00:00Z",
+      "commits": {
+        "commits": [
+          {
+            "author": "Generated Author",
+            "committed_at": "2026-01-01T00:00:00Z",
+            "sha": "5792a398b1dc7368b59ceca08c673afb57e3e9eb",
+            "summary": "commit 0",
+            "url": "https://example.test/example.test/owner/widgets/commit/5792a398b1dc7368b59ceca08c673afb57e3e9eb"
+          }
+        ],
+        "total": 1
+      },
+      "to": 1000.0
+    }
+  ],
+  "points": [
+    {
+      "limit": 1000.0,
+      "measured_at": "2026-01-03T00:10:55Z",
+      "replayed": false,
+      "run_url": "https://example.test/example.test/owner/widgets/runs/1000048",
+      "step": 0,
+      "stretch": 0,
+      "value": 493.29188695138305
+    },
+    {
+      "limit": 1000.0,
+      "measured_at": "2026-01-03T01:10:55Z",
+      "replayed": false,
+      "run_url": "https://example.test/example.test/owner/widgets/runs/1000049",
+      "step": 0,
+      "stretch": 0,
+      "value": 495.4378093003786
+    },
+    {
+      "limit": 1000.0,
+      "measured_at": "2026-01-03T02:10:55Z",
+      "replayed": false,
+      "run_url": "https://example.test/example.test/owner/widgets/runs/1000050",
+      "step": 0,
+      "stretch": 0,
+      "value": 500.9430568116997
+    },
+    {
+      "limit": 1000.0,
+      "measured_at": "2026-01-03T03:10:55Z",
+      "replayed": false,
+      "run_url": "https://example.test/example.test/owner/widgets/runs/1000051",
+      "step": 0,
+      "stretch": 0,
+      "value": 499.8779542690053
+    },
+    {
+      "limit": 1000.0,
+      "measured_at": "2026-01-03T04:10:55Z",
+      "replayed": false,
+      "run_url": "https://example.test/example.test/owner/widgets/runs/1000052",
+      "step": 0,
+      "stretch": 0,
+      "value": 501.46984568552415
+    },
+    {
+      "limit": 1000.0,
+      "measured_at": "2026-01-03T05:10:55Z",
+      "replayed": false,
+      "run_url": "https://example.test/example.test/owner/widgets/runs/1000053",
+      "step": 0,
+      "stretch": 0,
+      "value": 502.7459946206357
+    },
+    {
+      "limit": 1000.0,
+      "measured_at": "2026-01-03T06:10:55Z",
+      "replayed": false,
+      "run_url": "https://example.test/example.test/owner/widgets/runs/1000054",
+      "step": 0,
+      "stretch": 0,
+      "value": 499.32793990929224
+    },
+    {
+      "limit": 1000.0,
+      "measured_at": "2026-01-03T07:10:55Z",
+      "replayed": false,
+      "run_url": "https://example.test/example.test/owner/widgets/runs/1000055",
+      "step": 0,
+      "stretch": 0,
+      "value": 499.8238364587174
+    },
+    {
+      "limit": 1000.0,
+      "measured_at": "2026-01-03T08:10:55Z",
+      "replayed": false,
+      "run_url": "https://example.test/example.test/owner/widgets/runs/1000056",
+      "step": 0,
+      "stretch": 0,
+      "value": 504.8596482431998
+    },
+    {
+      "limit": 1000.0,
+      "measured_at": "2026-01-03T09:10:55Z",
+      "replayed": false,
+      "run_url": "https://example.test/example.test/owner/widgets/runs/1000057",
+      "step": 0,
+      "stretch": 0,
+      "value": 496.2709123145474
+    },
+    {
+      "limit": 1000.0,
+      "measured_at": "2026-01-03T10:10:55Z",
+      "replayed": false,
+      "run_url": "https://example.test/example.test/owner/widgets/runs/1000058",
+      "step": 0,
+      "stretch": 0,
+      "value": 499.81616720155995
+    },
+    {
+      "limit": 1000.0,
+      "measured_at": "2026-01-03T11:10:55Z",
+      "replayed": false,
+      "run_url": "https://example.test/example.test/owner/widgets/runs/1000059",
+      "step": 0,
+      "stretch": 0,
+      "value": 500.38652581352994
+    }
+  ],
+  "regressions": [],
+  "row": {
+    "baseline": {
+      "from": "2026-01-01T00:10:55Z",
+      "high": 515.999702029197,
+      "low": 484.7597502143322,
+      "mean": 500.37972612176463,
+      "measurements": 60,
+      "noise": "floor",
+      "sd": 5.003797261217646,
+      "to": "2026-01-03T11:10:55Z"
+    },
+    "commit_related": false,
+    "current": 500.38652581352994,
+    "description": "cache-free as generated",
+    "direction": "max",
+    "file": "ops/budgets.yaml",
+    "id": "cache-free",
+    "labels": ["host"],
+    "limit": 1000.0,
+    "measure_unit": "gib",
+    "measured_at": "2026-01-03T11:10:55Z",
+    "over_limit": false,
+    "path": ["ops"],
+    "position": 0.0013589063286018042,
+    "state": "normal",
+    "trend": [
+      { "at": "2026-01-03T00:10:55Z", "step": 0, "value": 493.29188695138305 },
+      { "at": "2026-01-03T01:10:55Z", "step": 0, "value": 495.4378093003786 },
+      { "at": "2026-01-03T02:10:55Z", "step": 0, "value": 500.9430568116997 },
+      { "at": "2026-01-03T03:10:55Z", "step": 0, "value": 499.8779542690053 },
+      { "at": "2026-01-03T04:10:55Z", "step": 0, "value": 501.46984568552415 },
+      { "at": "2026-01-03T05:10:55Z", "step": 0, "value": 502.7459946206357 },
+      { "at": "2026-01-03T06:10:55Z", "step": 0, "value": 499.32793990929224 },
+      { "at": "2026-01-03T07:10:55Z", "step": 0, "value": 499.8238364587174 },
+      { "at": "2026-01-03T08:10:55Z", "step": 0, "value": 504.8596482431998 },
+      { "at": "2026-01-03T09:10:55Z", "step": 0, "value": 496.2709123145474 },
+      { "at": "2026-01-03T10:10:55Z", "step": 0, "value": 499.81616720155995 },
+      { "at": "2026-01-03T11:10:55Z", "step": 0, "value": 500.38652581352994 }
+    ],
+    "unit": "example.test/owner/widgets"
+  },
+  "schema_version": 1,
+  "steps": [
+    {
+      "from": "2026-01-01T00:10:55Z",
+      "high": 515.999702029197,
+      "low": 484.7597502143322,
+      "mean": 500.37972612176463,
+      "measurements": 60,
+      "noise": "floor",
+      "sd": 5.003797261217646,
+      "stretch": 0,
+      "to": "2026-01-03T11:10:55Z"
+    }
+  ],
+  "stretches": [
+    {
+      "command": ["node", "measure.js", "cache-free"],
+      "commit_related": false,
+      "direction": "max",
+      "from": "2026-01-01T00:10:55Z",
+      "measure": "reported",
+      "measure_unit": "gib",
+      "to": "2026-01-03T11:10:55Z"
+    }
+  ],
+  "unmeasured_commits": [],
+  "window": { "since": "2026-01-03T00:00:00Z", "until": "2026-01-04T00:00:00Z" }
+}

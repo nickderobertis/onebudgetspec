@@ -1,0 +1,82 @@
+{
+  "schema_version": 1,
+  "shifts": [
+    {
+      "at": "2026-01-03T00:00:00Z",
+      "commit": {
+        "author": "Generated Author",
+        "committed_at": "2026-01-03T00:00:00Z",
+        "sha": "08cbdb830bcbc94f929b08cc774d81cd73253eb1",
+        "summary": "commit 48",
+        "url": "https://example.test/example.test/owner/widgets/commit/08cbdb830bcbc94f929b08cc774d81cd73253eb1"
+      },
+      "file": "services/api/budgets.yaml",
+      "gradual": false,
+      "id": "requests",
+      "noise_ratio": 100.0,
+      "state": "worse",
+      "unit": "example.test/owner/widgets"
+    },
+    {
+      "at": "2026-01-02T21:00:00Z",
+      "commit": {
+        "author": "Generated Author",
+        "committed_at": "2026-01-02T21:00:00Z",
+        "sha": "41104f787356f48d17b95cdd097ffeaccbb2ab76",
+        "summary": "commit 45",
+        "url": "https://example.test/example.test/owner/widgets/commit/41104f787356f48d17b95cdd097ffeaccbb2ab76"
+      },
+      "file": "apps/web/budgets.yaml",
+      "gradual": false,
+      "id": "build-seconds",
+      "noise_ratio": 9.275418056654265,
+      "state": "worse",
+      "unit": "example.test/owner/widgets"
+    },
+    {
+      "at": "2026-01-03T02:00:00Z",
+      "commit": {
+        "author": "Generated Author",
+        "committed_at": "2026-01-03T02:00:00Z",
+        "sha": "7486b1e65c7c50c78fbddbbf0d5f5cc9ffd1a667",
+        "summary": "commit 50",
+        "url": "https://example.test/example.test/owner/widgets/commit/7486b1e65c7c50c78fbddbbf0d5f5cc9ffd1a667"
+      },
+      "file": "apps/web/perf/budgets.yaml",
+      "gradual": false,
+      "id": "frame-rate",
+      "noise_ratio": 8.43807390684852,
+      "state": "worse",
+      "unit": "example.test/owner/widgets"
+    },
+    {
+      "at": "2026-01-02T16:00:00Z",
+      "commit": {
+        "author": "Generated Author",
+        "committed_at": "2026-01-02T16:00:00Z",
+        "sha": "c1d4faac84af2200c4aa7d08f31498c9b5ed00a7",
+        "summary": "commit 40",
+        "url": "https://example.test/example.test/owner/widgets/commit/c1d4faac84af2200c4aa7d08f31498c9b5ed00a7"
+      },
+      "file": "apps/web/budgets.yaml",
+      "gradual": false,
+      "id": "bundle-kib",
+      "noise_ratio": 4.489327279142215,
+      "state": "better",
+      "unit": "example.test/owner/widgets"
+    }
+  ],
+  "units": [
+    {
+      "analysis": {
+        "confidence": { "layer": "default", "value": 0.997 },
+        "min_measurements": { "layer": "default", "value": 5 },
+        "min_measurements_after": { "layer": "default", "value": 3 },
+        "min_noise_ratio": { "layer": "project", "name": "run 1000059", "value": 3.5 },
+        "noise_floor_percent": { "layer": "default", "value": 1.0 }
+      },
+      "unit": "example.test/owner/widgets"
+    }
+  ],
+  "window": { "since": "2026-01-02T12:00:00Z", "until": "2026-01-03T12:00:00Z" }
+}

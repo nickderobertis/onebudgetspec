@@ -1,0 +1,663 @@
+{
+  "notes": [],
+  "rows": [
+    {
+      "baseline": {
+        "first": {
+          "author": "Generated Author",
+          "committed_at": "2026-01-03T00:00:00Z",
+          "sha": "08cbdb830bcbc94f929b08cc774d81cd73253eb1",
+          "summary": "commit 48",
+          "url": "https://example.test/example.test/owner/widgets/commit/08cbdb830bcbc94f929b08cc774d81cd73253eb1"
+        },
+        "from": "2026-01-03T00:10:45Z",
+        "high": 3.1183109369842756,
+        "last": {
+          "author": "Generated Author",
+          "committed_at": "2026-01-03T11:00:00Z",
+          "sha": "8e6275feee32ce397c5f3ec0971c5d562a23485b",
+          "summary": "commit 59",
+          "url": "https://example.test/example.test/owner/widgets/commit/8e6275feee32ce397c5f3ec0971c5d562a23485b"
+        },
+        "low": 2.8816890630157244,
+        "mean": 3.0,
+        "measurements": 12,
+        "noise": "floor",
+        "sd": 0.03,
+        "to": "2026-01-03T11:10:45Z"
+      },
+      "change": {
+        "amount": 3.0,
+        "began_at": "2026-01-03T00:00:00Z",
+        "from_zero": true,
+        "kind": "shift",
+        "noise_ratio": 100.0
+      },
+      "commit_related": true,
+      "current": 3.0,
+      "description": "requests as generated",
+      "direction": "max",
+      "file": "services/api/budgets.yaml",
+      "id": "requests",
+      "labels": [],
+      "limit": 10.0,
+      "measure_unit": "requests",
+      "measured_at": "2026-01-03T11:10:45Z",
+      "over_limit": false,
+      "path": ["services", "api"],
+      "position": 0.0,
+      "previous": {
+        "first": {
+          "author": "Generated Author",
+          "committed_at": "2026-01-01T00:00:00Z",
+          "sha": "5792a398b1dc7368b59ceca08c673afb57e3e9eb",
+          "summary": "commit 0",
+          "url": "https://example.test/example.test/owner/widgets/commit/5792a398b1dc7368b59ceca08c673afb57e3e9eb"
+        },
+        "from": "2026-01-01T00:10:45Z",
+        "high": 0.0,
+        "last": {
+          "author": "Generated Author",
+          "committed_at": "2026-01-02T23:00:00Z",
+          "sha": "707fe5405a5a0bf7809cb3766b32c27b9ed1ec40",
+          "summary": "commit 47",
+          "url": "https://example.test/example.test/owner/widgets/commit/707fe5405a5a0bf7809cb3766b32c27b9ed1ec40"
+        },
+        "low": 0.0,
+        "mean": 0.0,
+        "measurements": 48,
+        "noise": "zero",
+        "sd": 0.0,
+        "to": "2026-01-02T23:10:45Z"
+      },
+      "regression": {
+        "amount": 3.0,
+        "gradual": false,
+        "noise_ratio": 100.0,
+        "normal": { "mean": 0.0, "measurements": 48, "noise": 0.0 },
+        "opened_at": "2026-01-03T00:00:00Z",
+        "state": "open",
+        "suspects": {
+          "commits": [
+            {
+              "author": "Generated Author",
+              "committed_at": "2026-01-03T00:00:00Z",
+              "sha": "08cbdb830bcbc94f929b08cc774d81cd73253eb1",
+              "summary": "commit 48",
+              "url": "https://example.test/example.test/owner/widgets/commit/08cbdb830bcbc94f929b08cc774d81cd73253eb1"
+            }
+          ],
+          "total": 1
+        }
+      },
+      "state": "worse",
+      "suspects": {
+        "commits": [
+          {
+            "author": "Generated Author",
+            "committed_at": "2026-01-03T00:00:00Z",
+            "sha": "08cbdb830bcbc94f929b08cc774d81cd73253eb1",
+            "summary": "commit 48",
+            "url": "https://example.test/example.test/owner/widgets/commit/08cbdb830bcbc94f929b08cc774d81cd73253eb1"
+          }
+        ],
+        "total": 1
+      },
+      "trend": [
+        { "at": "2026-01-01T00:10:45Z", "step": 0, "value": 0.0 },
+        { "at": "2026-01-01T01:10:45Z", "step": 0, "value": 0.0 },
+        { "at": "2026-01-01T02:10:45Z", "step": 0, "value": 0.0 },
+        { "at": "2026-01-01T03:10:45Z", "step": 0, "value": 0.0 },
+        { "at": "2026-01-01T04:10:45Z", "step": 0, "value": 0.0 },
+        { "at": "2026-01-01T05:10:45Z", "step": 0, "value": 0.0 },
+        { "at": "2026-01-01T06:10:45Z", "step": 0, "value": 0.0 },
+        { "at": "2026-01-01T07:10:45Z", "step": 0, "value": 0.0 },
+        { "at": "2026-01-01T08:10:45Z", "step": 0, "value": 0.0 },
+        { "at": "2026-01-01T09:10:45Z", "step": 0, "value": 0.0 },
+        { "at": "2026-01-01T10:10:45Z", "step": 0, "value": 0.0 },
+        { "at": "2026-01-01T11:10:45Z", "step": 0, "value": 0.0 },
+        { "at": "2026-01-01T12:10:45Z", "step": 0, "value": 0.0 },
+        { "at": "2026-01-01T13:10:45Z", "step": 0, "value": 0.0 },
+        { "at": "2026-01-01T14:10:45Z", "step": 0, "value": 0.0 },
+        { "at": "2026-01-01T15:10:45Z", "step": 0, "value": 0.0 },
+        { "at": "2026-01-01T16:10:45Z", "step": 0, "value": 0.0 },
+        { "at": "2026-01-01T17:10:45Z", "step": 0, "value": 0.0 },
+        { "at": "2026-01-01T18:10:45Z", "step": 0, "value": 0.0 },
+        { "at": "2026-01-01T19:10:45Z", "step": 0, "value": 0.0 },
+        { "at": "2026-01-01T20:10:45Z", "step": 0, "value": 0.0 },
+        { "at": "2026-01-01T21:10:45Z", "step": 0, "value": 0.0 },
+        { "at": "2026-01-01T22:10:45Z", "step": 0, "value": 0.0 },
+        { "at": "2026-01-01T23:10:45Z", "step": 0, "value": 0.0 },
+        { "at": "2026-01-02T00:10:45Z", "step": 0, "value": 0.0 },
+        { "at": "2026-01-02T01:10:45Z", "step": 0, "value": 0.0 },
+        { "at": "2026-01-02T02:10:45Z", "step": 0, "value": 0.0 },
+        { "at": "2026-01-02T03:10:45Z", "step": 0, "value": 0.0 },
+        { "at": "2026-01-02T04:10:45Z", "step": 0, "value": 0.0 },
+        { "at": "2026-01-02T05:10:45Z", "step": 0, "value": 0.0 },
+        { "at": "2026-01-02T06:10:45Z", "step": 0, "value": 0.0 },
+        { "at": "2026-01-02T07:10:45Z", "step": 0, "value": 0.0 },
+        { "at": "2026-01-02T08:10:45Z", "step": 0, "value": 0.0 },
+        { "at": "2026-01-02T09:10:45Z", "step": 0, "value": 0.0 },
+        { "at": "2026-01-02T10:10:45Z", "step": 0, "value": 0.0 },
+        { "at": "2026-01-02T11:10:45Z", "step": 0, "value": 0.0 },
+        { "at": "2026-01-02T12:10:45Z", "step": 0, "value": 0.0 },
+        { "at": "2026-01-02T13:10:45Z", "step": 0, "value": 0.0 },
+        { "at": "2026-01-02T14:10:45Z", "step": 0, "value": 0.0 },
+        { "at": "2026-01-02T15:10:45Z", "step": 0, "value": 0.0 },
+        { "at": "2026-01-02T16:10:45Z", "step": 0, "value": 0.0 },
+        { "at": "2026-01-02T17:10:45Z", "step": 0, "value": 0.0 },
+        { "at": "2026-01-02T18:10:45Z", "step": 0, "value": 0.0 },
+        { "at": "2026-01-02T19:10:45Z", "step": 0, "value": 0.0 },
+        { "at": "2026-01-02T20:10:45Z", "step": 0, "value": 0.0 },
+        { "at": "2026-01-02T21:10:45Z", "step": 0, "value": 0.0 },
+        { "at": "2026-01-02T22:10:45Z", "step": 0, "value": 0.0 },
+        { "at": "2026-01-02T23:10:45Z", "step": 0, "value": 0.0 },
+        { "at": "2026-01-03T00:10:45Z", "step": 1, "value": 3.0 },
+        { "at": "2026-01-03T01:10:45Z", "step": 1, "value": 3.0 },
+        { "at": "2026-01-03T02:10:45Z", "step": 1, "value": 3.0 },
+        { "at": "2026-01-03T03:10:45Z", "step": 1, "value": 3.0 },
+        { "at": "2026-01-03T04:10:45Z", "step": 1, "value": 3.0 },
+        { "at": "2026-01-03T05:10:45Z", "step": 1, "value": 3.0 },
+        { "at": "2026-01-03T06:10:45Z", "step": 1, "value": 3.0 },
+        { "at": "2026-01-03T07:10:45Z", "step": 1, "value": 3.0 },
+        { "at": "2026-01-03T08:10:45Z", "step": 1, "value": 3.0 },
+        { "at": "2026-01-03T09:10:45Z", "step": 1, "value": 3.0 },
+        { "at": "2026-01-03T10:10:45Z", "step": 1, "value": 3.0 },
+        { "at": "2026-01-03T11:10:45Z", "step": 1, "value": 3.0 }
+      ],
+      "unit": "example.test/owner/widgets"
+    },
+    {
+      "baseline": {
+        "first": {
+          "author": "Generated Author",
+          "committed_at": "2026-01-02T01:00:00Z",
+          "sha": "3b18c4bf2d2ec400f4e5ee2bf9f9e2f3c2ecade0",
+          "summary": "commit 25",
+          "url": "https://example.test/example.test/owner/widgets/commit/3b18c4bf2d2ec400f4e5ee2bf9f9e2f3c2ecade0"
+        },
+        "from": "2026-01-02T01:10:25Z",
+        "high": 63.57529832111348,
+        "last": {
+          "author": "Generated Author",
+          "committed_at": "2026-01-03T11:00:00Z",
+          "sha": "8e6275feee32ce397c5f3ec0971c5d562a23485b",
+          "summary": "commit 59",
+          "url": "https://example.test/example.test/owner/widgets/commit/8e6275feee32ce397c5f3ec0971c5d562a23485b"
+        },
+        "low": 57.22175499582275,
+        "mean": 60.398526658468114,
+        "measurements": 35,
+        "noise": "measured",
+        "sd": 0.9798602994007445,
+        "to": "2026-01-03T11:10:25Z"
+      },
+      "change": {
+        "amount": 10.579919493287093,
+        "began_at": "2026-01-02T01:10:25Z",
+        "from_zero": false,
+        "kind": "shift",
+        "noise_ratio": 13.686103455520215,
+        "percent": 21.23688335606773
+      },
+      "commit_related": true,
+      "current": 61.012547248513016,
+      "description": "api-latency as generated",
+      "direction": "max",
+      "file": "services/api/budgets.yaml",
+      "id": "api-latency",
+      "labels": ["latency"],
+      "limit": 1000.0,
+      "measure_unit": "s",
+      "measured_at": "2026-01-03T11:10:25Z",
+      "over_limit": false,
+      "path": ["services", "api"],
+      "position": 0.6266409511850004,
+      "previous": {
+        "first": {
+          "author": "Generated Author",
+          "committed_at": "2026-01-01T00:00:00Z",
+          "sha": "5792a398b1dc7368b59ceca08c673afb57e3e9eb",
+          "summary": "commit 0",
+          "url": "https://example.test/example.test/owner/widgets/commit/5792a398b1dc7368b59ceca08c673afb57e3e9eb"
+        },
+        "from": "2026-01-01T00:10:25Z",
+        "high": 52.42144190245389,
+        "last": {
+          "author": "Generated Author",
+          "committed_at": "2026-01-02T00:00:00Z",
+          "sha": "9ff94c18022bb76138a3ef54f489baf874100238",
+          "summary": "commit 24",
+          "url": "https://example.test/example.test/owner/widgets/commit/9ff94c18022bb76138a3ef54f489baf874100238"
+        },
+        "low": 47.21577242790815,
+        "mean": 49.81860716518102,
+        "measurements": 25,
+        "noise": "measured",
+        "sd": 0.7730410286369522,
+        "to": "2026-01-02T00:10:25Z"
+      },
+      "regression": {
+        "amount": 10.579919493287093,
+        "closed_at": "2026-01-02T11:00:00Z",
+        "closed_by": {
+          "commits": [
+            {
+              "author": "Generated Author",
+              "committed_at": "2026-01-02T11:00:00Z",
+              "sha": "935e4642883a5977b0e66e020f7f51e3a5cdcbe5",
+              "summary": "commit 35",
+              "url": "https://example.test/example.test/owner/widgets/commit/935e4642883a5977b0e66e020f7f51e3a5cdcbe5"
+            }
+          ],
+          "total": 1
+        },
+        "gradual": false,
+        "limit": { "from": 100.0, "to": 1000.0 },
+        "noise_ratio": 13.686103455520215,
+        "normal": { "mean": 49.81860716518102, "measurements": 25, "noise": 0.7730410286369522 },
+        "opened_at": "2026-01-02T01:00:00Z",
+        "percent": 21.23688335606773,
+        "state": "accepted",
+        "suspects": {
+          "commits": [
+            {
+              "author": "Generated Author",
+              "committed_at": "2026-01-02T01:00:00Z",
+              "sha": "3b18c4bf2d2ec400f4e5ee2bf9f9e2f3c2ecade0",
+              "summary": "commit 25",
+              "url": "https://example.test/example.test/owner/widgets/commit/3b18c4bf2d2ec400f4e5ee2bf9f9e2f3c2ecade0"
+            }
+          ],
+          "total": 1
+        }
+      },
+      "state": "accepted",
+      "suspects": {
+        "commits": [
+          {
+            "author": "Generated Author",
+            "committed_at": "2026-01-02T01:00:00Z",
+            "sha": "3b18c4bf2d2ec400f4e5ee2bf9f9e2f3c2ecade0",
+            "summary": "commit 25",
+            "url": "https://example.test/example.test/owner/widgets/commit/3b18c4bf2d2ec400f4e5ee2bf9f9e2f3c2ecade0"
+          }
+        ],
+        "total": 1
+      },
+      "trend": [
+        { "at": "2026-01-01T00:10:25Z", "step": 0, "value": 49.06068153080148 },
+        { "at": "2026-01-01T01:10:25Z", "step": 0, "value": 49.468773275311364 },
+        { "at": "2026-01-01T02:10:25Z", "step": 0, "value": 49.28849625575178 },
+        { "at": "2026-01-01T03:10:25Z", "step": 0, "value": 49.924380506587674 },
+        { "at": "2026-01-01T04:10:25Z", "step": 0, "value": 50.72204888330183 },
+        { "at": "2026-01-01T05:10:25Z", "step": 0, "value": 51.01749839664988 },
+        { "at": "2026-01-01T06:10:25Z", "step": 0, "value": 48.187880412279995 },
+        { "at": "2026-01-01T07:10:25Z", "step": 0, "value": 50.97269094063702 },
+        { "at": "2026-01-01T08:10:25Z", "step": 0, "value": 49.41209434765709 },
+        { "at": "2026-01-01T09:10:25Z", "step": 0, "value": 49.18961408021057 },
+        { "at": "2026-01-01T10:10:25Z", "step": 0, "value": 50.21256512088439 },
+        { "at": "2026-01-01T11:10:25Z", "step": 0, "value": 49.8992109470048 },
+        { "at": "2026-01-01T12:10:25Z", "step": 0, "value": 49.38089046331469 },
+        { "at": "2026-01-01T13:10:25Z", "step": 0, "value": 49.99842631874158 },
+        { "at": "2026-01-01T14:10:25Z", "step": 0, "value": 50.652435799586755 },
+        { "at": "2026-01-01T15:10:25Z", "step": 0, "value": 49.30397461590808 },
+        { "at": "2026-01-01T16:10:25Z", "step": 0, "value": 49.74503848904893 },
+        { "at": "2026-01-01T17:10:25Z", "step": 0, "value": 51.65585510058817 },
+        { "at": "2026-01-01T18:10:25Z", "step": 0, "value": 49.76148671356774 },
+        { "at": "2026-01-01T19:10:25Z", "step": 0, "value": 49.757121613727946 },
+        { "at": "2026-01-01T20:10:25Z", "step": 0, "value": 50.14004018245894 },
+        { "at": "2026-01-01T21:10:25Z", "step": 0, "value": 49.051997543096356 },
+        { "at": "2026-01-01T22:10:25Z", "step": 0, "value": 49.091213730871104 },
+        { "at": "2026-01-01T23:10:25Z", "step": 0, "value": 49.241523052057936 },
+        { "at": "2026-01-02T00:10:25Z", "step": 0, "value": 50.32924080947942 },
+        { "at": "2026-01-02T01:10:25Z", "step": 1, "value": 58.51459912118216 },
+        { "at": "2026-01-02T02:10:25Z", "step": 1, "value": 59.97270601137341 },
+        { "at": "2026-01-02T03:10:25Z", "step": 1, "value": 60.22123903442787 },
+        { "at": "2026-01-02T04:10:25Z", "step": 1, "value": 61.54609543530435 },
+        { "at": "2026-01-02T05:10:25Z", "step": 1, "value": 57.87170270642593 },
+        { "at": "2026-01-02T06:10:25Z", "step": 1, "value": 59.16487663374727 },
+        { "at": "2026-01-02T07:10:25Z", "step": 1, "value": 60.90629904235981 },
+        { "at": "2026-01-02T08:10:25Z", "step": 1, "value": 59.53420129087003 },
+        { "at": "2026-01-02T09:10:25Z", "step": 1, "value": 60.542872722264335 },
+        { "at": "2026-01-02T10:10:25Z", "step": 1, "value": 61.9053911100072 },
+        { "at": "2026-01-02T11:10:25Z", "step": 1, "value": 61.20028506251257 },
+        { "at": "2026-01-02T12:10:25Z", "step": 1, "value": 61.08561406669152 },
+        { "at": "2026-01-02T13:10:25Z", "step": 1, "value": 60.169192701903796 },
+        { "at": "2026-01-02T14:10:25Z", "step": 1, "value": 61.490598006118276 },
+        { "at": "2026-01-02T15:10:25Z", "step": 1, "value": 61.13533401485924 },
+        { "at": "2026-01-02T16:10:25Z", "step": 1, "value": 59.84406628522254 },
+        { "at": "2026-01-02T17:10:25Z", "step": 1, "value": 60.316247339672614 },
+        { "at": "2026-01-02T18:10:25Z", "step": 1, "value": 62.15742434642106 },
+        { "at": "2026-01-02T19:10:25Z", "step": 1, "value": 61.314458477549636 },
+        { "at": "2026-01-02T20:10:25Z", "step": 1, "value": 59.31513498912369 },
+        { "at": "2026-01-02T21:10:25Z", "step": 1, "value": 60.19025296867072 },
+        { "at": "2026-01-02T22:10:25Z", "step": 1, "value": 59.723848006394824 },
+        { "at": "2026-01-02T23:10:25Z", "step": 1, "value": 59.77605515062961 },
+        { "at": "2026-01-03T00:10:25Z", "step": 1, "value": 60.121911808789264 },
+        { "at": "2026-01-03T01:10:25Z", "step": 1, "value": 59.31455577776728 },
+        { "at": "2026-01-03T02:10:25Z", "step": 1, "value": 61.25108534668399 },
+        { "at": "2026-01-03T03:10:25Z", "step": 1, "value": 59.42426418363968 },
+        { "at": "2026-01-03T04:10:25Z", "step": 1, "value": 60.727169101079966 },
+        { "at": "2026-01-03T05:10:25Z", "step": 1, "value": 61.40405325246055 },
+        { "at": "2026-01-03T06:10:25Z", "step": 1, "value": 60.88638743573919 },
+        { "at": "2026-01-03T07:10:25Z", "step": 1, "value": 59.588015408071314 },
+        { "at": "2026-01-03T08:10:25Z", "step": 1, "value": 60.84819602956409 },
+        { "at": "2026-01-03T09:10:25Z", "step": 1, "value": 59.89793311293546 },
+        { "at": "2026-01-03T10:10:25Z", "step": 1, "value": 61.57381981740775 },
+        { "at": "2026-01-03T11:10:25Z", "step": 1, "value": 61.012547248513016 }
+      ],
+      "unit": "example.test/owner/widgets"
+    },
+    {
+      "baseline": {
+        "first": {
+          "author": "Generated Author",
+          "committed_at": "2026-01-02T09:00:00Z",
+          "sha": "07aaf5ea096b8273cbb31a7187e81ed48ab09e2c",
+          "summary": "commit 33",
+          "url": "https://example.test/example.test/owner/widgets/commit/07aaf5ea096b8273cbb31a7187e81ed48ab09e2c"
+        },
+        "from": "2026-01-02T09:11:35Z",
+        "high": 319.2790594750109,
+        "last": {
+          "author": "Generated Author",
+          "committed_at": "2026-01-03T11:00:00Z",
+          "sha": "8e6275feee32ce397c5f3ec0971c5d562a23485b",
+          "summary": "commit 59",
+          "url": "https://example.test/example.test/owner/widgets/commit/8e6275feee32ce397c5f3ec0971c5d562a23485b"
+        },
+        "low": 298.6783246207138,
+        "mean": 308.97869204786235,
+        "measurements": 27,
+        "noise": "floor",
+        "sd": 3.0897869204786237,
+        "to": "2026-01-03T11:11:35Z"
+      },
+      "change": {
+        "amount": 10.603534523405457,
+        "began_at": "2026-01-01T00:00:00Z",
+        "from_zero": false,
+        "kind": "gradual",
+        "noise_ratio": 3.5000048505149777,
+        "percent": 3.5623459917669624
+      },
+      "commit_related": true,
+      "current": 312.1729390527359,
+      "description": "heap-mib as generated",
+      "direction": "max",
+      "file": "services/api/deep/er/budgets.yaml",
+      "id": "heap-mib",
+      "labels": ["memory"],
+      "limit": 600.0,
+      "measure_unit": "s",
+      "measured_at": "2026-01-03T11:11:35Z",
+      "over_limit": false,
+      "path": ["services", "api", "deep", "er"],
+      "position": 1.033808183892092,
+      "previous": {
+        "first": {
+          "author": "Generated Author",
+          "committed_at": "2026-01-01T00:00:00Z",
+          "sha": "5792a398b1dc7368b59ceca08c673afb57e3e9eb",
+          "summary": "commit 0",
+          "url": "https://example.test/example.test/owner/widgets/commit/5792a398b1dc7368b59ceca08c673afb57e3e9eb"
+        },
+        "from": "2026-01-01T00:11:35Z",
+        "high": 310.73670607106476,
+        "last": {
+          "author": "Generated Author",
+          "committed_at": "2026-01-02T08:00:00Z",
+          "sha": "86bb6bd80f7e33f63dba1bf1e813500ddc963b8d",
+          "summary": "commit 32",
+          "url": "https://example.test/example.test/owner/widgets/commit/86bb6bd80f7e33f63dba1bf1e813500ddc963b8d"
+        },
+        "low": 291.1140549824895,
+        "mean": 300.92538052677713,
+        "measurements": 33,
+        "noise": "floor",
+        "sd": 3.0092538052677713,
+        "to": "2026-01-02T08:11:35Z"
+      },
+      "regression": {
+        "amount": 10.603534523405457,
+        "gradual": true,
+        "noise_ratio": 3.5000048505149777,
+        "normal": { "mean": 300.92538052677713, "measurements": 33, "noise": 3.0092538052677713 },
+        "opened_at": "2026-01-01T00:00:00Z",
+        "percent": 3.5623459917669624,
+        "state": "open",
+        "suspects": {
+          "commits": [],
+          "span": {
+            "first": {
+              "author": "Generated Author",
+              "committed_at": "2026-01-01T00:00:00Z",
+              "sha": "5792a398b1dc7368b59ceca08c673afb57e3e9eb",
+              "summary": "commit 0",
+              "url": "https://example.test/example.test/owner/widgets/commit/5792a398b1dc7368b59ceca08c673afb57e3e9eb"
+            },
+            "last": {
+              "author": "Generated Author",
+              "committed_at": "2026-01-03T00:00:00Z",
+              "sha": "08cbdb830bcbc94f929b08cc774d81cd73253eb1",
+              "summary": "commit 48",
+              "url": "https://example.test/example.test/owner/widgets/commit/08cbdb830bcbc94f929b08cc774d81cd73253eb1"
+            }
+          },
+          "total": 0
+        }
+      },
+      "state": "worse",
+      "suspects": {
+        "commits": [],
+        "span": {
+          "first": {
+            "author": "Generated Author",
+            "committed_at": "2026-01-01T00:00:00Z",
+            "sha": "5792a398b1dc7368b59ceca08c673afb57e3e9eb",
+            "summary": "commit 0",
+            "url": "https://example.test/example.test/owner/widgets/commit/5792a398b1dc7368b59ceca08c673afb57e3e9eb"
+          },
+          "last": {
+            "author": "Generated Author",
+            "committed_at": "2026-01-03T00:00:00Z",
+            "sha": "08cbdb830bcbc94f929b08cc774d81cd73253eb1",
+            "summary": "commit 48",
+            "url": "https://example.test/example.test/owner/widgets/commit/08cbdb830bcbc94f929b08cc774d81cd73253eb1"
+          }
+        },
+        "total": 0
+      },
+      "trend": [
+        { "at": "2026-01-01T00:11:35Z", "step": 0, "value": 299.92572891940813 },
+        { "at": "2026-01-01T01:11:35Z", "step": 0, "value": 301.13749899605614 },
+        { "at": "2026-01-01T02:11:35Z", "step": 0, "value": 299.2405325590425 },
+        { "at": "2026-01-01T03:11:35Z", "step": 0, "value": 300.4969833589034 },
+        { "at": "2026-01-01T04:11:35Z", "step": 0, "value": 298.6008134275318 },
+        { "at": "2026-01-01T05:11:35Z", "step": 0, "value": 299.098187195888 },
+        { "at": "2026-01-01T06:11:35Z", "step": 0, "value": 301.8371301084041 },
+        { "at": "2026-01-01T07:11:35Z", "step": 0, "value": 300.117819451602 },
+        { "at": "2026-01-01T08:11:35Z", "step": 0, "value": 297.91937391314417 },
+        { "at": "2026-01-01T09:11:35Z", "step": 0, "value": 300.88858094535095 },
+        { "at": "2026-01-01T10:11:35Z", "step": 0, "value": 299.2074813786903 },
+        { "at": "2026-01-01T11:11:35Z", "step": 0, "value": 299.9879807302702 },
+        { "at": "2026-01-01T12:11:35Z", "step": 0, "value": 301.1208146972091 },
+        { "at": "2026-01-01T13:11:35Z", "step": 0, "value": 300.3281144148943 },
+        { "at": "2026-01-01T14:11:35Z", "step": 0, "value": 299.3901067657753 },
+        { "at": "2026-01-01T15:11:35Z", "step": 0, "value": 298.7427451449564 },
+        { "at": "2026-01-01T16:11:35Z", "step": 0, "value": 301.1539965499358 },
+        { "at": "2026-01-01T17:11:35Z", "step": 0, "value": 299.23150281101374 },
+        { "at": "2026-01-01T18:11:35Z", "step": 0, "value": 298.81866790341616 },
+        { "at": "2026-01-01T19:11:35Z", "step": 0, "value": 300.4581125927795 },
+        { "at": "2026-01-01T20:11:35Z", "step": 0, "value": 300.16307695371376 },
+        { "at": "2026-01-01T21:11:35Z", "step": 0, "value": 302.12423449947187 },
+        { "at": "2026-01-01T22:11:35Z", "step": 0, "value": 301.78579940799204 },
+        { "at": "2026-01-01T23:11:35Z", "step": 0, "value": 301.9123753230441 },
+        { "at": "2026-01-02T00:11:35Z", "step": 0, "value": 299.4552923077434 },
+        { "at": "2026-01-02T01:11:35Z", "step": 0, "value": 302.30333653463174 },
+        { "at": "2026-01-02T02:11:35Z", "step": 0, "value": 303.3724882237176 },
+        { "at": "2026-01-02T03:11:35Z", "step": 0, "value": 302.4210607972607 },
+        { "at": "2026-01-02T04:11:35Z", "step": 0, "value": 303.27424340420856 },
+        { "at": "2026-01-02T05:11:35Z", "step": 0, "value": 303.54351096805715 },
+        { "at": "2026-01-02T06:11:35Z", "step": 0, "value": 304.1536567857958 },
+        { "at": "2026-01-02T07:11:35Z", "step": 0, "value": 304.54002794932256 },
+        { "at": "2026-01-02T08:11:35Z", "step": 0, "value": 303.7862823644138 },
+        { "at": "2026-01-02T09:11:35Z", "step": 1, "value": 305.4767260766158 },
+        { "at": "2026-01-02T10:11:35Z", "step": 1, "value": 303.0877989657124 },
+        { "at": "2026-01-02T11:11:35Z", "step": 1, "value": 304.15599398025387 },
+        { "at": "2026-01-02T12:11:35Z", "step": 1, "value": 305.93408778987606 },
+        { "at": "2026-01-02T13:11:35Z", "step": 1, "value": 305.63597004755104 },
+        { "at": "2026-01-02T14:11:35Z", "step": 1, "value": 305.52391114277145 },
+        { "at": "2026-01-02T15:11:35Z", "step": 1, "value": 308.8135482310351 },
+        { "at": "2026-01-02T16:11:35Z", "step": 1, "value": 307.2334749658487 },
+        { "at": "2026-01-02T17:11:35Z", "step": 1, "value": 307.7827571983067 },
+        { "at": "2026-01-02T18:11:35Z", "step": 1, "value": 308.2827541362583 },
+        { "at": "2026-01-02T19:11:35Z", "step": 1, "value": 307.38192181669825 },
+        { "at": "2026-01-02T20:11:35Z", "step": 1, "value": 307.50375462791595 },
+        { "at": "2026-01-02T21:11:35Z", "step": 1, "value": 306.7010949467642 },
+        { "at": "2026-01-02T22:11:35Z", "step": 1, "value": 310.5716982464058 },
+        { "at": "2026-01-02T23:11:35Z", "step": 1, "value": 309.1487976032904 },
+        { "at": "2026-01-03T00:11:35Z", "step": 1, "value": 311.15591259599466 },
+        { "at": "2026-01-03T01:11:35Z", "step": 1, "value": 311.06007662989236 },
+        { "at": "2026-01-03T02:11:35Z", "step": 1, "value": 310.1818146743455 },
+        { "at": "2026-01-03T03:11:35Z", "step": 1, "value": 311.4912738961363 },
+        { "at": "2026-01-03T04:11:35Z", "step": 1, "value": 310.77281039650967 },
+        { "at": "2026-01-03T05:11:35Z", "step": 1, "value": 311.72109239478823 },
+        { "at": "2026-01-03T06:11:35Z", "step": 1, "value": 312.41235258940776 },
+        { "at": "2026-01-03T07:11:35Z", "step": 1, "value": 311.1224016005344 },
+        { "at": "2026-01-03T08:11:35Z", "step": 1, "value": 313.3040190276322 },
+        { "at": "2026-01-03T09:11:35Z", "step": 1, "value": 312.2785151313299 },
+        { "at": "2026-01-03T10:11:35Z", "step": 1, "value": 311.5171875276731 },
+        { "at": "2026-01-03T11:11:35Z", "step": 1, "value": 312.1729390527359 }
+      ],
+      "unit": "example.test/owner/widgets"
+    },
+    {
+      "baseline": {
+        "first": {
+          "author": "Generated Author",
+          "committed_at": "2026-01-02T16:00:00Z",
+          "sha": "c1d4faac84af2200c4aa7d08f31498c9b5ed00a7",
+          "summary": "commit 40",
+          "url": "https://example.test/example.test/owner/widgets/commit/c1d4faac84af2200c4aa7d08f31498c9b5ed00a7"
+        },
+        "from": "2026-01-02T16:11:25Z",
+        "high": 21.372778320068065,
+        "last": {
+          "author": "Generated Author",
+          "committed_at": "2026-01-03T11:00:00Z",
+          "sha": "8e6275feee32ce397c5f3ec0971c5d562a23485b",
+          "summary": "commit 59",
+          "url": "https://example.test/example.test/owner/widgets/commit/8e6275feee32ce397c5f3ec0971c5d562a23485b"
+        },
+        "low": 18.520910964362578,
+        "mean": 19.94684464221532,
+        "measurements": 20,
+        "noise": "measured",
+        "sd": 0.40920576773374095,
+        "to": "2026-01-03T11:11:25Z"
+      },
+      "commit_related": true,
+      "current": 19.616312675098072,
+      "description": "queue-depth as generated",
+      "direction": "max",
+      "file": "services/queue/budgets.yaml",
+      "id": "queue-depth",
+      "labels": [],
+      "limit": 40.0,
+      "measure_unit": "s",
+      "measured_at": "2026-01-03T11:11:25Z",
+      "over_limit": false,
+      "path": ["services", "queue"],
+      "position": -0.8077402450796276,
+      "state": "normal",
+      "trend": [
+        { "at": "2026-01-02T16:11:25Z", "step": 0, "value": 20.049603756826077 },
+        { "at": "2026-01-02T17:11:25Z", "step": 0, "value": 20.762511414923324 },
+        { "at": "2026-01-02T18:11:25Z", "step": 0, "value": 19.821433915593826 },
+        { "at": "2026-01-02T19:11:25Z", "step": 0, "value": 19.625173427187935 },
+        { "at": "2026-01-02T20:11:25Z", "step": 0, "value": 19.545492074836297 },
+        { "at": "2026-01-02T21:11:25Z", "step": 0, "value": 20.08396171728244 },
+        { "at": "2026-01-02T22:11:25Z", "step": 0, "value": 20.236763451715447 },
+        { "at": "2026-01-02T23:11:25Z", "step": 0, "value": 19.564335967419836 },
+        { "at": "2026-01-03T00:11:25Z", "step": 0, "value": 20.0952491521008 },
+        { "at": "2026-01-03T01:11:25Z", "step": 0, "value": 19.492012512404337 },
+        { "at": "2026-01-03T02:11:25Z", "step": 0, "value": 20.44040061180527 },
+        { "at": "2026-01-03T03:11:25Z", "step": 0, "value": 19.88490654279731 },
+        { "at": "2026-01-03T04:11:25Z", "step": 0, "value": 20.26169484277576 },
+        { "at": "2026-01-03T05:11:25Z", "step": 0, "value": 19.662359135593487 },
+        { "at": "2026-01-03T06:11:25Z", "step": 0, "value": 19.541943995162892 },
+        { "at": "2026-01-03T07:11:25Z", "step": 0, "value": 20.889116913362976 },
+        { "at": "2026-01-03T08:11:25Z", "step": 0, "value": 20.018366986578215 },
+        { "at": "2026-01-03T09:11:25Z", "step": 0, "value": 19.632356996735123 },
+        { "at": "2026-01-03T10:11:25Z", "step": 0, "value": 19.71289675410701 },
+        { "at": "2026-01-03T11:11:25Z", "step": 0, "value": 19.616312675098072 }
+      ],
+      "unit": "example.test/owner/widgets"
+    }
+  ],
+  "schema_version": 1,
+  "totals": {
+    "accepted": 1,
+    "better": 0,
+    "budgets": 4,
+    "fixed": 0,
+    "learning": 0,
+    "normal": 1,
+    "over_limit": 0,
+    "unmeasured": 0,
+    "worse": 2
+  },
+  "units": [
+    {
+      "analysis": {
+        "confidence": { "layer": "default", "value": 0.997 },
+        "min_measurements": { "layer": "default", "value": 5 },
+        "min_measurements_after": { "layer": "default", "value": 3 },
+        "min_noise_ratio": { "layer": "project", "name": "run 1000059", "value": 3.5 },
+        "noise_floor_percent": { "layer": "default", "value": 1.0 }
+      },
+      "label": "owner/widgets",
+      "limited": false,
+      "runs": 60,
+      "totals": {
+        "accepted": 1,
+        "better": 0,
+        "budgets": 4,
+        "fixed": 0,
+        "learning": 0,
+        "normal": 1,
+        "over_limit": 0,
+        "unmeasured": 0,
+        "worse": 2
+      },
+      "unit": "example.test/owner/widgets"
+    },
+    {
+      "analysis": {
+        "confidence": { "layer": "default", "value": 0.997 },
+        "min_measurements": { "layer": "default", "value": 5 },
+        "min_measurements_after": { "layer": "default", "value": 3 },
+        "min_noise_ratio": { "layer": "default", "value": 3.0 },
+        "noise_floor_percent": { "layer": "default", "value": 1.0 }
+      },
+      "label": "owner/gadgets",
+      "limited": false,
+      "runs": 40,
+      "totals": {
+        "accepted": 0,
+        "better": 0,
+        "budgets": 0,
+        "fixed": 0,
+        "learning": 0,
+        "normal": 0,
+        "over_limit": 0,
+        "unmeasured": 0,
+        "worse": 0
+      },
+      "unit": "example.test/owner/gadgets"
+    }
+  ],
+  "window": { "since": "2026-01-01T00:00:00Z", "until": "2026-01-04T00:00:00Z" }
+}

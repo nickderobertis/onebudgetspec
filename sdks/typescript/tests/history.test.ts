@@ -62,8 +62,12 @@ type Question = {
 const questions: { repositories: string[]; questions: Question[] } = JSON.parse(
   readFileSync(join(HISTORY, "questions.json"), "utf8"),
 );
-const answers: Record<string, unknown> = JSON.parse(
-  readFileSync(join(HISTORY, "answers.json"), "utf8"),
+// One committed file a question, each the binary's answer to it.
+const answers: Record<string, unknown> = Object.fromEntries(
+  readdirSync(join(HISTORY, "answers")).map((file) => [
+    file.replace(/\.json$/, ""),
+    JSON.parse(readFileSync(join(HISTORY, "answers", file), "utf8")),
+  ]),
 );
 
 const VARIABLES = [
@@ -220,7 +224,7 @@ async function ask(
   }
 }
 
-test("every shared question is answered as answers.json holds, then again from the cache alone", async () => {
+test("every shared question is answered as its committed answer holds, then again from the cache alone", async () => {
   const reader = fixtureReader();
   const userFile = join(reader.cwd, "xdg", "onebudgetspec", "config.yaml");
   /** Each question's steady answer, asked once each in order. */

@@ -756,14 +756,14 @@ fn floats(value: Value) -> Value {
 }
 
 /// Hold an installed SDK's answers to the history questions `list`, `tree`, `budget`,
-/// `shifts`, `change`, `config-widgets` and `export` to `conformance/history/answers.json`,
+/// `shifts`, `change`, `config-widgets` and `export` to `conformance/history/answers`,
 /// which the binary and the library answer alike, and its refresh to naming both
 /// repositories.
 pub fn assert_history_answers(printed: &Value) {
-    let answers: Value = serde_json::from_slice(
-        &fs::read(root().join("conformance/history/answers.json")).expect("the answers"),
-    )
-    .expect("JSON");
+    let answer_of = |name: &str| -> Value {
+        let path = root().join(format!("conformance/history/answers/{name}.json"));
+        serde_json::from_slice(&fs::read(path).expect("the answer")).expect("JSON")
+    };
     for (key, name) in [
         ("list", "list"),
         ("tree", "tree"),
@@ -778,7 +778,7 @@ pub fn assert_history_answers(printed: &Value) {
         // JavaScript writes 3.0 as 3: every number is compared as the float it is.
         assert_eq!(
             floats(answer),
-            floats(answers[name].clone()),
+            floats(answer_of(name)),
             "{key} differs from the binary's answer"
         );
     }

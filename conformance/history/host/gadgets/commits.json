@@ -2,9 +2,7 @@
   {
     "author": "Generated Author",
     "committed_at": "2026-01-02T15:00:00Z",
-    "parents": [
-      "f95da686248644a9e54cbfb24cd57cf19a186770"
-    ],
+    "parents": ["f95da686248644a9e54cbfb24cd57cf19a186770"],
     "sha": "bba48feb26d92e194e0a30bde813b7d27f403be2",
     "summary": "commit 39",
     "url": "https://example.test/example.test/owner/gadgets/commit/bba48feb26d92e194e0a30bde813b7d27f403be2"
@@ -12,9 +10,7 @@
   {
     "author": "Generated Author",
     "committed_at": "2026-01-02T14:00:00Z",
-    "parents": [
-      "c26bbd488f010c9e4abb5d32ca33bb4c564c28e4"
-    ],
+    "parents": ["c26bbd488f010c9e4abb5d32ca33bb4c564c28e4"],
     "sha": "f95da686248644a9e54cbfb24cd57cf19a186770",
     "summary": "commit 38",
     "url": "https://example.test/example.test/owner/gadgets/commit/f95da686248644a9e54cbfb24cd57cf19a186770"
@@ -22,9 +18,7 @@
   {
     "author": "Generated Author",
     "committed_at": "2026-01-02T13:00:00Z",
-    "parents": [
-      "a02b51696a9768fe962eed98b69a788d880dddbb"
-    ],
+    "parents": ["a02b51696a9768fe962eed98b69a788d880dddbb"],
     "sha": "c26bbd488f010c9e4abb5d32ca33bb4c564c28e4",
     "summary": "commit 37",
     "url": "https://example.test/example.test/owner/gadgets/commit/c26bbd488f010c9e4abb5d32ca33bb4c564c28e4"
@@ -32,9 +26,7 @@
   {
     "author": "Generated Author",
     "committed_at": "2026-01-02T12:00:00Z",
-    "parents": [
-      "9d8d9c3218290ef7448d47605a3904f42546b1bf"
-    ],
+    "parents": ["9d8d9c3218290ef7448d47605a3904f42546b1bf"],
     "sha": "a02b51696a9768fe962eed98b69a788d880dddbb",
     "summary": "commit 36",
     "url": "https://example.test/example.test/owner/gadgets/commit/a02b51696a9768fe962eed98b69a788d880dddbb"
@@ -42,9 +34,7 @@
   {
     "author": "Generated Author",
     "committed_at": "2026-01-02T11:00:00Z",
-    "parents": [
-      "39f76b491470e8539a803a455a3708eb4a115214"
-    ],
+    "parents": ["39f76b491470e8539a803a455a3708eb4a115214"],
     "sha": "9d8d9c3218290ef7448d47605a3904f42546b1bf",
     "summary": "commit 35",
     "url": "https://example.test/example.test/owner/gadgets/commit/9d8d9c3218290ef7448d47605a3904f42546b1bf"
@@ -52,9 +42,7 @@
   {
     "author": "Generated Author",
     "committed_at": "2026-01-02T10:00:00Z",
-    "parents": [
-      "2e40e4c3faa4285d165ea659a7d7befb749faa65"
-    ],
+    "parents": ["2e40e4c3faa4285d165ea659a7d7befb749faa65"],
     "sha": "39f76b491470e8539a803a455a3708eb4a115214",
     "summary": "commit 34",
     "url": "https://example.test/example.test/owner/gadgets/commit/39f76b491470e8539a803a455a3708eb4a115214"
@@ -62,9 +50,7 @@
   {
     "author": "Generated Author",
     "committed_at": "2026-01-02T09:00:00Z",
-    "parents": [
-      "6ab85c4927136333470b7316a7e8d373650ce233"
-    ],
+    "parents": ["6ab85c4927136333470b7316a7e8d373650ce233"],
     "sha": "2e40e4c3faa4285d165ea659a7d7befb749faa65",
     "summary": "commit 33",
     "url": "https://example.test/example.test/owner/gadgets/commit/2e40e4c3faa4285d165ea659a7d7befb749faa65"
@@ -72,9 +58,7 @@
   {
     "author": "Generated Author",
     "committed_at": "2026-01-02T08:00:00Z",
-    "parents": [
-      "805eb8045b83f961acbcbcb35234b9bba50be1d6"
-    ],
+    "parents": ["805eb8045b83f961acbcbcb35234b9bba50be1d6"],
     "sha": "6ab85c4927136333470b7316a7e8d373650ce233",
     "summary": "commit 32",
     "url": "https://example.test/example.test/owner/gadgets/commit/6ab85c4927136333470b7316a7e8d373650ce233"
@@ -82,9 +66,7 @@
   {
     "author": "Generated Author",
     "committed_at": "2026-01-02T07:00:00Z",
-    "parents": [
-      "861ee6a4d09f0176454dffd9a637067f251d05f6"
-    ],
+    "parents": ["861ee6a4d09f0176454dffd9a637067f251d05f6"],
     "sha": "805eb8045b83f961acbcbcb35234b9bba50be1d6",
     "summary": "commit 31",
     "url": "https://example.test/example.test/owner/gadgets/commit/805eb8045b83f961acbcbcb35234b9bba50be1d6"
@@ -92,9 +74,7 @@
   {
     "author": "Generated Author",
     "committed_at": "2026-01-02T06:00:00Z",
-    "parents": [
-      "62c31bb97b6038a281e70306339af2c9122cf717"
-    ],
+    "parents": ["62c31bb97b6038a281e70306339af2c9122cf717"],
     "sha": "861ee6a4d09f0176454dffd9a637067f251d05f6",
     "summary": "commit 30",
     "url": "https://example.test/example.test/owner/gadgets/commit/861ee6a4d09f0176454dffd9a637067f251d05f6"
@@ -102,9 +82,7 @@
   {
     "author": "Generated Author",
     "committed_at": "2026-01-02T05:00:00Z",
-    "parents": [
-      "6804372f1190931014c23fa1060eff91f94e2daa"
-    ],
+    "parents": ["6804372f1190931014c23fa1060eff91f94e2daa"],
     "sha": "62c31bb97b6038a281e70306339af2c9122cf717",
     "summary": "commit 29",
     "url": "https://example.test/example.test/owner/gadgets/commit/62c31bb97b6038a281e70306339af2c9122cf717"
@@ -112,9 +90,7 @@
   {
     "author": "Generated Author",
     "committed_at": "2026-01-02T04:00:00Z",
-    "parents": [
-      "4608db614357e0d43eaf7ecff1c0c95dc45f1b0b"
-    ],
+    "parents": ["4608db614357e0d43eaf7ecff1c0c95dc45f1b0b"],
     "sha": "6804372f1190931014c23fa1060eff91f94e2daa",
     "summary": "commit 28",
     "url": "https://example.test/example.test/owner/gadgets/commit/6804372f1190931014c23fa1060eff91f94e2daa"
@@ -122,9 +98,7 @@
   {
     "author": "Generated Author",
     "committed_at": "2026-01-02T03:00:00Z",
-    "parents": [
-      "765093168e9e7dc8ed5356f576f5725614110cab"
-    ],
+    "parents": ["765093168e9e7dc8ed5356f576f5725614110cab"],
     "sha": "4608db614357e0d43eaf7ecff1c0c95dc45f1b0b",
     "summary": "commit 27",
     "url": "https://example.test/example.test/owner/gadgets/commit/4608db614357e0d43eaf7ecff1c0c95dc45f1b0b"
@@ -132,9 +106,7 @@
   {
     "author": "Generated Author",
     "committed_at": "2026-01-02T02:00:00Z",
-    "parents": [
-      "ba436b1d0fe85daacf855256992b2301a0bbcd37"
-    ],
+    "parents": ["ba436b1d0fe85daacf855256992b2301a0bbcd37"],
     "sha": "765093168e9e7dc8ed5356f576f5725614110cab",
     "summary": "commit 26",
     "url": "https://example.test/example.test/owner/gadgets/commit/765093168e9e7dc8ed5356f576f5725614110cab"
@@ -142,9 +114,7 @@
   {
     "author": "Generated Author",
     "committed_at": "2026-01-02T01:00:00Z",
-    "parents": [
-      "cd788039e5c52483bb39158535ac35f997238b3b"
-    ],
+    "parents": ["cd788039e5c52483bb39158535ac35f997238b3b"],
     "sha": "ba436b1d0fe85daacf855256992b2301a0bbcd37",
     "summary": "commit 25",
     "url": "https://example.test/example.test/owner/gadgets/commit/ba436b1d0fe85daacf855256992b2301a0bbcd37"
@@ -152,9 +122,7 @@
   {
     "author": "Generated Author",
     "committed_at": "2026-01-02T00:00:00Z",
-    "parents": [
-      "505b29968fce4c831b5b08e6eebf57ab49c35ae0"
-    ],
+    "parents": ["505b29968fce4c831b5b08e6eebf57ab49c35ae0"],
     "sha": "cd788039e5c52483bb39158535ac35f997238b3b",
     "summary": "commit 24",
     "url": "https://example.test/example.test/owner/gadgets/commit/cd788039e5c52483bb39158535ac35f997238b3b"
@@ -162,9 +130,7 @@
   {
     "author": "Generated Author",
     "committed_at": "2026-01-01T23:00:00Z",
-    "parents": [
-      "67054026b857c031b968153f008c3cc439c52308"
-    ],
+    "parents": ["67054026b857c031b968153f008c3cc439c52308"],
     "sha": "505b29968fce4c831b5b08e6eebf57ab49c35ae0",
     "summary": "commit 23",
     "url": "https://example.test/example.test/owner/gadgets/commit/505b29968fce4c831b5b08e6eebf57ab49c35ae0"
@@ -172,9 +138,7 @@
   {
     "author": "Generated Author",
     "committed_at": "2026-01-01T22:00:00Z",
-    "parents": [
-      "20b5f6098c59aa3ac12f28e129f9c040d816b711"
-    ],
+    "parents": ["20b5f6098c59aa3ac12f28e129f9c040d816b711"],
     "sha": "67054026b857c031b968153f008c3cc439c52308",
     "summary": "commit 22",
     "url": "https://example.test/example.test/owner/gadgets/commit/67054026b857c031b968153f008c3cc439c52308"
@@ -182,9 +146,7 @@
   {
     "author": "Generated Author",
     "committed_at": "2026-01-01T21:00:00Z",
-    "parents": [
-      "6e31641f94c12d3b0768639dd95a669b96e3f211"
-    ],
+    "parents": ["6e31641f94c12d3b0768639dd95a669b96e3f211"],
     "sha": "20b5f6098c59aa3ac12f28e129f9c040d816b711",
     "summary": "commit 21",
     "url": "https://example.test/example.test/owner/gadgets/commit/20b5f6098c59aa3ac12f28e129f9c040d816b711"
@@ -192,9 +154,7 @@
   {
     "author": "Generated Author",
     "committed_at": "2026-01-01T20:00:00Z",
-    "parents": [
-      "84e6fb3df9545a471b54b3e90a80cf74fd390564"
-    ],
+    "parents": ["84e6fb3df9545a471b54b3e90a80cf74fd390564"],
     "sha": "6e31641f94c12d3b0768639dd95a669b96e3f211",
     "summary": "commit 20",
     "url": "https://example.test/example.test/owner/gadgets/commit/6e31641f94c12d3b0768639dd95a669b96e3f211"
@@ -202,9 +162,7 @@
   {
     "author": "Generated Author",
     "committed_at": "2026-01-01T19:00:00Z",
-    "parents": [
-      "3b09a4510cd6ea4f0ee2ddeb60d11ccde0e9e83d"
-    ],
+    "parents": ["3b09a4510cd6ea4f0ee2ddeb60d11ccde0e9e83d"],
     "sha": "84e6fb3df9545a471b54b3e90a80cf74fd390564",
     "summary": "commit 19",
     "url": "https://example.test/example.test/owner/gadgets/commit/84e6fb3df9545a471b54b3e90a80cf74fd390564"
@@ -212,9 +170,7 @@
   {
     "author": "Generated Author",
     "committed_at": "2026-01-01T18:00:00Z",
-    "parents": [
-      "7afc9344a3d7668cb3171dda5175d3ba9cffd714"
-    ],
+    "parents": ["7afc9344a3d7668cb3171dda5175d3ba9cffd714"],
     "sha": "3b09a4510cd6ea4f0ee2ddeb60d11ccde0e9e83d",
     "summary": "commit 18",
     "url": "https://example.test/example.test/owner/gadgets/commit/3b09a4510cd6ea4f0ee2ddeb60d11ccde0e9e83d"
@@ -222,9 +178,7 @@
   {
     "author": "Generated Author",
     "committed_at": "2026-01-01T17:00:00Z",
-    "parents": [
-      "c9157a2b1266263a3c6c23ea4773a75159abc3cb"
-    ],
+    "parents": ["c9157a2b1266263a3c6c23ea4773a75159abc3cb"],
     "sha": "7afc9344a3d7668cb3171dda5175d3ba9cffd714",
     "summary": "commit 17",
     "url": "https://example.test/example.test/owner/gadgets/commit/7afc9344a3d7668cb3171dda5175d3ba9cffd714"
@@ -232,9 +186,7 @@
   {
     "author": "Generated Author",
     "committed_at": "2026-01-01T16:00:00Z",
-    "parents": [
-      "5d1b502c9ce52146303dc2ce9c74c4ffcaaa89a7"
-    ],
+    "parents": ["5d1b502c9ce52146303dc2ce9c74c4ffcaaa89a7"],
     "sha": "c9157a2b1266263a3c6c23ea4773a75159abc3cb",
     "summary": "commit 16",
     "url": "https://example.test/example.test/owner/gadgets/commit/c9157a2b1266263a3c6c23ea4773a75159abc3cb"
@@ -242,9 +194,7 @@
   {
     "author": "Generated Author",
     "committed_at": "2026-01-01T15:00:00Z",
-    "parents": [
-      "25385bef737b42265223ddd769c5d28bb9809781"
-    ],
+    "parents": ["25385bef737b42265223ddd769c5d28bb9809781"],
     "sha": "5d1b502c9ce52146303dc2ce9c74c4ffcaaa89a7",
     "summary": "commit 15",
     "url": "https://example.test/example.test/owner/gadgets/commit/5d1b502c9ce52146303dc2ce9c74c4ffcaaa89a7"
@@ -252,9 +202,7 @@
   {
     "author": "Generated Author",
     "committed_at": "2026-01-01T14:00:00Z",
-    "parents": [
-      "89ea8ced35eab623456c57977a7ce6715c6c04b6"
-    ],
+    "parents": ["89ea8ced35eab623456c57977a7ce6715c6c04b6"],
     "sha": "25385bef737b42265223ddd769c5d28bb9809781",
     "summary": "commit 14",
     "url": "https://example.test/example.test/owner/gadgets/commit/25385bef737b42265223ddd769c5d28bb9809781"
@@ -262,9 +210,7 @@
   {
     "author": "Generated Author",
     "committed_at": "2026-01-01T13:00:00Z",
-    "parents": [
-      "d45d754d07747fbba7c1ac442ecd774862bb7d80"
-    ],
+    "parents": ["d45d754d07747fbba7c1ac442ecd774862bb7d80"],
     "sha": "89ea8ced35eab623456c57977a7ce6715c6c04b6",
     "summary": "commit 13",
     "url": "https://example.test/example.test/owner/gadgets/commit/89ea8ced35eab623456c57977a7ce6715c6c04b6"
@@ -272,9 +218,7 @@
   {
     "author": "Generated Author",
     "committed_at": "2026-01-01T12:00:00Z",
-    "parents": [
-      "49bce499614955246e34592577a7d14d5ff89b30"
-    ],
+    "parents": ["49bce499614955246e34592577a7d14d5ff89b30"],
     "sha": "d45d754d07747fbba7c1ac442ecd774862bb7d80",
     "summary": "commit 12",
     "url": "https://example.test/example.test/owner/gadgets/commit/d45d754d07747fbba7c1ac442ecd774862bb7d80"
@@ -282,9 +226,7 @@
   {
     "author": "Generated Author",
     "committed_at": "2026-01-01T11:00:00Z",
-    "parents": [
-      "93a95be7fba1c9556511524231d5d93bfada7d86"
-    ],
+    "parents": ["93a95be7fba1c9556511524231d5d93bfada7d86"],
     "sha": "49bce499614955246e34592577a7d14d5ff89b30",
     "summary": "commit 11",
     "url": "https://example.test/example.test/owner/gadgets/commit/49bce499614955246e34592577a7d14d5ff89b30"
@@ -292,9 +234,7 @@
   {
     "author": "Generated Author",
     "committed_at": "2026-01-01T10:00:00Z",
-    "parents": [
-      "7297bb977dc872aca7ab779b012180aa43551a77"
-    ],
+    "parents": ["7297bb977dc872aca7ab779b012180aa43551a77"],
     "sha": "93a95be7fba1c9556511524231d5d93bfada7d86",
     "summary": "commit 10",
     "url": "https://example.test/example.test/owner/gadgets/commit/93a95be7fba1c9556511524231d5d93bfada7d86"
@@ -302,9 +242,7 @@
   {
     "author": "Generated Author",
     "committed_at": "2026-01-01T09:00:00Z",
-    "parents": [
-      "8dbeab4d1885811c2123d09425b5079dfb3c3531"
-    ],
+    "parents": ["8dbeab4d1885811c2123d09425b5079dfb3c3531"],
     "sha": "7297bb977dc872aca7ab779b012180aa43551a77",
     "summary": "commit 9",
     "url": "https://example.test/example.test/owner/gadgets/commit/7297bb977dc872aca7ab779b012180aa43551a77"
@@ -312,9 +250,7 @@
   {
     "author": "Generated Author",
     "committed_at": "2026-01-01T08:00:00Z",
-    "parents": [
-      "defddbb1c259186427ff3be5ca29a60237327674"
-    ],
+    "parents": ["defddbb1c259186427ff3be5ca29a60237327674"],
     "sha": "8dbeab4d1885811c2123d09425b5079dfb3c3531",
     "summary": "commit 8",
     "url": "https://example.test/example.test/owner/gadgets/commit/8dbeab4d1885811c2123d09425b5079dfb3c3531"
@@ -322,9 +258,7 @@
   {
     "author": "Generated Author",
     "committed_at": "2026-01-01T07:00:00Z",
-    "parents": [
-      "4c956bcc2a199235a1100965161947f79f49668f"
-    ],
+    "parents": ["4c956bcc2a199235a1100965161947f79f49668f"],
     "sha": "defddbb1c259186427ff3be5ca29a60237327674",
     "summary": "commit 7",
     "url": "https://example.test/example.test/owner/gadgets/commit/defddbb1c259186427ff3be5ca29a60237327674"
@@ -332,9 +266,7 @@
   {
     "author": "Generated Author",
     "committed_at": "2026-01-01T06:00:00Z",
-    "parents": [
-      "bbb8a6a92576030daee4d84a9cd2bbc6f0faab33"
-    ],
+    "parents": ["bbb8a6a92576030daee4d84a9cd2bbc6f0faab33"],
     "sha": "4c956bcc2a199235a1100965161947f79f49668f",
     "summary": "commit 6",
     "url": "https://example.test/example.test/owner/gadgets/commit/4c956bcc2a199235a1100965161947f79f49668f"
@@ -342,9 +274,7 @@
   {
     "author": "Generated Author",
     "committed_at": "2026-01-01T05:00:00Z",
-    "parents": [
-      "647998c55ebe474faf2707e7d0d946629f134dad"
-    ],
+    "parents": ["647998c55ebe474faf2707e7d0d946629f134dad"],
     "sha": "bbb8a6a92576030daee4d84a9cd2bbc6f0faab33",
     "summary": "commit 5",
     "url": "https://example.test/example.test/owner/gadgets/commit/bbb8a6a92576030daee4d84a9cd2bbc6f0faab33"
@@ -352,9 +282,7 @@
   {
     "author": "Generated Author",
     "committed_at": "2026-01-01T04:00:00Z",
-    "parents": [
-      "616198a35a6b829326328426e6df308730e78c12"
-    ],
+    "parents": ["616198a35a6b829326328426e6df308730e78c12"],
     "sha": "647998c55ebe474faf2707e7d0d946629f134dad",
     "summary": "commit 4",
     "url": "https://example.test/example.test/owner/gadgets/commit/647998c55ebe474faf2707e7d0d946629f134dad"
@@ -362,9 +290,7 @@
   {
     "author": "Generated Author",
     "committed_at": "2026-01-01T03:00:00Z",
-    "parents": [
-      "54a8154f866cd9d717e5998b7421271066141757"
-    ],
+    "parents": ["54a8154f866cd9d717e5998b7421271066141757"],
     "sha": "616198a35a6b829326328426e6df308730e78c12",
     "summary": "commit 3",
     "url": "https://example.test/example.test/owner/gadgets/commit/616198a35a6b829326328426e6df308730e78c12"
@@ -372,9 +298,7 @@
   {
     "author": "Generated Author",
     "committed_at": "2026-01-01T02:00:00Z",
-    "parents": [
-      "722b2d9316532327c5cd926a04c5ef2e37ba1f73"
-    ],
+    "parents": ["722b2d9316532327c5cd926a04c5ef2e37ba1f73"],
     "sha": "54a8154f866cd9d717e5998b7421271066141757",
     "summary": "commit 2",
     "url": "https://example.test/example.test/owner/gadgets/commit/54a8154f866cd9d717e5998b7421271066141757"
@@ -382,9 +306,7 @@
   {
     "author": "Generated Author",
     "committed_at": "2026-01-01T01:00:00Z",
-    "parents": [
-      "2a718bc6a2bb8011d72e0cc748a329e4a6fd4af8"
-    ],
+    "parents": ["2a718bc6a2bb8011d72e0cc748a329e4a6fd4af8"],
     "sha": "722b2d9316532327c5cd926a04c5ef2e37ba1f73",
     "summary": "commit 1",
     "url": "https://example.test/example.test/owner/gadgets/commit/722b2d9316532327c5cd926a04c5ef2e37ba1f73"

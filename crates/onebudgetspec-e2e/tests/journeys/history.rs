@@ -10,6 +10,7 @@ use onebudgetspec_core::history::{
     self, BudgetQuery, BudgetState, ChangeQuery, ChangeRowsQuery, ExportChange, ExportQuery,
     ListQuery, Reader, ShiftsQuery, Sort, Store, TreeQuery,
 };
+use onebudgetspec_e2e::biome_formatted;
 use onebudgetspec_e2e::history::{
     FixtureReader, GADGETS, PULL_HEAD, WIDGETS, conformance_history, steady, write_fixture_host,
 };
@@ -39,8 +40,32 @@ fn files(directory: &Path) -> Vec<(PathBuf, Vec<u8>)> {
     found
 }
 
+/// Whether `path`, from the host's directory, is an entry's file: the bytes CI saved, which
+/// the provider serves as they are, rather than the provider's own JSON state.
+fn saved_entry(path: &Path) -> bool {
+    path.components().any(|part| part.as_os_str() == "files")
+}
+
+/// The host's files as they are compared: an entry's file by its bytes, the provider's own
+/// state by its JSON, which the committed copy holds as biome formats it.
+fn compared(directory: &Path) -> Vec<(PathBuf, Value)> {
+    files(directory)
+        .into_iter()
+        .map(|(path, bytes)| {
+            let value = if saved_entry(&path) {
+                json!(bytes)
+            } else {
+                serde_json::from_slice(&bytes)
+                    .unwrap_or_else(|error| panic!("{}: {error}", path.display()))
+            };
+            (path, value)
+        })
+        .collect()
+}
+
 /// The committed fixture host every layer asks its questions of is what the generator
-/// writes; `ONEBUDGETSPEC_WRITE_FIXTURES=1` writes it again.
+/// writes; `ONEBUDGETSPEC_WRITE_FIXTURES=1` writes it again, the provider's own state as
+/// biome formats it and each entry's file as CI saved it.
 #[test]
 fn the_fixture_host_is_what_the_generator_writes() {
     let committed = conformance_history().join("host");
@@ -49,13 +74,19 @@ fn the_fixture_host_is_what_the_generator_writes() {
     if std::env::var_os("ONEBUDGETSPEC_WRITE_FIXTURES").is_some() {
         let _ = fs::remove_dir_all(&committed);
         for (path, bytes) in files(written.path()) {
-            let target = committed.join(path);
+            let target = committed.join(&path);
+            let bytes = if saved_entry(&path) {
+                bytes
+            } else {
+                let named = Path::new("conformance/history/host").join(&path);
+                biome_formatted(&named.to_string_lossy().replace('\\', "/"), &bytes)
+            };
             fs::create_dir_all(target.parent().expect("a directory")).expect("made");
             fs::write(target, bytes).expect("written");
         }
     }
     assert!(
-        files(&committed) == files(written.path()),
+        compared(&committed) == compared(written.path()),
         "conformance/history/host is not what the generator writes; run the journeys with ONEBUDGETSPEC_WRITE_FIXTURES=1"
     );
 }
@@ -321,17 +352,15 @@ fn ask(fixture: &FixtureReader, args: &[String]) -> Run {
 }
 
 /// The binary answers every shared question as the Rust library does, each answer valid
-/// against its schema root, and both as the committed answers every SDK suite is held to;
+/// against its schema root, and both as the committed answers every SDK suite is held to,
+/// one file a question in `conformance/history/answers`;
 /// `ONEBUDGETSPEC_WRITE_FIXTURES=1` writes those again. Once the cache is filled, no answer
 /// sends a provider request, from the binary or from the library.
 #[test]
 fn the_binary_answers_every_shared_question_as_the_library_does() {
     let fixture = FixtureReader::new();
-    let answers_path = conformance_history().join("answers.json");
-    let committed: Value = fs::read(&answers_path)
-        .ok()
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .unwrap_or_default();
+    let answers_path = conformance_history().join("answers");
+    let committed = committed_answers(&answers_path);
     let mut answers = serde_json::Map::new();
     for question in questions() {
         let name = question["name"].as_str().expect("a name").to_owned();
@@ -383,20 +412,43 @@ fn the_binary_answers_every_shared_question_as_the_library_does() {
     }
     let answers = Value::Object(answers);
     if std::env::var_os("ONEBUDGETSPEC_WRITE_FIXTURES").is_some() {
-        // One answer a line, so a change shows as the answers it moved.
-        let lines: Vec<String> = answers
-            .as_object()
-            .expect("answers")
-            .iter()
-            .map(|(name, answer)| format!("  {}: {}", json!(name), answer))
-            .collect();
-        let text = format!("{{\n{}\n}}\n", lines.join(",\n"));
-        fs::write(&answers_path, text).expect("written");
+        // One file an answer, as biome formats it, so each stays under biome's size limit
+        // and a change shows as the answers it moved.
+        let _ = fs::remove_dir_all(&answers_path);
+        fs::create_dir_all(&answers_path).expect("made");
+        for (name, answer) in answers.as_object().expect("answers") {
+            let path = format!("conformance/history/answers/{name}.json");
+            let bytes = serde_json::to_vec(answer).expect("JSON");
+            fs::write(
+                answers_path.join(format!("{name}.json")),
+                biome_formatted(&path, &bytes),
+            )
+            .expect("written");
+        }
     }
     assert!(
         committed == answers,
-        "conformance/history/answers.json is not what the binary answers; run the journeys with ONEBUDGETSPEC_WRITE_FIXTURES=1 and read the difference"
+        "conformance/history/answers is not what the binary answers; run the journeys with ONEBUDGETSPEC_WRITE_FIXTURES=1 and read the difference"
     );
+}
+
+/// The committed answers in `directory`, one `<question>.json` each, by question.
+fn committed_answers(directory: &Path) -> Value {
+    let mut answers = serde_json::Map::new();
+    for (path, bytes) in fs::read_dir(directory)
+        .into_iter()
+        .flatten()
+        .map(|entry| entry.expect("an entry").path())
+        .filter_map(|path| fs::read(&path).ok().map(|bytes| (path, bytes)))
+    {
+        let name = path
+            .file_stem()
+            .expect("a name")
+            .to_string_lossy()
+            .into_owned();
+        answers.insert(name, serde_json::from_slice(&bytes).expect("JSON"));
+    }
+    Value::Object(answers)
 }
 
 const SINCE: &str = "2026-01-01T00:00:00Z";

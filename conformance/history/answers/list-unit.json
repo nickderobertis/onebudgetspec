@@ -1,0 +1,319 @@
+{
+  "notes": [],
+  "rows": [
+    {
+      "baseline": {
+        "first": {
+          "author": "Generated Author",
+          "committed_at": "2026-01-02T01:00:00Z",
+          "sha": "ba436b1d0fe85daacf855256992b2301a0bbcd37",
+          "summary": "commit 25",
+          "url": "https://example.test/example.test/owner/gadgets/commit/ba436b1d0fe85daacf855256992b2301a0bbcd37"
+        },
+        "from": "2026-01-02T01:10:15Z",
+        "high": 116.1158639828759,
+        "last": {
+          "author": "Generated Author",
+          "committed_at": "2026-01-02T15:00:00Z",
+          "sha": "bba48feb26d92e194e0a30bde813b7d27f403be2",
+          "summary": "commit 39",
+          "url": "https://example.test/example.test/owner/gadgets/commit/bba48feb26d92e194e0a30bde813b7d27f403be2"
+        },
+        "low": 107.82955190386055,
+        "mean": 111.97270794336822,
+        "measurements": 15,
+        "noise": "floor",
+        "sd": 1.1197270794336822,
+        "to": "2026-01-02T15:10:15Z"
+      },
+      "change": {
+        "amount": -8.328012769336311,
+        "began_at": "2026-01-02T01:10:15Z",
+        "from_zero": false,
+        "kind": "shift",
+        "noise_ratio": 6.922662408004027,
+        "percent": -6.922662408004028
+      },
+      "commit_related": true,
+      "current": 113.2156472521698,
+      "description": "memory-mib as generated",
+      "direction": "max",
+      "file": "app/budgets.yaml",
+      "id": "memory-mib",
+      "labels": ["memory"],
+      "limit": 240.0,
+      "measure_unit": "s",
+      "measured_at": "2026-01-02T15:10:15Z",
+      "over_limit": false,
+      "path": ["app"],
+      "position": 1.1100377329716948,
+      "previous": {
+        "first": {
+          "author": "Generated Author",
+          "committed_at": "2026-01-01T00:00:00Z",
+          "sha": "2a718bc6a2bb8011d72e0cc748a329e4a6fd4af8",
+          "summary": "commit 0",
+          "url": "https://example.test/example.test/owner/gadgets/commit/2a718bc6a2bb8011d72e0cc748a329e4a6fd4af8"
+        },
+        "from": "2026-01-01T00:10:15Z",
+        "high": 124.35125468425966,
+        "last": {
+          "author": "Generated Author",
+          "committed_at": "2026-01-02T00:00:00Z",
+          "sha": "cd788039e5c52483bb39158535ac35f997238b3b",
+          "summary": "commit 24",
+          "url": "https://example.test/example.test/owner/gadgets/commit/cd788039e5c52483bb39158535ac35f997238b3b"
+        },
+        "low": 116.2501867411494,
+        "mean": 120.30072071270453,
+        "measurements": 25,
+        "noise": "floor",
+        "sd": 1.2030072071270455,
+        "to": "2026-01-02T00:10:15Z"
+      },
+      "state": "better",
+      "suspects": {
+        "commits": [
+          {
+            "author": "Generated Author",
+            "committed_at": "2026-01-02T01:00:00Z",
+            "sha": "ba436b1d0fe85daacf855256992b2301a0bbcd37",
+            "summary": "commit 25",
+            "url": "https://example.test/example.test/owner/gadgets/commit/ba436b1d0fe85daacf855256992b2301a0bbcd37"
+          }
+        ],
+        "total": 1
+      },
+      "trend": [
+        { "at": "2026-01-01T00:10:15Z", "step": 0, "value": 119.9666855778426 },
+        { "at": "2026-01-01T01:10:15Z", "step": 0, "value": 120.44053516867066 },
+        { "at": "2026-01-01T02:10:15Z", "step": 0, "value": 117.73989074604204 },
+        { "at": "2026-01-01T03:10:15Z", "step": 0, "value": 121.60547427593644 },
+        { "at": "2026-01-01T04:10:15Z", "step": 0, "value": 119.20350085046 },
+        { "at": "2026-01-01T05:10:15Z", "step": 0, "value": 120.31145064688829 },
+        { "at": "2026-01-01T06:10:15Z", "step": 0, "value": 121.12874541939465 },
+        { "at": "2026-01-01T07:10:15Z", "step": 0, "value": 119.66829345949782 },
+        { "at": "2026-01-01T08:10:15Z", "step": 0, "value": 120.52667921579254 },
+        { "at": "2026-01-01T09:10:15Z", "step": 0, "value": 121.62360797813855 },
+        { "at": "2026-01-01T10:10:15Z", "step": 0, "value": 120.09085506656854 },
+        { "at": "2026-01-01T11:10:15Z", "step": 0, "value": 120.51949679950056 },
+        { "at": "2026-01-01T12:10:15Z", "step": 0, "value": 119.4697845457308 },
+        { "at": "2026-01-01T13:10:15Z", "step": 0, "value": 121.57202335884692 },
+        { "at": "2026-01-01T14:10:15Z", "step": 0, "value": 119.3436564933543 },
+        { "at": "2026-01-01T15:10:15Z", "step": 0, "value": 120.84839944544376 },
+        { "at": "2026-01-01T16:10:15Z", "step": 0, "value": 119.49472940336939 },
+        { "at": "2026-01-01T17:10:15Z", "step": 0, "value": 119.94460242337762 },
+        { "at": "2026-01-01T18:10:15Z", "step": 0, "value": 118.95191692912684 },
+        { "at": "2026-01-01T19:10:15Z", "step": 0, "value": 122.14398085129305 },
+        { "at": "2026-01-01T20:10:15Z", "step": 0, "value": 121.04746265665892 },
+        { "at": "2026-01-01T21:10:15Z", "step": 0, "value": 119.5675136933461 },
+        { "at": "2026-01-01T22:10:15Z", "step": 0, "value": 120.23608213564953 },
+        { "at": "2026-01-01T23:10:15Z", "step": 0, "value": 121.45375139646889 },
+        { "at": "2026-01-02T00:10:15Z", "step": 0, "value": 120.61889928021452 },
+        { "at": "2026-01-02T01:10:15Z", "step": 1, "value": 111.65434214891232 },
+        { "at": "2026-01-02T02:10:15Z", "step": 1, "value": 111.68835463427652 },
+        { "at": "2026-01-02T03:10:15Z", "step": 1, "value": 112.61209592026344 },
+        { "at": "2026-01-02T04:10:15Z", "step": 1, "value": 110.9755194743924 },
+        { "at": "2026-01-02T05:10:15Z", "step": 1, "value": 111.58735535741187 },
+        { "at": "2026-01-02T06:10:15Z", "step": 1, "value": 112.68201519748823 },
+        { "at": "2026-01-02T07:10:15Z", "step": 1, "value": 112.27188785452934 },
+        { "at": "2026-01-02T08:10:15Z", "step": 1, "value": 111.86200894217734 },
+        { "at": "2026-01-02T09:10:15Z", "step": 1, "value": 111.31021662566675 },
+        { "at": "2026-01-02T10:10:15Z", "step": 1, "value": 109.7234504983609 },
+        { "at": "2026-01-02T11:10:15Z", "step": 1, "value": 114.21798188866084 },
+        { "at": "2026-01-02T12:10:15Z", "step": 1, "value": 112.05224207844647 },
+        { "at": "2026-01-02T13:10:15Z", "step": 1, "value": 111.92283791955029 },
+        { "at": "2026-01-02T14:10:15Z", "step": 1, "value": 111.8146633582167 },
+        { "at": "2026-01-02T15:10:15Z", "step": 1, "value": 113.2156472521698 }
+      ],
+      "unit": "example.test/owner/gadgets"
+    },
+    {
+      "baseline": {
+        "first": {
+          "author": "Generated Author",
+          "committed_at": "2026-01-02T06:00:00Z",
+          "sha": "861ee6a4d09f0176454dffd9a637067f251d05f6",
+          "summary": "commit 30",
+          "url": "https://example.test/example.test/owner/gadgets/commit/861ee6a4d09f0176454dffd9a637067f251d05f6"
+        },
+        "from": "2026-01-02T06:10:05Z",
+        "high": 232.1467911427113,
+        "last": {
+          "author": "Generated Author",
+          "committed_at": "2026-01-02T15:00:00Z",
+          "sha": "bba48feb26d92e194e0a30bde813b7d27f403be2",
+          "summary": "commit 39",
+          "url": "https://example.test/example.test/owner/gadgets/commit/bba48feb26d92e194e0a30bde813b7d27f403be2"
+        },
+        "low": 201.812105416874,
+        "mean": 216.97944827979265,
+        "measurements": 10,
+        "noise": "measured",
+        "sd": 3.593822555479785,
+        "to": "2026-01-02T15:10:05Z"
+      },
+      "change": {
+        "amount": 17.039420019907595,
+        "began_at": "2026-01-02T06:00:00Z",
+        "from_zero": false,
+        "kind": "shift",
+        "noise_ratio": 5.45898622936075,
+        "percent": 8.522265485408205
+      },
+      "commit_related": true,
+      "current": 217.80577123811432,
+      "description": "startup-ms as generated",
+      "direction": "max",
+      "file": "app/budgets.yaml",
+      "id": "startup-ms",
+      "labels": ["latency"],
+      "limit": 400.0,
+      "measure_unit": "s",
+      "measured_at": "2026-01-02T15:10:05Z",
+      "over_limit": false,
+      "path": ["app"],
+      "position": 0.22992870281302805,
+      "previous": {
+        "first": {
+          "author": "Generated Author",
+          "committed_at": "2026-01-01T00:00:00Z",
+          "sha": "2a718bc6a2bb8011d72e0cc748a329e4a6fd4af8",
+          "summary": "commit 0",
+          "url": "https://example.test/example.test/owner/gadgets/commit/2a718bc6a2bb8011d72e0cc748a329e4a6fd4af8"
+        },
+        "from": "2026-01-01T00:10:05Z",
+        "high": 210.2185097294271,
+        "last": {
+          "author": "Generated Author",
+          "committed_at": "2026-01-02T05:00:00Z",
+          "sha": "62c31bb97b6038a281e70306339af2c9122cf717",
+          "summary": "commit 29",
+          "url": "https://example.test/example.test/owner/gadgets/commit/62c31bb97b6038a281e70306339af2c9122cf717"
+        },
+        "low": 189.661546790343,
+        "mean": 199.94002825988505,
+        "measurements": 30,
+        "noise": "measured",
+        "sd": 3.1213524460388533,
+        "to": "2026-01-02T05:10:05Z"
+      },
+      "regression": {
+        "amount": 17.039420019907595,
+        "gradual": false,
+        "noise_ratio": 5.45898622936075,
+        "normal": { "mean": 199.94002825988505, "measurements": 30, "noise": 3.1213524460388533 },
+        "opened_at": "2026-01-02T06:00:00Z",
+        "percent": 8.522265485408205,
+        "state": "open",
+        "suspects": {
+          "commits": [
+            {
+              "author": "Generated Author",
+              "committed_at": "2026-01-02T06:00:00Z",
+              "sha": "861ee6a4d09f0176454dffd9a637067f251d05f6",
+              "summary": "commit 30",
+              "url": "https://example.test/example.test/owner/gadgets/commit/861ee6a4d09f0176454dffd9a637067f251d05f6"
+            }
+          ],
+          "total": 1
+        }
+      },
+      "state": "worse",
+      "suspects": {
+        "commits": [
+          {
+            "author": "Generated Author",
+            "committed_at": "2026-01-02T06:00:00Z",
+            "sha": "861ee6a4d09f0176454dffd9a637067f251d05f6",
+            "summary": "commit 30",
+            "url": "https://example.test/example.test/owner/gadgets/commit/861ee6a4d09f0176454dffd9a637067f251d05f6"
+          }
+        ],
+        "total": 1
+      },
+      "trend": [
+        { "at": "2026-01-01T00:10:05Z", "step": 0, "value": 202.96825303332375 },
+        { "at": "2026-01-01T01:10:05Z", "step": 0, "value": 199.51356260079956 },
+        { "at": "2026-01-01T02:10:05Z", "step": 0, "value": 200.83654664075434 },
+        { "at": "2026-01-01T03:10:05Z", "step": 0, "value": 200.89029974414086 },
+        { "at": "2026-01-01T04:10:05Z", "step": 0, "value": 196.22195640314635 },
+        { "at": "2026-01-01T05:10:05Z", "step": 0, "value": 200.2376033169644 },
+        { "at": "2026-01-01T06:10:05Z", "step": 0, "value": 195.34132914663607 },
+        { "at": "2026-01-01T07:10:05Z", "step": 0, "value": 200.6418168530533 },
+        { "at": "2026-01-01T08:10:05Z", "step": 0, "value": 201.18929996441895 },
+        { "at": "2026-01-01T09:10:05Z", "step": 0, "value": 201.27746907302435 },
+        { "at": "2026-01-01T10:10:05Z", "step": 0, "value": 197.90439825616377 },
+        { "at": "2026-01-01T11:10:05Z", "step": 0, "value": 203.31831574126633 },
+        { "at": "2026-01-01T12:10:05Z", "step": 0, "value": 205.20868398141027 },
+        { "at": "2026-01-01T13:10:05Z", "step": 0, "value": 200.62128594606554 },
+        { "at": "2026-01-01T14:10:05Z", "step": 0, "value": 192.06051470408048 },
+        { "at": "2026-01-01T15:10:05Z", "step": 0, "value": 202.14760413520418 },
+        { "at": "2026-01-01T16:10:05Z", "step": 0, "value": 200.27966802762057 },
+        { "at": "2026-01-01T17:10:05Z", "step": 0, "value": 195.0715173271318 },
+        { "at": "2026-01-01T18:10:05Z", "step": 0, "value": 197.4906385437887 },
+        { "at": "2026-01-01T19:10:05Z", "step": 0, "value": 199.72928401415362 },
+        { "at": "2026-01-01T20:10:05Z", "step": 0, "value": 203.37267667622237 },
+        { "at": "2026-01-01T21:10:05Z", "step": 0, "value": 199.6510401059184 },
+        { "at": "2026-01-01T22:10:05Z", "step": 0, "value": 195.73530935721126 },
+        { "at": "2026-01-01T23:10:05Z", "step": 0, "value": 205.17643562290087 },
+        { "at": "2026-01-02T00:10:05Z", "step": 0, "value": 200.70263288506337 },
+        { "at": "2026-01-02T01:10:05Z", "step": 0, "value": 203.92759137280285 },
+        { "at": "2026-01-02T02:10:05Z", "step": 0, "value": 197.0323099419288 },
+        { "at": "2026-01-02T03:10:05Z", "step": 0, "value": 198.06725941689982 },
+        { "at": "2026-01-02T04:10:05Z", "step": 0, "value": 202.39197530530691 },
+        { "at": "2026-01-02T05:10:05Z", "step": 0, "value": 199.1935696591499 },
+        { "at": "2026-01-02T06:10:05Z", "step": 1, "value": 212.9195179749992 },
+        { "at": "2026-01-02T07:10:05Z", "step": 1, "value": 217.21490488034135 },
+        { "at": "2026-01-02T08:10:05Z", "step": 1, "value": 219.3188153655371 },
+        { "at": "2026-01-02T09:10:05Z", "step": 1, "value": 211.35734491015847 },
+        { "at": "2026-01-02T10:10:05Z", "step": 1, "value": 219.54132740691674 },
+        { "at": "2026-01-02T11:10:05Z", "step": 1, "value": 219.76400568085174 },
+        { "at": "2026-01-02T12:10:05Z", "step": 1, "value": 217.83191574676175 },
+        { "at": "2026-01-02T13:10:05Z", "step": 1, "value": 221.86249674054972 },
+        { "at": "2026-01-02T14:10:05Z", "step": 1, "value": 212.17838285369612 },
+        { "at": "2026-01-02T15:10:05Z", "step": 1, "value": 217.80577123811432 }
+      ],
+      "unit": "example.test/owner/gadgets"
+    }
+  ],
+  "schema_version": 1,
+  "totals": {
+    "accepted": 0,
+    "better": 1,
+    "budgets": 2,
+    "fixed": 0,
+    "learning": 0,
+    "normal": 0,
+    "over_limit": 0,
+    "unmeasured": 0,
+    "worse": 1
+  },
+  "units": [
+    {
+      "analysis": {
+        "confidence": { "layer": "default", "value": 0.997 },
+        "min_measurements": { "layer": "default", "value": 5 },
+        "min_measurements_after": { "layer": "default", "value": 3 },
+        "min_noise_ratio": { "layer": "default", "value": 3.0 },
+        "noise_floor_percent": { "layer": "default", "value": 1.0 }
+      },
+      "label": "owner/gadgets",
+      "limited": false,
+      "runs": 40,
+      "totals": {
+        "accepted": 0,
+        "better": 1,
+        "budgets": 2,
+        "fixed": 0,
+        "learning": 0,
+        "normal": 0,
+        "over_limit": 0,
+        "unmeasured": 0,
+        "worse": 1
+      },
+      "unit": "example.test/owner/gadgets"
+    }
+  ],
+  "window": { "since": "2026-01-01T00:00:00Z", "until": "2026-01-04T00:00:00Z" }
+}
