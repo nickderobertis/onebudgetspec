@@ -921,3 +921,51 @@ fn an_id_two_files_declare_is_refused_until_file_names_one() {
         assert_eq!(named.json()["row"]["file"], file);
     }
 }
+
+/// A blank repository, from every question that takes one, and a blank reference, head or
+/// commit of a change, are questions refused with 2, the reason on stderr and nothing on
+/// stdout, before anything is read.
+#[test]
+fn a_blank_repository_reference_or_commit_is_refused_naming_it() {
+    let fixture = FixtureReader::new();
+    let asked = |args: &[&str]| {
+        let args: Vec<String> = args.iter().map(|arg| (*arg).to_owned()).collect();
+        ask(&fixture, &args)
+    };
+    let out = fixture.path().join("blank-export");
+    let out_text = out.to_string_lossy().into_owned();
+    for question in [
+        vec!["history", "list", "--unit", ""],
+        vec!["history", "list", "--unit", WIDGETS, "--unit", " "],
+        vec!["history", "tree", "--unit", ""],
+        vec!["history", "budget", "build-seconds", "--unit", ""],
+        vec!["history", "shifts", "--unit", ""],
+        vec!["history", "change", "pull/7", "--unit", ""],
+        vec!["history", "export", "--out", &out_text, "--unit", ""],
+    ] {
+        let run = asked(&[&question[..], &["--json"]].concat());
+        refused(&run, "a unit names an empty repository");
+    }
+    for (question, reason) in [
+        (
+            vec![
+                "history", "change", "pull/7", "--unit", WIDGETS, "--head", "",
+            ],
+            "a change of example.test/owner/widgets was named by a blank commit",
+        ),
+        (
+            vec![
+                "history", "change", "pull/7", "--unit", WIDGETS, "--commit", " ",
+            ],
+            "a change of example.test/owner/widgets was named by a blank commit",
+        ),
+        (
+            vec!["history", "change", "", "--unit", WIDGETS],
+            "a change of example.test/owner/widgets is named by its reference, and it was blank",
+        ),
+    ] {
+        let run = asked(&[&question[..], &["--json"]].concat());
+        refused(&run, reason);
+    }
+    assert!(!out.exists(), "nothing exported");
+}

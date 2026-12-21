@@ -28,6 +28,12 @@ const ADDING_HEAD: &str = "8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c";
 const ADDING_OLDER: &str = "8d8d8d8d8d8d8d8d8d8d8d8d8d8d8d8d8d8d8d8d";
 /// A pull request with no result yet.
 const WAITING: &str = "9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b";
+/// A repository no export below is told to hold, whose changes it is told to.
+const OTHER: &str = "example.test/owner/other";
+/// The head of its pull request saved before the first export.
+const OTHER_HEAD: &str = "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e";
+/// The head of its pull request whose result is saved only after it.
+const OTHER_LATER: &str = "5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f";
 
 /// 60 budgets over 60 commits: every fifth worse from commit 45, every seventh fixed, every
 /// eleventh accepted, one removed, one renamed and one moved.
@@ -940,4 +946,183 @@ fn the_files_the_readme_names_are_the_files_written() {
         }
     }
     assert_eq!(named, written);
+}
+
+/// A change of a repository the export does not hold is written as `history change` gives
+/// it: that repository's history fetched once, then read from the cache asking nothing, and
+/// a result saved after it was first asked about found under `--refresh` alone.
+#[test]
+fn a_change_of_a_repository_not_exported_is_fetched_once_and_followed_under_refresh() {
+    let history = many();
+    let (host, setup) = setup(&history);
+    let mut scenario = Scenario::new(41, 12);
+    scenario.repository = OTHER.into();
+    scenario.budgets = vec![BudgetScenario::new("other-seconds", 100.0, 2.0)];
+    let other = scenario.generate();
+    let own = Host::new();
+    own.set_commits(&other.base.commits);
+    save_history(&own, &other, 11);
+    let save_pull = |head: &str, hours: i64| {
+        let mut pull = other.runs.last().expect("a run").clone();
+        pull.run.head_sha = head.into();
+        pull.run.run_id = format!("pull-{hours}");
+        own.save(
+            RESULTS,
+            &format!("results-other-{hours}"),
+            "feature/other",
+            head,
+            saved_at(&other, 11) + Duration::hours(hours),
+            &[(RUN_FILE, serde_json::to_vec(&pull).expect("JSON"))],
+        );
+    };
+    save_pull(OTHER_HEAD, 1);
+    host.serve(OTHER, &own);
+
+    let out = setup.path().join("export");
+    let out_text = out.to_string_lossy().into_owned();
+    let saved = format!("{OTHER}:pull/3:{OTHER_HEAD}");
+    let later = format!("{OTHER}:pull/4:{OTHER_LATER}");
+    let export = |extra: &[&str]| {
+        json(
+            &setup,
+            &[
+                &[
+                    "history", "export", "--out", &out_text, "--unit", MANY, "--change", &saved,
+                    "--change", &later,
+                ][..],
+                extra,
+            ]
+            .concat(),
+        )
+    };
+    let asked_of_other = || {
+        host.requests()
+            .iter()
+            .filter(|request| request["repository"] == OTHER)
+            .count()
+    };
+    let written = |index: &Value| -> Vec<(String, Value)> {
+        index["exported_changes"]
+            .as_array()
+            .expect("changes")
+            .iter()
+            .map(|entry| {
+                let key = entry["key"].as_str().expect("a key");
+                let bytes = std::fs::read(out.join("changes").join(format!("{key}.json")))
+                    .expect("its file");
+                (
+                    entry["ref"].as_str().expect("a reference").to_owned(),
+                    serde_json::from_slice(&bytes).expect("JSON"),
+                )
+            })
+            .collect()
+    };
+
+    let index = export(&[]);
+    assert_eq!(
+        index["units"].as_array().map(Vec::len),
+        Some(1),
+        "only {MANY}"
+    );
+    assert!(asked_of_other() > 0, "its history was fetched");
+    let files = written(&index);
+    assert_eq!(files.len(), 2);
+    for ((reference, file), head) in files.iter().zip([OTHER_HEAD, OTHER_LATER]) {
+        validate("history-change", file);
+        let asked = json(
+            &setup,
+            &[
+                "history", "change", reference, "--unit", OTHER, "--head", head, "--limit", "1000",
+            ],
+        );
+        assert_eq!(*file, asked, "{reference}");
+    }
+    assert_eq!(files[0].1["state"], "measured", "{}", files[0].1);
+    assert_eq!(files[0].1["unit"], OTHER);
+    assert_eq!(files[1].1["state"], "pending", "{}", files[1].1);
+
+    // Asked again, everything is read from the cache.
+    let before = host.requests().len();
+    export(&[]);
+    assert_eq!(host.requests().len(), before, "{:?}", host.requests());
+
+    // A result saved since is not looked for without `--refresh`, and is found with it.
+    save_pull(OTHER_LATER, 2);
+    let index = export(&[]);
+    assert_eq!(host.requests().len(), before, "{:?}", host.requests());
+    assert_eq!(written(&index)[1].1["state"], "pending");
+    let index = export(&["--refresh"]);
+    assert!(
+        host.requests().len() > before,
+        "its repository was looked at"
+    );
+    let files = written(&index);
+    assert_eq!(files[1].1["state"], "measured", "{}", files[1].1);
+    assert_eq!(files[1].1["head"], OTHER_LATER);
+}
+
+/// A change asked about by its branch alone is that branch's newest result, never a result
+/// of the base branch, which `history change` answers pending; a blank reference, and any
+/// change of a repository whose measurements are kept in a folder, are refused with 2.
+#[test]
+fn the_base_branch_names_no_change_and_a_folder_holds_none() {
+    let history = many();
+    let (host, setup) = setup(&history);
+    let base = history.base.commits[0].sha.clone();
+    let mut run = history.runs.last().expect("a run").clone();
+    run.run.run_id = "on-base".into();
+    host.save(
+        RESULTS,
+        "results-on-base",
+        "main",
+        &base,
+        saved_at(&history, 59) + Duration::hours(5),
+        &[(RUN_FILE, serde_json::to_vec(&run).expect("JSON"))],
+    );
+    let on_base = json(&setup, &["history", "change", "main", "--unit", MANY]);
+    assert_eq!(on_base["state"], "pending", "{on_base}");
+    assert_eq!(on_base["reason"], "no result of branch main yet");
+    // The same result named by its head is found: only the branch lookup leaves it out.
+    let by_head = json(
+        &setup,
+        &["history", "change", "main", "--unit", MANY, "--head", &base],
+    );
+    assert_eq!(by_head["state"], "measured", "{by_head}");
+
+    let blank = attempt(
+        &setup,
+        &["history", "change", " ", "--unit", MANY, "--json"],
+    );
+    assert_eq!(blank.status, 2, "{}", blank.stderr);
+    assert!(blank.stdout.is_empty(), "{}", blank.stdout);
+    assert!(
+        blank
+            .stderr
+            .contains("is named by its reference, and it was blank"),
+        "{}",
+        blank.stderr
+    );
+
+    let folder = Setup::new(
+        &host,
+        CacheKind::Host,
+        &format!("  - repository: {MANY}\n    measurements: {{from: folder, path: runs}}\n"),
+    );
+    for question in [
+        vec!["history", "change", "pull/7", "--unit", MANY, "--json"],
+        vec![
+            "history", "change", "pull/7", "--unit", MANY, "--head", DROPPING, "--json",
+        ],
+    ] {
+        let refused = attempt(&folder, &question);
+        assert_eq!(refused.status, 2, "{question:?}: {}", refused.stderr);
+        assert!(refused.stdout.is_empty(), "{}", refused.stdout);
+        assert!(
+            refused.stderr.contains(&format!(
+                "{MANY} keeps its measurements in a folder, which holds no change's result"
+            )),
+            "{}",
+            refused.stderr
+        );
+    }
 }

@@ -847,6 +847,51 @@ fn a_change_s_result_that_is_missing_invalid_or_of_another_commit_is_refused_by_
     assert_eq!(found.as_ref(), Some(&generated.runs[2]));
 }
 
+/// A change named by its branch alone is the newest result that branch saved, with a head;
+/// the base branch, a blank reference and a repository whose measurements are kept in a
+/// folder name none, a folder asking nothing.
+#[test]
+fn a_branch_names_its_newest_result_but_never_the_base_a_blank_or_a_folder() {
+    let generated = Scenario::new(9, 3).generate();
+    let run = serde_json::to_vec(&generated.runs[2]).unwrap();
+    let at = generated.commit(2).committed_at;
+    let saved = |key: &str, branch: &str, head: &str, hours: i64| {
+        (
+            ListedEntry::new(key, branch, head, at + chrono::Duration::hours(hours)),
+            vec![("budget-run.json", run.clone())],
+        )
+    };
+    let provider = Results {
+        entries: vec![
+            saved("older", "feature", "b1", 1),
+            saved("newer", "feature", "b2", 2),
+            saved("headless", "feature", " ", 3),
+            saved("on-base", "main", "b3", 4),
+        ],
+    };
+    let store = Store::new(provider, Memory::default());
+    let unit = Unit::new("owner/repo");
+    let head = |reference: &str| history::held_branch_head(&store, &unit, reference).unwrap();
+    assert_eq!(
+        head("feature").as_deref(),
+        Some("b2"),
+        "the newest with a head"
+    );
+    assert_eq!(head("main"), None, "the base branch names no change");
+    assert_eq!(head(""), None);
+    assert_eq!(head(" \t"), None);
+    assert_eq!(head("feature/none"), None);
+    let asked = store.spent().requests();
+    let folder = Unit::new("owner/repo").measured(Measurements::Folder {
+        path: "results".into(),
+    });
+    assert_eq!(
+        history::held_branch_head(&store, &folder, "feature").unwrap(),
+        None
+    );
+    assert_eq!(store.spent().requests(), asked, "a folder asks nothing");
+}
+
 /// A cache in memory that grants claims and fails every renewal, counting them.
 #[derive(Default)]
 struct Unrenewable {

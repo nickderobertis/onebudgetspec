@@ -38,9 +38,9 @@ use super::documents::{
 };
 use super::{
     Baseline, BudgetHistory, BudgetRow, BudgetState, ChangeKind, ChangeQuery, Commit, Dropped,
-    EarlierLeftOut, Found, Held, History, HistoryChange, HistoryError, HistorySetup, Reach,
-    RegressionState, Rejected, Store, Stretch, Suspects, Totals, Unit, Window, between, held,
-    held_branch_head, held_change_result, overview, refresh, refreshed_at, row, totals,
+    EarlierLeftOut, Found, Held, History, HistoryChange, HistoryError, HistorySetup, Measurements,
+    Reach, RegressionState, Rejected, Store, Stretch, Suspects, Totals, Unit, Window, between,
+    held, held_branch_head, held_change_result, overview, refresh, refreshed_at, row, totals,
 };
 use crate::Direction;
 use crate::config::{self, Analysis, ConfigError, Sources};
@@ -116,9 +116,14 @@ impl<'a> Reader<'a> {
         }
     }
 
-    /// The units `named` picks, as [`Store::units`] gives them.
+    /// The units `named` picks, as [`Store::units`] gives them; a name that names nothing a
+    /// provider can be asked about is a question refused, before anything is read.
     fn units(&self, named: &[String]) -> Result<Vec<Unit>, QueryError> {
-        Ok(self.store.units(self.setup, named)?)
+        let units = self.store.units(self.setup, named)?;
+        match units.iter().find_map(Unit::problem) {
+            Some(problem) => Err(QueryError::Invalid(problem)),
+            None => Ok(units),
+        }
     }
 
     fn unit(&self, named: &str) -> Result<Unit, QueryError> {
@@ -1208,6 +1213,7 @@ pub fn shifts(reader: &Reader<'_>, query: &ShiftsQuery) -> Result<HistoryShifts,
 /// As [`list`], and when its repository keeps its measurements in a folder.
 pub fn change(reader: &Reader<'_>, query: &ChangeRowsQuery) -> Result<HistoryChange, QueryError> {
     let unit = reader.unit(&query.unit)?;
+    unaskable(&unit, &query.change)?;
     reader.refreshed(std::slice::from_ref(&unit), query.refresh)?;
     let held = held(reader.store, &unit)?;
     let mut document = judged_change(reader, &unit, &held, &query.change)?;
@@ -1226,6 +1232,32 @@ pub fn change(reader: &Reader<'_>, query: &ChangeRowsQuery) -> Result<HistoryCha
 }
 
 /// The whole `history-change` document of `change`, every row.
+/// Why `change` of `unit` is no change a result can be asked for: a blank reference or
+/// commit, or a repository whose measurements are kept in a folder, which holds none.
+fn unaskable(unit: &Unit, change: &ChangeQuery) -> Result<(), QueryError> {
+    let repository = &unit.repository;
+    if change.reference.trim().is_empty() {
+        return Err(QueryError::Invalid(format!(
+            "a change of {repository} is named by its reference, and it was blank"
+        )));
+    }
+    if [&change.head, &change.commit]
+        .into_iter()
+        .flatten()
+        .any(|sha| sha.trim().is_empty())
+    {
+        return Err(QueryError::Invalid(format!(
+            "a change of {repository} was named by a blank commit"
+        )));
+    }
+    if matches!(unit.measurements, Measurements::Folder { .. }) {
+        return Err(QueryError::Invalid(format!(
+            "{repository} keeps its measurements in a folder, which holds no change's result"
+        )));
+    }
+    Ok(())
+}
+
 fn judged_change(
     reader: &Reader<'_>,
     unit: &Unit,
@@ -1326,14 +1358,22 @@ fn whole_window(loaded: &[Loaded], until: DateTime<Utc>) -> Window {
 /// Write each repository's history to `query.out` as static files any reader can fetch:
 /// `index.json` (a `history-index`), `budgets/<key>.json` (each budget's `history-budget`
 /// over the whole analysed history), `shifts.json`, and `changes/<key>.json` for each change
-/// it is told to hold, the `history-change` [`change`](self::change) gives with every row.
-/// The `.json` files an earlier export left in `budgets` and `changes` are removed first.
+/// it is told to hold, the `history-change` [`change`](self::change) gives with every row,
+/// of a repository exported or not. The `.json` files an earlier export left in `budgets` and `changes` are removed first.
 ///
 /// # Errors
 /// As [`list`], and when a file cannot be written.
 pub fn export(reader: &Reader<'_>, query: &ExportQuery) -> Result<HistoryIndex, QueryError> {
     let units = reader.units(&query.units)?;
-    reader.refreshed(&units, query.refresh)?;
+    // A change of a repository not exported is looked for under `--refresh` as well.
+    let mut looked_at = units.clone();
+    for asked in &query.changes {
+        let unit = reader.unit(&asked.unit)?;
+        if !looked_at.contains(&unit) {
+            looked_at.push(unit);
+        }
+    }
+    reader.refreshed(&looked_at, query.refresh)?;
     let loaded = reader.load_all(&units)?;
     let observed_at = Utc::now();
     let window = whole_window(&loaded, observed_at);
@@ -1428,12 +1468,13 @@ fn exported_changes(
     let mut changes_written = Vec::new();
     for asked in asked {
         let unit = reader.unit(&asked.unit)?;
+        let mut change = ChangeQuery::new(asked.reference.clone());
+        change.head.clone_from(&asked.head);
+        unaskable(&unit, &change)?;
         let held = match loaded.iter().find(|loaded| loaded.unit == unit) {
             Some(loaded) => loaded.held.clone(),
             None => held(reader.store, &unit)?,
         };
-        let mut change = ChangeQuery::new(asked.reference.clone());
-        change.head.clone_from(&asked.head);
         let document = judged_change(reader, &unit, &held, &change)?;
         let key = change_key(&unit.repository, &asked.reference, asked.head.as_deref());
         changes_written.push((
