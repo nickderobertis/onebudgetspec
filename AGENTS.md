@@ -150,7 +150,7 @@ A new conformance case must use only flags both SDK runners parse; each fails on
 - `crates/onebudgetspec-e2e/tests/journeys/discovery.rs` — recursive discovery in path order, `.gitignore`, cross-file ids, invalid nested files.
 - `crates/onebudgetspec-e2e/tests/journeys/invalid_files.rs` — every invalid shape refused with 2, naming file and key, running nothing.
 - `crates/onebudgetspec-e2e/tests/journeys/text_output.rs` — the verdict and every over and errored budget first, then one block per result opening with its verdict, host readings on their own line, only a failing result's detail, cut to a stated bound; the JSON keeps it whole.
-- `crates/onebudgetspec-e2e/tests/journeys/json_flag.rs` — `--json` equals `--output json` on every verb.
+- `crates/onebudgetspec-e2e/tests/journeys/json_flag.rs` — `--json` equals `--output json` on every verb but `history refresh`, which refuses both as the README says.
 - `crates/onebudgetspec-e2e/tests/journeys/list.rs` — `list` under every selection, running nothing.
 - `crates/onebudgetspec-e2e/tests/journeys/validate.rs` — `validate` accepts a good file, running nothing.
 - `crates/onebudgetspec-packaging-e2e/tests/packaging/cli_wheel.rs` — the wheel's binary checks a case exactly as the cargo build does; the sequential native release builder installs wheel, npm and Cargo products, drives a real check, and proves payload reuse.

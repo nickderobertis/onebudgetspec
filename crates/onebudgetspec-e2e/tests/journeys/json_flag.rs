@@ -1,4 +1,8 @@
-//! `--json` is a shorthand for `--output json` on every verb.
+//! `--json` is a shorthand for `--output json` on every verb but `history refresh`, which
+//! prints text only, refuses both, and is the one exception the README states.
+
+use std::fs;
+use std::path::Path;
 
 use serde_json::{Value, json};
 
@@ -48,4 +52,30 @@ fn json_and_output_json_print_the_same_on_every_verb() {
 
     let both = fixture.run(["list", "--json", "--output", "text"]);
     both.expect_status(2);
+}
+
+#[test]
+fn history_refresh_refuses_json_as_the_readme_says() {
+    let readme = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../README.md"))
+        .expect("the README");
+    let stated = readme.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(
+        stated.contains(
+            "Every verb but `history refresh` takes `--output text|json` (`--json` for short); \
+             `history refresh` prints text only and refuses both with exit 2."
+        ),
+        "the README states the one verb that prints no JSON"
+    );
+
+    let fixture = Fixture::new();
+    for flags in [&["--json"][..], &["--output", "json"]] {
+        let refused = fixture.run(["history", "refresh"].iter().chain(flags));
+        refused.expect_status(2);
+        assert!(
+            refused.stderr.contains("history refresh prints text only"),
+            "{flags:?}: {}",
+            refused.stderr
+        );
+        assert!(refused.stdout.is_empty(), "{flags:?}: {}", refused.stdout);
+    }
 }

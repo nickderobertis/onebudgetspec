@@ -213,8 +213,9 @@ Every verb also takes `--set PATH=VALUE` (repeatable) and `--config FILE` (see
 [Settings](#settings)).
 
 With no PATH, `./budgets.yaml` is read. `--recursive` searches a directory for files named
-`budgets.yaml`, honouring `.gitignore`. Every verb takes `--output text|json` (`--json` for
-short). `schema` prints the JSON Schema bundle for the budgets file, the reports, the
+`budgets.yaml`, honouring `.gitignore`. Every verb but `history refresh` takes
+`--output text|json` (`--json` for short); `history refresh` prints text only and refuses
+both with exit 2. `schema` prints the JSON Schema bundle for the budgets file, the reports, the
 subjects document and its answer, the figures document and `config show`'s answer.
 
 Text output opens with the verdict, then every `over` and `error` budget with its value, its
