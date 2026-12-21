@@ -77,6 +77,30 @@ type Question = {
   user_file?: string;
   [key: string]: unknown;
 };
+// Every key `ask` reads of a question; one it does not is refused rather than dropped.
+const QUESTION_KEYS = new Set([
+  "name",
+  "verb",
+  "set",
+  "user_file",
+  "unit",
+  "units",
+  "path",
+  "labels",
+  "search",
+  "states",
+  "sort",
+  "limit",
+  "cursor",
+  "id",
+  "file",
+  "reference",
+  "head",
+  "commit",
+  "since",
+  "until",
+  "changes",
+]);
 const questions = readQuestions(JSON.parse(readFileSync(join(HISTORY, "questions.json"), "utf8")));
 
 function readQuestions(parsed: unknown): { repositories: string[]; questions: Question[] } {
@@ -96,6 +120,8 @@ function readQuestions(parsed: unknown): { repositories: string[]; questions: Qu
     ) {
       throw new Error(`questions.json's question ${at} is not of a question's shape`);
     }
+    const unread = Object.keys(question).filter((key) => !QUESTION_KEYS.has(key));
+    if (unread.length > 0) throw new Error(`questions.json's question ${at} holds ${unread}`);
     return question as Question;
   });
   return { repositories: parsed.repositories as string[], questions };

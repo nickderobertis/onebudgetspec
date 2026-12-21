@@ -119,8 +119,35 @@ fn time(question: &Value, key: &str) -> Option<DateTime<Utc>> {
     text(question, key).map(|at| at.parse().expect("an RFC 3339 time"))
 }
 
-/// The command line asking `question`, writing an export into `out`.
+/// The keys of a question given as a flag of the same name; `QUESTION_KEYS` are the rest
+/// it may hold, each read apart.
+const QUESTION_FLAGS: [&str; 10] = [
+    "unit", "path", "search", "file", "head", "commit", "sort", "cursor", "since", "until",
+];
+const QUESTION_KEYS: [&str; 11] = [
+    "name",
+    "verb",
+    "id",
+    "reference",
+    "changes",
+    "set",
+    "user_file",
+    "limit",
+    "units",
+    "labels",
+    "states",
+];
+
+/// The command line asking `question`, writing an export into `out`. A key no reader reads
+/// fails here rather than being dropped; one its verb does not take, the binary refuses.
 fn arguments(question: &Value, out: &Path) -> Vec<String> {
+    for key in question.as_object().expect("a question").keys() {
+        assert!(
+            QUESTION_FLAGS.contains(&key.as_str()) || QUESTION_KEYS.contains(&key.as_str()),
+            "{}: no reader reads {key}",
+            question["name"]
+        );
+    }
     let verb = question["verb"].as_str().expect("a verb");
     let mut args: Vec<String> = if verb == "config" {
         vec!["config".into(), "show".into()]
@@ -136,9 +163,7 @@ fn arguments(question: &Value, out: &Path) -> Vec<String> {
         args.push(format!("--{name}"));
         args.push(value);
     };
-    for key in [
-        "unit", "path", "search", "file", "head", "commit", "sort", "cursor", "since", "until",
-    ] {
+    for key in QUESTION_FLAGS {
         if let Some(value) = text(question, key) {
             flag(key, value);
         }
