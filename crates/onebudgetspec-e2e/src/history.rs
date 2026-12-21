@@ -986,3 +986,87 @@ pub fn judged_history() -> Generated {
 fn real(count: usize) -> f64 {
     f64::from(u32::try_from(count).unwrap_or(u32::MAX))
 }
+
+/// `count` commits of `repository`'s main, oldest first, an hour apart from 2026-01-01.
+#[must_use]
+pub fn hourly_commits(repository: &str, count: usize) -> Vec<Commit> {
+    let start = DateTime::<Utc>::from_timestamp(1_767_225_600, 0).unwrap_or_default();
+    (0..count)
+        .map(|at| {
+            let sha = format!(
+                "{:040x}",
+                0x00c0_ffee_u64 * 1_000 + u64::try_from(at).unwrap_or(0)
+            );
+            let mut commit = Commit::new(
+                sha.clone(),
+                format!("commit {at}"),
+                "A Person",
+                start + Duration::hours(i64::try_from(at).unwrap_or(0)),
+            );
+            commit.url = Some(format!("https://example.test/{repository}/commit/{sha}"));
+            commit
+        })
+        .collect()
+}
+
+/// The run CI saves of `report` and `list`, as `check --json` (or `record --json`) and
+/// `list --json` printed them, measured at `commit` of `repository`'s main.
+///
+/// # Panics
+/// When either is not the document it should be.
+#[must_use]
+pub fn run_of(
+    report: &str,
+    list: &str,
+    repository: &str,
+    commit: &Commit,
+) -> onebudgetspec_core::measured::MeasuredRun {
+    use onebudgetspec_core::comparison::BudgetRun;
+    use onebudgetspec_core::measured::{MeasuredList, MeasuredReport, MeasuredRun};
+    let report: MeasuredReport = serde_json::from_str(report).expect("a check report");
+    let list: MeasuredList = serde_json::from_str(list).expect("a list report");
+    let run = BudgetRun {
+        schema_version: 1,
+        repository: repository.into(),
+        head_sha: commit.sha.clone(),
+        base_ref: "main".into(),
+        run_id: format!("run-{}", &commit.sha[..8]),
+        run_url: format!("https://ci.example.test/{}", &commit.sha[..8]),
+        attempt: 1,
+        completed_at: (commit.committed_at + Duration::minutes(30)).to_rfc3339(),
+        catalog: Vec::new(),
+        results: report.report.clone(),
+        unavailable: Vec::new(),
+        enforcement_exclude_labels: Vec::new(),
+        result_notes: Vec::new(),
+    };
+    MeasuredRun::from_parts(run, report, list)
+}
+
+/// Serve `runs`, measured at `commits` (both oldest first), as CI saves them: the branch's
+/// commits, and one compact history at the newest commit.
+///
+/// # Panics
+/// When the runs cannot be packed.
+pub fn serve_as_ci(
+    host: &Host,
+    runs: &[onebudgetspec_core::measured::MeasuredRun],
+    commits: &[Commit],
+) {
+    let mut newest_first = commits.to_vec();
+    newest_first.reverse();
+    host.set_commits(&newest_first);
+    let packed = pack_append(None, runs, commits).expect("the runs pack");
+    let newest = commits.last().expect("a commit");
+    host.save(
+        HISTORY,
+        &format!("history-{}", &newest.sha[..8]),
+        "main",
+        &newest.sha,
+        newest.committed_at + Duration::hours(1),
+        &[(
+            PACK_FILE,
+            serde_json::to_vec(&packed.history).expect("JSON"),
+        )],
+    );
+}
