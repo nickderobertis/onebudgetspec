@@ -27,7 +27,7 @@
       "{workspaceRoot}/crates/onebudgetspec-e2e/budgets/history-query.mjs"
     ]
   },
-  "//": "Ranked budgets over ten times today's data, listed from a filled cache by the release binary, recording what the history-query-seconds budget in crates/onebudgetspec-e2e/budgets.yaml reads. It has no edge to onebudgetspec-e2e or the crates under it, which would run release builds and a two-million-point workload for every change there: its targets name as inputs the sources of the history query, the binary that answers it, and the workload's writer and provider, so a change to one of those, and no other, selects it. tools/src/repo_checks/graph.py accepts its Cargo dependency without the edge for that reason.",
+  "//": "Ranked budgets over ten times today's data, listed from a filled cache by the release binary, recording what the history-query-seconds budget in crates/onebudgetspec-e2e/budgets.yaml reads. It has no edge to onebudgetspec-e2e or the crates under it, which would run release builds and a two-million-point workload for every change there: its targets name as inputs the sources of the history query, the binary that answers it, and the workload's writer and provider, so a change to one of those, and no other, selects it. tools/src/repo_checks/graph.py accepts its Cargo dependency without the edge for that reason. Its test takes the timings, so it runs with no other task of the same Nx run beside it.",
   "targets": {
     "format": {
       "executor": "nx:run-commands",
@@ -62,7 +62,8 @@
       },
       "inputs": ["sources"],
       "outputs": ["{workspaceRoot}/crates/onebudgetspec-e2e/telemetry/history-query.json"],
-      "cache": false
+      "cache": false,
+      "parallelism": false
     },
     "budgets": {
       "executor": "nx:run-commands",
