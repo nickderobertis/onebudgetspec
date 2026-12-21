@@ -10,7 +10,9 @@ use onebudgetspec_core::history::{
     self, BudgetQuery, BudgetState, ChangeQuery, ChangeRowsQuery, ExportChange, ExportQuery,
     ListQuery, Reader, ShiftsQuery, Sort, Store, TreeQuery,
 };
-use onebudgetspec_e2e::history::{FixtureReader, conformance_history, steady, write_fixture_host};
+use onebudgetspec_e2e::history::{
+    FixtureReader, GADGETS, PULL_HEAD, WIDGETS, conformance_history, steady, write_fixture_host,
+};
 use serde_json::{Value, json};
 
 use crate::common::{Run, run_in, validate};
@@ -356,4 +358,389 @@ fn the_binary_answers_every_shared_question_as_the_library_does() {
         committed == answers,
         "conformance/history/answers.json is not what the binary answers; run the journeys with ONEBUDGETSPEC_WRITE_FIXTURES=1 and read the difference"
     );
+}
+
+const SINCE: &str = "2026-01-01T00:00:00Z";
+const UNTIL: &str = "2026-01-04T00:00:00Z";
+const STATES: [&str; 7] = [
+    "worse",
+    "fixed",
+    "accepted",
+    "better",
+    "normal",
+    "learning",
+    "unmeasured",
+];
+
+/// `args` asked of the fixture as JSON, answered with 0.
+fn json(fixture: &FixtureReader, args: &[&str]) -> Value {
+    let mut all: Vec<String> = args.iter().map(|arg| (*arg).to_owned()).collect();
+    all.push("--json".into());
+    let run = ask(fixture, &all);
+    run.expect_status(0);
+    run.json()
+}
+
+fn filtered(base: &[&str], filter: &[&str]) -> Vec<String> {
+    base.iter()
+        .chain(filter)
+        .chain(&["--since", SINCE, "--until", UNTIL])
+        .map(|arg| (*arg).to_owned())
+        .collect()
+}
+
+fn as_args(args: &[String]) -> Vec<&str> {
+    args.iter().map(String::as_str).collect()
+}
+
+/// How many of `rows` are in each state, and their number, as `totals` counts them.
+fn counted(rows: &[&Value]) -> Value {
+    let mut totals = serde_json::Map::new();
+    totals.insert("budgets".into(), json!(rows.len()));
+    for state in STATES {
+        let count = rows.iter().filter(|row| row["state"] == state).count();
+        totals.insert(state.into(), json!(count));
+    }
+    let over = rows.iter().filter(|row| row["over_limit"] == true).count();
+    totals.insert("over_limit".into(), json!(over));
+    Value::Object(totals)
+}
+
+/// Walk the tree of widgets under `path`, holding each level to the list's rows.
+fn walk(fixture: &FixtureReader, filter: &[&str], path: &str, rows: &[&Value]) {
+    let mut args = filtered(&["history", "tree", "--unit", WIDGETS], filter);
+    if !path.is_empty() {
+        args.extend(["--path".to_owned(), path.to_owned()]);
+    }
+    let tree = json(fixture, &as_args(&args));
+    validate("history-tree", &tree);
+    let under: Vec<&Value> = rows
+        .iter()
+        .copied()
+        .filter(|row| {
+            let file = row["file"].as_str().expect("a file");
+            path.is_empty() || file.starts_with(&format!("{path}/"))
+        })
+        .collect();
+    assert_eq!(tree["totals"], counted(&under), "{path:?} {filter:?}");
+    let mut expected: BTreeMap<String, Vec<&Value>> = BTreeMap::new();
+    for row in &under {
+        let file = row["file"].as_str().expect("a file");
+        let rest = if path.is_empty() {
+            file
+        } else {
+            &file[path.len() + 1..]
+        };
+        let name = rest.split('/').next().expect("a segment");
+        expected.entry(name.to_owned()).or_default().push(row);
+    }
+    let children = tree["children"].as_array().expect("children");
+    let names: Vec<&str> = children
+        .iter()
+        .filter_map(|child| child["name"].as_str())
+        .collect();
+    assert_eq!(
+        names,
+        expected.keys().map(String::as_str).collect::<Vec<_>>(),
+        "{path:?} {filter:?}"
+    );
+    for child in children {
+        let name = child["name"].as_str().expect("a name");
+        assert_eq!(
+            child["totals"],
+            counted(&expected[name]),
+            "{name} {filter:?}"
+        );
+        if child["kind"] == "folder" {
+            walk(
+                fixture,
+                filter,
+                child["path"].as_str().expect("a path"),
+                rows,
+            );
+        } else {
+            assert_eq!(child["path"], json!(expected[name][0]["file"]));
+        }
+    }
+}
+
+/// `history tree` takes the list's filters: at every level it gives exactly the folders and
+/// files under which `history list` has a row, with its counts in every state, and the same
+/// totals; a search in another case gives the same answer, and one matching nothing gives no
+/// children and counts of 0.
+#[test]
+fn the_tree_gives_at_every_level_what_the_list_holds_under_it() {
+    let fixture = FixtureReader::new();
+    let filters: [&[&str]; 6] = [
+        &[],
+        &["--search", "seconds"],
+        &["--label", "web"],
+        &["--label", "web", "--label", "latency"],
+        &["--search", "Seconds", "--label", "build"],
+        &["--search", "matches nothing"],
+    ];
+    for filter in filters {
+        let args = filtered(
+            &["history", "list", "--unit", WIDGETS, "--limit", "100"],
+            filter,
+        );
+        let list = json(&fixture, &as_args(&args));
+        let rows: Vec<&Value> = list["rows"].as_array().expect("rows").iter().collect();
+        assert_eq!(list["totals"], counted(&rows), "{filter:?}");
+        walk(&fixture, filter, "", &rows);
+        let root = json(
+            &fixture,
+            &as_args(&filtered(&["history", "tree", "--unit", WIDGETS], filter)),
+        );
+        assert_eq!(root["totals"], list["totals"], "{filter:?}");
+        if filter.contains(&"matches nothing") {
+            assert_eq!(root["children"], json!([]));
+            assert_eq!(root["totals"]["budgets"], 0);
+        }
+    }
+    let lower = json(
+        &fixture,
+        &as_args(&filtered(
+            &["history", "tree", "--unit", WIDGETS],
+            &["--search", "paint"],
+        )),
+    );
+    let upper = json(
+        &fixture,
+        &as_args(&filtered(
+            &["history", "tree", "--unit", WIDGETS],
+            &["--search", "PAINT"],
+        )),
+    );
+    assert_eq!(lower, upper);
+    assert_eq!(lower["totals"]["budgets"], 1);
+}
+
+/// For one window the count of each state in the tree, in each repository and in the totals
+/// is the number of rows `--state` gives of it.
+#[test]
+fn each_state_s_count_is_the_rows_listed_in_it() {
+    let fixture = FixtureReader::new();
+    let all = json(
+        &fixture,
+        &as_args(&filtered(&["history", "list", "--limit", "100"], &[])),
+    );
+    for state in STATES {
+        let listed = json(
+            &fixture,
+            &as_args(&filtered(
+                &["history", "list", "--limit", "100", "--state", state],
+                &[],
+            )),
+        );
+        let rows = listed["rows"].as_array().expect("rows");
+        assert!(rows.iter().all(|row| row["state"] == state));
+        assert_eq!(all["totals"][state], json!(rows.len()), "{state}");
+        assert_eq!(
+            listed["totals"], all["totals"],
+            "a state narrows the rows alone"
+        );
+        let units: u64 = all["units"]
+            .as_array()
+            .expect("units")
+            .iter()
+            .map(|unit| unit["totals"][state].as_u64().expect("a count"))
+            .sum();
+        assert_eq!(units, rows.len() as u64, "{state}");
+        let trees: u64 = [WIDGETS, GADGETS]
+            .iter()
+            .map(|unit| {
+                json(
+                    &fixture,
+                    &as_args(&filtered(&["history", "tree", "--unit", unit], &[])),
+                )["totals"][state]
+                    .as_u64()
+                    .expect("a count")
+            })
+            .sum();
+        assert_eq!(trees, rows.len() as u64, "{state}");
+    }
+}
+
+/// Paging through a filtered list gives every match once, and `--sort name` gives them in
+/// alphabetical order; `history change` searches, narrows, sorts and pages the same way, its
+/// totals the whole change's.
+#[test]
+fn paging_gives_every_match_once_in_its_order() {
+    let fixture = FixtureReader::new();
+    let ids = |answer: &Value| -> Vec<String> {
+        answer["rows"]
+            .as_array()
+            .expect("rows")
+            .iter()
+            .map(|row| format!("{} {}", row["id"], row["file"]))
+            .collect()
+    };
+    for base in [
+        vec!["history", "list", "--label", "web"],
+        vec!["history", "list", "--sort", "name"],
+        vec!["history", "list", "--search", "s", "--sort", "name"],
+    ] {
+        let whole = json(
+            &fixture,
+            &as_args(&filtered(
+                &[base.clone(), vec!["--limit", "100"]].concat(),
+                &[],
+            )),
+        );
+        let mut paged = Vec::new();
+        let mut cursor: Option<String> = None;
+        for _ in 0..50 {
+            let mut args = filtered(&[base.clone(), vec!["--limit", "2"]].concat(), &[]);
+            if let Some(cursor) = &cursor {
+                args.extend(["--cursor".to_owned(), cursor.clone()]);
+            }
+            let page = json(&fixture, &as_args(&args));
+            assert_eq!(page["totals"], whole["totals"]);
+            paged.extend(ids(&page));
+            cursor = page["next_cursor"].as_str().map(str::to_owned);
+            if cursor.is_none() {
+                break;
+            }
+        }
+        assert_eq!(paged, ids(&whole), "{base:?}");
+        if base.contains(&"name") {
+            let names: Vec<String> = whole["rows"]
+                .as_array()
+                .expect("rows")
+                .iter()
+                .map(|row| row["id"].as_str().expect("an id").to_lowercase())
+                .collect();
+            let mut sorted = names.clone();
+            sorted.sort();
+            assert_eq!(names, sorted, "alphabetical");
+        }
+    }
+    let change = [
+        "history", "change", "pull/7", "--unit", WIDGETS, "--head", PULL_HEAD,
+    ];
+    let whole = json(&fixture, &[&change[..], &["--limit", "100"]].concat());
+    let narrowed = json(
+        &fixture,
+        &[
+            &change[..],
+            &[
+                "--search", "E", "--state", "normal", "--sort", "name", "--limit", "100",
+            ],
+        ]
+        .concat(),
+    );
+    assert_eq!(
+        narrowed["totals"], whole["totals"],
+        "the whole change's totals"
+    );
+    let mut paged = Vec::new();
+    let mut cursor: Option<String> = None;
+    loop {
+        let mut args: Vec<&str> = [
+            &change[..],
+            &[
+                "--search", "E", "--state", "normal", "--sort", "name", "--limit", "2",
+            ],
+        ]
+        .concat();
+        if let Some(cursor) = &cursor {
+            args.extend(["--cursor", cursor.as_str()]);
+        }
+        let page = json(&fixture, &args);
+        paged.extend(ids(&page));
+        cursor = page["next_cursor"].as_str().map(str::to_owned);
+        if cursor.is_none() {
+            break;
+        }
+    }
+    assert_eq!(paged, ids(&narrowed));
+    assert!(
+        narrowed["rows"]
+            .as_array()
+            .expect("rows")
+            .iter()
+            .all(|row| {
+                row["state"] == "normal"
+                    && format!("{}{}{}", row["id"], row["file"], row["description"])
+                        .to_lowercase()
+                        .contains('e')
+            })
+    );
+}
+
+/// With the default 7 days, long after its last result, a budget shows its latest with its
+/// date, and an open regression older than the window is listed and counted.
+#[test]
+fn the_default_window_shows_each_latest_and_every_open_regression() {
+    let fixture = FixtureReader::new();
+    let list = json(&fixture, &["history", "list", "--limit", "100"]);
+    let since: DateTime<Utc> = list["window"]["since"]
+        .as_str()
+        .expect("a time")
+        .parse()
+        .expect("a time");
+    let until: DateTime<Utc> = list["window"]["until"]
+        .as_str()
+        .expect("a time")
+        .parse()
+        .expect("a time");
+    assert_eq!(until - since, chrono::Duration::days(7));
+    assert!(Utc::now() - until < chrono::Duration::minutes(5));
+    let worse = list["rows"]
+        .as_array()
+        .expect("rows")
+        .iter()
+        .find(|row| row["id"] == "build-seconds")
+        .expect("its row");
+    assert_eq!(worse["state"], "worse");
+    assert!(worse["current"].is_number());
+    let measured: DateTime<Utc> = worse["measured_at"]
+        .as_str()
+        .expect("its date")
+        .parse()
+        .expect("a time");
+    assert!(measured < since, "its latest, from before the window");
+    assert!(list["totals"]["worse"].as_u64() >= Some(1));
+}
+
+/// With no configuration file, a query in a checkout answers for that checkout's own
+/// repository from its CI results.
+#[test]
+fn with_no_configuration_file_a_checkout_s_own_repository_is_answered() {
+    let fixture = FixtureReader::new();
+    let checkout = tempfile::tempdir().expect("a directory");
+    let provider = json!([
+        "node",
+        onebudgetspec_e2e::history::fixture("provider.mjs"),
+        fixture.host()
+    ])
+    .to_string();
+    let mut environment = fixture.environment();
+    environment.push(("ONEBUDGETSPEC_PROVIDER".into(), provider));
+    let environment: Vec<(&str, &str)> = environment
+        .iter()
+        .map(|(name, value)| (name.as_str(), value.as_str()))
+        .collect();
+    let run = run_in(
+        checkout.path(),
+        [
+            "history", "list", "--since", SINCE, "--until", UNTIL, "--json",
+        ],
+        &environment,
+    );
+    run.expect_status(0);
+    let list = run.json();
+    let units: Vec<&Value> = list["units"]
+        .as_array()
+        .expect("units")
+        .iter()
+        .map(|unit| &unit["unit"])
+        .collect();
+    assert_eq!(
+        units,
+        [&json!(WIDGETS)],
+        "the checkout's repository: {list}"
+    );
+    assert!(list["totals"]["budgets"].as_u64() > Some(0));
 }
