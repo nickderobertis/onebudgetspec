@@ -247,7 +247,6 @@ fn a_change_reads_as_its_amount_relative_change_and_size_in_sigma() {
 #[test]
 fn a_settled_shift_is_a_step_and_no_shift() {
     let (_host, _served, setup) = setup();
-    // A settled shift is a step of its budget and no shift.
     let shifts = ask(
         &setup,
         &[
@@ -282,7 +281,6 @@ fn a_settled_shift_is_a_step_and_no_shift() {
 #[test]
 fn a_budget_not_commit_related_names_no_suspect_and_still_names_who_changed_its_limit() {
     let (_host, _served, setup) = setup();
-    // Not commit related: no suspect, no commit beside a measurement, its limit's commit named.
     let free = ask(
         &setup,
         &[

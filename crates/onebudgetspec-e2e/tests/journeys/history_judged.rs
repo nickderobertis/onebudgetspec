@@ -312,7 +312,6 @@ fn every_way_of_holding_the_history_answers_as_the_library_judges() {
 
     states_what_the_library_s_tests_state(&every, &history);
 
-    // After the derived file is deleted.
     let values = setup.host_cache().join("layout-1").join("values");
     for entry in fs::read_dir(&values).expect("values").flatten() {
         if entry.file_name().to_string_lossy().contains("derived") {

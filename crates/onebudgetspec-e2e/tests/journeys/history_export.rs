@@ -416,8 +416,6 @@ fn every_row_budget_and_shift_fetched_is_the_query_s_answer() {
     let exported = Exported::new();
     let (setup, address, fetched) = (&exported.setup, &exported.address, &exported.fetched);
     let window = exported.window();
-    // Every row is the list's over the whole analysed history, and each budget's file the
-    // budget's own answer; every change of a row with its time and state.
     let list = json(
         setup,
         &[&["history", "list", "--limit", "1000"][..], &window].concat(),
@@ -478,7 +476,6 @@ fn the_files_answer_any_window_inside_the_history_as_the_list_does() {
     let (history, setup) = (&exported.history, &exported.setup);
     let rows = exported.fetched["rows"].as_array().expect("rows");
     let budgets = exported.budgets();
-    // A one day, a 7 day and a 60 day window, answered from the files alone.
     let end: DateTime<Utc> = history.commit(59).committed_at + Duration::hours(2);
     for days in [1, 7, 60] {
         let since = end - Duration::days(days);
@@ -522,7 +519,6 @@ fn a_budget_removed_renamed_or_moved_is_read_by_its_old_file_and_id() {
     let exported = Exported::new();
     let (setup, address, fetched) = (&exported.setup, &exported.address, &exported.fetched);
     let window = exported.window();
-    // A budget removed, renamed or moved is read by its old file and id.
     let removed = fetched["removed"].as_array().expect("removed");
     let old: Vec<(String, String)> = removed
         .iter()
@@ -576,7 +572,6 @@ fn a_budget_removed_renamed_or_moved_is_read_by_its_old_file_and_id() {
 fn each_change_it_holds_is_the_change_s_own_answer_with_every_row() {
     let exported = Exported::new();
     let (setup, address, fetched) = (&exported.setup, &exported.address, &exported.fetched);
-    // Each change it was told to hold is the change's own answer with every row.
     let exported = fetched["exported_changes"].as_array().expect("changes");
     assert_eq!(exported.len(), 3);
     for (entry, (reference, head)) in exported.iter().zip([

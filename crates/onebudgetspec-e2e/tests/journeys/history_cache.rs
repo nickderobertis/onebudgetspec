@@ -1222,7 +1222,6 @@ fn a_filled_cache_answers_every_question_asking_nothing_from_any_program() {
             "{question:?} asked the provider"
         );
     }
-    // Another program, through the library.
     let mut sources = Sources::new(fixture.path());
     sources.environment = fixture.environment();
     let configuration = config::resolve(&sources).expect("resolved");
