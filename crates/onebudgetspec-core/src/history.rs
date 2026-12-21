@@ -153,10 +153,6 @@ pub use documents::{
     HistoryBudget, HistoryIndex, HistoryList, HistoryShifts, HistoryTree, IndexChange,
     IndexRemoved, IndexRow, ListedUnit, Shift, ShiftsUnit, TreeChild, TreeKind,
 };
-pub use query::{
-    BudgetQuery, ChangeRowsQuery, ExportChange, ExportQuery, Filter, ListQuery, PAGE_ROWS,
-    QueryError, Reader, ShiftsQuery, Sort, TreeQuery, budget, export, list, shifts, tree,
-};
 pub use folder::{
     LOAD_FROM_ENV, LOAD_POLL, LoadLimit, QUIET_WAIT_DEFAULT, Quiet, folder_run, one_minute_load,
     record, wait_until_quiet,
@@ -164,6 +160,10 @@ pub use folder::{
 pub use pack::{
     CarriedCounts, Dropped, HistoryPack, LeftOut, NEWEST_LIMITS, NEWEST_STEPS, PACK_FILE,
     PACK_LIMIT_BYTES, PACK_RUNS, PackError, Packed, pack_append, pack_append_shrinking_toward,
+};
+pub use query::{
+    BudgetQuery, ChangeRowsQuery, ExportChange, ExportQuery, Filter, ListQuery, PAGE_ROWS,
+    QueryError, Reader, ShiftsQuery, Sort, TreeQuery, budget, export, list, shifts, tree,
 };
 pub use setup::{
     CacheChoice, DEFAULT_BASE_REF, DEFAULT_HISTORY_ARTIFACT, DEFAULT_RESULTS_ARTIFACT,
@@ -1257,7 +1257,9 @@ impl<'a> Index<'a> {
             ended_at: result.map(|r| r.ended_at),
             link: extras.and_then(|extras| extras.link.clone()),
             samples: extras.and_then(sample_range),
-            sample_values: extras.map(|extras| extras.samples.clone()).unwrap_or_default(),
+            sample_values: extras
+                .map(|extras| extras.samples.clone())
+                .unwrap_or_default(),
             run_url: Some(self.run.run.run_url.clone()).filter(|url| !url.is_empty()),
         }
     }

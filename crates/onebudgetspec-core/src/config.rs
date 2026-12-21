@@ -800,7 +800,10 @@ pub fn resolve_for_unit(
     saved: Option<&SavedAnalysis>,
     name: &str,
 ) -> Result<Configuration, ConfigError> {
-    resolve_layers(sources, Reading::Unit(saved.cloned().unwrap_or_default(), name))
+    resolve_layers(
+        sources,
+        Reading::Unit(saved.cloned().unwrap_or_default(), name),
+    )
 }
 
 /// Resolve every setting from `sources` with a saved result's `analysis` as the project

@@ -457,3 +457,227 @@ impl Setup {
 pub fn unit() -> Unit {
     Unit::new(REPOSITORY)
 }
+
+/// The repository of the shared history fixture with the most budgets.
+pub const WIDGETS: &str = "example.test/owner/widgets";
+/// The fixture's second repository.
+pub const GADGETS: &str = "example.test/owner/gadgets";
+/// The pull request of widgets whose result the fixture's CI saved and no base history
+/// holds.
+pub const PULL_REQUEST: &str = "pull/7";
+/// Its head commit.
+pub const PULL_HEAD: &str = "7777777777777777777777777777777777777777";
+/// A pull request of widgets whose head has no result yet.
+pub const PENDING_REQUEST: &str = "pull/8";
+/// Its head commit.
+pub const PENDING_HEAD: &str = "8888888888888888888888888888888888888888";
+/// Where the fixture's host state is committed: every layer's tests copy it and ask the same
+/// questions of it, in `conformance/history/questions.json`.
+#[must_use]
+pub fn conformance_history() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../conformance/history")
+}
+
+/// A budget of the fixture: `id` in `file`, labelled `labels`.
+fn fixture_budget(id: &str, file: &str, labels: &[&str], mean: f64, noise: f64) -> BudgetScenario {
+    let mut budget = BudgetScenario::new(id, mean, noise);
+    budget.file = file.into();
+    budget.labels = labels.iter().map(|label| (*label).to_owned()).collect();
+    budget
+}
+
+/// The fixture's two histories, each with the `analysis` its runs state.
+#[must_use]
+pub fn fixture_histories() -> Vec<Generated> {
+    let web = "apps/web/budgets.yaml";
+    let perf = "apps/web/perf/budgets.yaml";
+    let api = "services/api/budgets.yaml";
+    let mut widgets = Scenario::new(7, 60);
+    widgets.repository = WIDGETS.into();
+    let mut worse = fixture_budget("build-seconds", web, &["build", "web"], 100.0, 2.0);
+    worse.events.push(Event::Shift { at: 45, by: 10.0 });
+    worse.samples = 3;
+    let mut fixed = fixture_budget("bundle-kib", web, &["size", "web"], 400.0, 2.0);
+    fixed.events.push(Event::Shift { at: 25, by: 10.0 });
+    fixed.events.push(Event::Fix { at: 40 });
+    let mut accepted = fixture_budget("api-latency", api, &["latency"], 50.0, 1.0);
+    accepted.events.push(Event::Shift { at: 25, by: 10.0 });
+    accepted.events.push(Event::Limit {
+        at: 35,
+        threshold: 1000.0,
+    });
+    let mut fps = fixture_budget("frame-rate", perf, &["web", "latency"], 60.0, 0.5);
+    fps.direction = onebudgetspec_core::Direction::Min;
+    fps.threshold = 30.0;
+    fps.unit = "fps".into();
+    fps.events.push(Event::Shift { at: 50, by: -10.0 });
+    let mut zero = fixture_budget("requests", api, &[], 0.0, 0.0);
+    zero.unit = "requests".into();
+    zero.threshold = 10.0;
+    zero.figures = (0..60).map(|at| if at < 48 { 0.0 } else { 3.0 }).collect();
+    let mut free = fixture_budget("cache-free", "ops/budgets.yaml", &["host"], 500.0, 3.0);
+    free.commit_related = false;
+    free.unit = "gib".into();
+    let mut removed = fixture_budget("old-metric", "ops/budgets.yaml", &[], 10.0, 0.2);
+    removed.events.push(Event::Remove { at: 40 });
+    let mut renamed = fixture_budget("first-paint", web, &["web"], 800.0, 5.0);
+    renamed.events.push(Event::Rename {
+        at: 40,
+        id: "first-contentful-paint".into(),
+    });
+    let mut moved = fixture_budget("queue-depth", api, &[], 20.0, 0.5);
+    moved.events.push(Event::Move {
+        at: 40,
+        file: "services/queue/budgets.yaml".into(),
+    });
+    let mut gradual = fixture_budget(
+        "heap-mib",
+        "services/api/deep/er/budgets.yaml",
+        &["memory"],
+        300.0,
+        1.0,
+    );
+    gradual.events.push(Event::Gradual {
+        from: 20,
+        commits: 35,
+        by: 12.0,
+    });
+    let flat = fixture_budget("dependency-count", "budgets.yaml", &["size"], 42.0, 0.0);
+    widgets.budgets = vec![
+        worse, fixed, accepted, fps, zero, free, removed, renamed, moved, gradual, flat,
+    ];
+    let mut gadgets = Scenario::new(11, 40);
+    gadgets.repository = GADGETS.into();
+    let mut startup = fixture_budget("startup-ms", "app/budgets.yaml", &["latency"], 200.0, 3.0);
+    startup.events.push(Event::Shift { at: 30, by: 6.0 });
+    let mut memory = fixture_budget("memory-mib", "app/budgets.yaml", &["memory"], 120.0, 1.0);
+    memory.events.push(Event::Shift { at: 25, by: -8.0 });
+    gadgets.budgets = vec![startup, memory];
+    let mut widgets = widgets.generate();
+    let mut stated = onebudgetspec_core::measured::SavedAnalysis::default();
+    stated.min_noise_ratio = Some(3.5);
+    for run in &mut widgets.runs {
+        run.analysis = Some(stated.clone());
+    }
+    vec![widgets, gadgets.generate()]
+}
+
+/// Write the fixture's host state into `directory`: each repository's commits and one
+/// compact history at its newest commit in a directory of its own, the pull request's
+/// result, and the checkout of widgets.
+///
+/// # Panics
+/// When the state cannot be written.
+pub fn write_fixture_host(directory: &Path) {
+    let histories = fixture_histories();
+    let mut served = serde_json::Map::new();
+    for history in &histories {
+        let name = history
+            .base
+            .repository
+            .rsplit('/')
+            .next()
+            .expect("a repository name");
+        served.insert(history.base.repository.clone(), json!(name));
+        let host = HostDir(directory.join(name));
+        let newest = history.commit(history.base.commits.len() - 1).clone();
+        host.write_commits(&history.base.commits);
+        let pack = pack_at(history, history.base.commits.len() - 1);
+        host.add(
+            HISTORY,
+            &format!("history-{}", &newest.sha[..12]),
+            &history.base.base_ref,
+            &newest.sha,
+            newest.committed_at + Duration::minutes(40),
+            &[(PACK_FILE, pack)],
+        );
+        if history.base.repository == WIDGETS {
+            let mut pull = history.runs.last().expect("a run").clone();
+            pull.run.head_sha = PULL_HEAD.into();
+            pull.run.run_id = "pull-7-run".into();
+            pull.run.run_url = "https://example.test/owner/widgets/actions/runs/7".into();
+            let completed = newest.committed_at + Duration::hours(2);
+            pull.run.completed_at = completed.to_rfc3339();
+            host.add(
+                RESULTS,
+                "results-pull-7",
+                "feature/seven",
+                PULL_HEAD,
+                completed,
+                &[(
+                    onebudgetspec_core::history::RUN_FILE,
+                    serde_json::to_vec_pretty(&pull).expect("JSON"),
+                )],
+            );
+        }
+    }
+    fs::write(
+        directory.join("repositories.json"),
+        serde_json::to_vec_pretty(&Value::Object(served)).expect("JSON"),
+    )
+    .expect("written");
+    fs::write(
+        directory.join("workspace.json"),
+        serde_json::to_vec_pretty(
+            &json!({"repository": WIDGETS, "head_sha": PULL_HEAD, "head_ref": "feature/seven", "clean": true}),
+        )
+        .expect("JSON"),
+    )
+    .expect("written");
+}
+
+/// One repository's state directory as the stand-in provider reads it.
+struct HostDir(PathBuf);
+
+impl HostDir {
+    fn write_commits(&self, commits: &[Commit]) {
+        let listed: Vec<Value> = commits
+            .iter()
+            .enumerate()
+            .map(|(at, commit)| {
+                json!({
+                    "sha": commit.sha, "summary": commit.summary, "author": commit.author,
+                    "committed_at": commit.committed_at, "url": commit.url,
+                    "parents": commits.get(at + 1).map(|parent| vec![parent.sha.clone()]).unwrap_or_default(),
+                })
+            })
+            .collect();
+        fs::create_dir_all(&self.0).expect("a directory");
+        fs::write(
+            self.0.join("commits.json"),
+            serde_json::to_vec_pretty(&Value::Array(listed)).expect("JSON"),
+        )
+        .expect("written");
+    }
+
+    fn add(
+        &self,
+        artifact: &str,
+        key: &str,
+        branch: &str,
+        head_sha: &str,
+        created_at: DateTime<Utc>,
+        files: &[(&str, Vec<u8>)],
+    ) {
+        let directory = self.0.join("files").join(key);
+        fs::create_dir_all(&directory).expect("the entry's directory");
+        for (name, bytes) in files {
+            fs::write(directory.join(name), bytes).expect("the entry's file");
+        }
+        let listing = self.0.join("artifacts").join(format!("{artifact}.json"));
+        fs::create_dir_all(listing.parent().expect("a directory")).expect("a directory");
+        let mut entries: Vec<Value> = fs::read(&listing)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default();
+        entries.insert(
+            0,
+            json!({"key": key, "ref": branch, "head_sha": head_sha, "created_at": created_at, "expired": false}),
+        );
+        fs::write(
+            listing,
+            serde_json::to_vec_pretty(&Value::Array(entries)).expect("JSON"),
+        )
+        .expect("written");
+    }
+}

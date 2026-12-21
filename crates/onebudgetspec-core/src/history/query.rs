@@ -38,13 +38,13 @@ use super::documents::{
 use super::{
     Baseline, BudgetHistory, BudgetRow, BudgetState, ChangeKind, ChangeQuery, Commit,
     EarlierLeftOut, Found, Held, History, HistoryChange, HistoryError, HistorySetup, Reach,
-    RegressionState, Store, Stretch, Suspects, Totals, Unit, Window, between, change_result,
-    held, overview, refresh, refreshed_at, row, totals,
+    RegressionState, Store, Stretch, Suspects, Totals, Unit, Window, between, change_result, held,
+    overview, refresh, refreshed_at, row, totals,
 };
+use crate::Direction;
 use crate::config::{self, Analysis, ConfigError, Sources};
 use crate::measured::{MeasuredRun, result_name};
 use crate::model::SCHEMA_VERSION;
-use crate::Direction;
 
 /// How many rows a page holds when no limit is given.
 pub const PAGE_ROWS: u32 = 50;
@@ -152,7 +152,9 @@ impl<'a> Reader<'a> {
                 .into_iter()
                 .map(|handle| {
                     handle.join().unwrap_or_else(|_| {
-                        Err(QueryError::Invalid("a repository's history could not be read".into()))
+                        Err(QueryError::Invalid(
+                            "a repository's history could not be read".into(),
+                        ))
                     })
                 })
                 .collect()
@@ -228,7 +230,8 @@ impl Filter {
     #[must_use]
     pub fn keeps(&self, row: &BudgetRow) -> bool {
         under(&row.file, self.path())
-            && (self.labels.is_empty() || row.labels.iter().any(|label| self.labels.contains(label)))
+            && (self.labels.is_empty()
+                || row.labels.iter().any(|label| self.labels.contains(label)))
             && searched(self.search.as_deref(), row)
     }
 }
@@ -432,7 +435,11 @@ pub struct ExportChange {
 impl ExportChange {
     /// Change `reference` of `unit`, its head `head`.
     #[must_use]
-    pub fn new(unit: impl Into<String>, reference: impl Into<String>, head: Option<String>) -> Self {
+    pub fn new(
+        unit: impl Into<String>,
+        reference: impl Into<String>,
+        head: Option<String>,
+    ) -> Self {
         Self {
             unit: unit.into(),
             reference: reference.into(),
@@ -655,7 +662,11 @@ pub fn tree(reader: &Reader<'_>, query: &TreeQuery) -> Result<HistoryTree, Query
         let rest = if path.is_empty() {
             row.file.as_str()
         } else {
-            match row.file.strip_prefix(&path).and_then(|rest| rest.strip_prefix('/')) {
+            match row
+                .file
+                .strip_prefix(&path)
+                .and_then(|rest| rest.strip_prefix('/'))
+            {
                 Some(rest) => rest,
                 None => continue,
             }
@@ -791,7 +802,10 @@ fn budget_document(loaded: &Loaded, budget: &BudgetHistory, window: &Window) -> 
         .dropped
         .filter(|dropped| !dropped.is_empty())
         .map(|dropped| {
-            let counts = budget.left_out.map(|left| left.counts()).unwrap_or_default();
+            let counts = budget
+                .left_out
+                .map(|left| left.counts())
+                .unwrap_or_default();
             BudgetLeftOut {
                 links: dropped.links,
                 steps: counts.steps,
@@ -822,7 +836,12 @@ fn budget_document(loaded: &Loaded, budget: &BudgetHistory, window: &Window) -> 
 
 /// The points of `stretch`, the `index`th, with a value inside `window`; its steps begin at
 /// `first_step` in the document's.
-fn points_of(stretch: &Stretch, index: usize, first_step: usize, window: &Window) -> Vec<BudgetPoint> {
+fn points_of(
+    stretch: &Stretch,
+    index: usize,
+    first_step: usize,
+    window: &Window,
+) -> Vec<BudgetPoint> {
     stretch
         .points
         .iter()
@@ -836,10 +855,7 @@ fn points_of(stretch: &Stretch, index: usize, first_step: usize, window: &Window
                 low: point.samples.map(|range| range.low),
                 high: point.samples.map(|range| range.high),
                 measured_at: point.at(),
-                replayed: matches!(
-                    point.reading,
-                    super::Reading::Value { replayed: true, .. }
-                ),
+                replayed: matches!(point.reading, super::Reading::Value { replayed: true, .. }),
                 run_url: point.run_url.clone(),
                 link: point.link.clone().or_else(|| stretch.link.clone()),
                 limit: Some(point.limit),
@@ -1115,7 +1131,14 @@ fn judged_change(
         }
         None => reader.analysis_of(held)?,
     };
-    Ok(judge_change_over(held, Ok(result.as_ref()), change, &analysis, &unit.repository).document)
+    Ok(judge_change_over(
+        held,
+        Ok(result.as_ref()),
+        change,
+        &analysis,
+        &unit.repository,
+    )
+    .document)
 }
 
 /// A name for a file that is the same wherever it is worked out: the first 20 hexadecimal
@@ -1153,7 +1176,11 @@ fn whole_window(loaded: &[Loaded], until: DateTime<Utc>) -> Window {
     let since = loaded
         .iter()
         .flat_map(|loaded| {
-            let commits = loaded.history.commits.iter().map(|commit| commit.committed_at);
+            let commits = loaded
+                .history
+                .commits
+                .iter()
+                .map(|commit| commit.committed_at);
             let points = loaded.history.budgets.iter().flat_map(|budget| {
                 budget.stretches.iter().flat_map(|stretch| {
                     stretch
@@ -1248,7 +1275,10 @@ pub fn export(reader: &Reader<'_>, query: &ExportQuery) -> Result<HistoryIndex, 
         next_cursor: None,
         notes: notes(&loaded),
         removed,
-        exported_changes: changes_written.iter().map(|(entry, _)| entry.clone()).collect(),
+        exported_changes: changes_written
+            .iter()
+            .map(|(entry, _)| entry.clone())
+            .collect(),
     };
     let shifts = HistoryShifts {
         schema_version: SCHEMA_VERSION,
@@ -1316,7 +1346,10 @@ fn write_export(
         let stale = std::fs::read_dir(&directory).map_err(|error| written(error, &directory))?;
         for entry in stale.flatten() {
             let path = entry.path();
-            if path.extension().is_some_and(|extension| extension == "json") {
+            if path
+                .extension()
+                .is_some_and(|extension| extension == "json")
+            {
                 std::fs::remove_file(&path).map_err(|error| written(error, &path))?;
             }
         }
@@ -1328,7 +1361,10 @@ fn write_export(
         write(out.join("budgets").join(format!("{key}.json")), document)?;
     }
     for (entry, document) in changes_written {
-        write(out.join("changes").join(format!("{}.json", entry.key)), document)?;
+        write(
+            out.join("changes").join(format!("{}.json", entry.key)),
+            document,
+        )?;
     }
     write(out.join("shifts.json"), shifts)?;
     write(out.join("index.json"), index)?;

@@ -12,13 +12,13 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 use super::pack::Dropped;
-use crate::measured::SavedAnalysis;
 use super::{
     AnalysisSettings, Base, CarriedCounts, Commit, HISTORY_COMMITS, History, HistoryPack, Judged,
     Reach, Read, Reading, Rejected, SampleRange, SavedRuns, Taken, judge_held, readings, replays,
     same_measurement, window,
 };
 use crate::ListedBudget;
+use crate::measured::SavedAnalysis;
 use crate::measured::{BudgetExtras, Link, ListedWire, MeasuredRun};
 
 /// The version of the derived file's layout; a file of another is rebuilt.
@@ -553,8 +553,6 @@ impl DerivedFile {
     }
 }
 
-
-
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum ReachDoc {
@@ -644,7 +642,11 @@ impl ReadDoc {
             samples: read
                 .samples
                 .map(|range| (range.count, range.low.to_bits(), range.high.to_bits())),
-            sample_values: read.sample_values.iter().map(|value| value.to_bits()).collect(),
+            sample_values: read
+                .sample_values
+                .iter()
+                .map(|value| value.to_bits())
+                .collect(),
         }
     }
 

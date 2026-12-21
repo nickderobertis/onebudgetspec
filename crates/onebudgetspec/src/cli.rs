@@ -97,8 +97,18 @@ pub enum Command {
     /// from.
     #[command(subcommand)]
     Config(ConfigCommand),
-    /// Work with saved history: `history refresh` looks for newer results and stores them
-    /// in the cache every program of this host shares.
+    /// Ask about saved history: ranked budgets, a folder tree, one budget's story, the
+    /// shifts, one change's result, and an export of them as static files.
+    ///
+    /// Every question but `refresh` answers from the cache every program of this host
+    /// shares and asks nothing remote, except that a repository the cache never held is
+    /// fetched once first; `--refresh` looks for newer results before answering. Each
+    /// repository is judged by its own settings: the `analysis` its newest saved result
+    /// states, never the project file where this runs; `--set` tries another value, and
+    /// a flag or variable covers every repository. The window is the last 7 days by
+    /// default. Text output leads with the result; it writes each change as its amount and
+    /// relative change, as `+46 ms (+24%) worse`, and its size in standard deviations, as
+    /// `4.4σ`, and the date and time of every value.
     #[command(subcommand)]
     History(HistoryCommand),
     /// Reproduce a comparison from saved observations.
@@ -127,6 +137,25 @@ pub enum HistoryCommand {
     /// result yet is looked for again. Prints one line per repository: the runs held, the
     /// requests made, and the changes found and still waiting.
     Refresh(RefreshArgs),
+    /// Every budget's row across the repositories, ranked by its change in standard
+    /// deviations (`--sort name` for alphabetical), a page at a time, with the totals in
+    /// each state and notes on each saved run left out.
+    List(HistoryListArgs),
+    /// One level of a repository's folders and budgets files under `--path`, each with
+    /// its totals in each state.
+    Tree(HistoryTreeArgs),
+    /// One budget's story: its row, measurements, baseline steps, stretches, regressions
+    /// and limits.
+    Budget(HistoryBudgetArgs),
+    /// Every substantial lasting shift and gradual move that began in the window, largest
+    /// first.
+    Shifts(HistoryShiftsArgs),
+    /// One change's result judged against its base by the one definition of worse, its
+    /// totals the whole change's.
+    Change(HistoryChangeArgs),
+    /// Write the history as static files: `index.json`, `budgets/<key>.json`,
+    /// `shifts.json`, and `changes/<key>.json` for each `--change`.
+    Export(HistoryExportArgs),
 }
 
 #[derive(Debug, Args)]
@@ -136,11 +165,202 @@ pub struct RefreshArgs {
     pub units: Vec<String>,
 }
 
+/// The window a question answers over.
+#[derive(Debug, Args)]
+pub struct WindowArgs {
+    /// Its start, as `2026-12-01` or `2026-12-01T09:00:00Z`; 7 days before its end by
+    /// default.
+    #[arg(long, value_name = "DATE", value_parser = date)]
+    pub since: Option<chrono::DateTime<chrono::Utc>>,
+    /// Its end, as `--since`; now by default.
+    #[arg(long, value_name = "DATE", value_parser = date)]
+    pub until: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+/// `--refresh`.
+#[derive(Debug, Args)]
+pub struct RefreshFlag {
+    /// Look for newer results before answering.
+    #[arg(long)]
+    pub refresh: bool,
+}
+
+/// Which budgets a list or tree keeps.
+#[derive(Debug, Args)]
+pub struct FilterArgs {
+    /// Keep budgets whose budgets file is this file or under this folder.
+    #[arg(long, value_name = "PATH")]
+    pub path: Option<String>,
+    /// Keep budgets carrying at least one of these labels (repeatable).
+    #[arg(long = "label", value_name = "LABEL")]
+    pub labels: Vec<String>,
+    /// Keep budgets whose id, budgets file or description contains this, ignoring case.
+    #[arg(long, value_name = "TEXT")]
+    pub search: Option<String>,
+}
+
+/// The order of rows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum SortArg {
+    /// By the change in standard deviations, largest first.
+    Change,
+    /// Alphabetically.
+    Name,
+}
+
+/// A budget's state, as `--state` names it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum StateArg {
+    Worse,
+    Fixed,
+    Accepted,
+    Better,
+    Normal,
+    Learning,
+    Unmeasured,
+}
+
+/// Paging and narrowing rows.
+#[derive(Debug, Args)]
+pub struct RowsArgs {
+    /// Keep only rows in this state (repeatable); the totals still count every state.
+    #[arg(long = "state", value_name = "STATE", value_enum)]
+    pub states: Vec<StateArg>,
+    /// The order of rows.
+    #[arg(long, value_enum, default_value_t = SortArg::Change)]
+    pub sort: SortArg,
+    /// The rows a page holds.
+    #[arg(long, value_name = "N", default_value_t = 50, value_parser = clap::value_parser!(u32).range(1..))]
+    pub limit: u32,
+    /// Where the page starts: the `next_cursor` of the page before.
+    #[arg(long, value_name = "CURSOR")]
+    pub cursor: Option<String>,
+}
+
+#[derive(Debug, Args)]
+pub struct HistoryListArgs {
+    /// Only this repository (repeatable); the configured ones, else this checkout's.
+    #[arg(long = "unit", value_name = "REPOSITORY")]
+    pub units: Vec<String>,
+    #[command(flatten)]
+    pub filter: FilterArgs,
+    #[command(flatten)]
+    pub rows: RowsArgs,
+    #[command(flatten)]
+    pub window: WindowArgs,
+    #[command(flatten)]
+    pub refresh: RefreshFlag,
+}
+
+#[derive(Debug, Args)]
+pub struct HistoryTreeArgs {
+    /// The repository.
+    #[arg(long, value_name = "REPOSITORY")]
+    pub unit: String,
+    #[command(flatten)]
+    pub filter: FilterArgs,
+    #[command(flatten)]
+    pub window: WindowArgs,
+    #[command(flatten)]
+    pub refresh: RefreshFlag,
+}
+
+#[derive(Debug, Args)]
+pub struct HistoryBudgetArgs {
+    /// The budget's id.
+    #[arg(value_name = "ID")]
+    pub id: String,
+    /// The repository.
+    #[arg(long, value_name = "REPOSITORY")]
+    pub unit: String,
+    /// Its budgets file, where the id is in several.
+    #[arg(long, value_name = "FILE")]
+    pub file: Option<String>,
+    #[command(flatten)]
+    pub window: WindowArgs,
+    #[command(flatten)]
+    pub refresh: RefreshFlag,
+}
+
+#[derive(Debug, Args)]
+pub struct HistoryShiftsArgs {
+    /// Only this repository (repeatable).
+    #[arg(long = "unit", value_name = "REPOSITORY")]
+    pub units: Vec<String>,
+    #[command(flatten)]
+    pub window: WindowArgs,
+    #[command(flatten)]
+    pub refresh: RefreshFlag,
+}
+
+#[derive(Debug, Args)]
+pub struct HistoryChangeArgs {
+    /// What the change is known by, such as its pull request.
+    #[arg(value_name = "REF")]
+    pub reference: String,
+    /// The repository.
+    #[arg(long, value_name = "REPOSITORY")]
+    pub unit: String,
+    /// Its head commit, whose newest result is judged.
+    #[arg(long, value_name = "SHA")]
+    pub head: Option<String>,
+    /// The base commit it landed as, to follow it after landing.
+    #[arg(long, value_name = "SHA")]
+    pub commit: Option<String>,
+    /// Keep rows whose id, budgets file or description contains this, ignoring case.
+    #[arg(long, value_name = "TEXT")]
+    pub search: Option<String>,
+    #[command(flatten)]
+    pub rows: RowsArgs,
+    #[command(flatten)]
+    pub refresh: RefreshFlag,
+}
+
+#[derive(Debug, Args)]
+pub struct HistoryExportArgs {
+    /// The directory written.
+    #[arg(long, value_name = "DIR")]
+    pub out: PathBuf,
+    /// Only this repository (repeatable).
+    #[arg(long = "unit", value_name = "REPOSITORY")]
+    pub units: Vec<String>,
+    /// Hold this change, as `UNIT:REF` or `UNIT:REF:HEAD` (repeatable).
+    #[arg(long = "change", value_name = "UNIT:REF[:HEAD]", value_parser = export_change)]
+    pub changes: Vec<onebudgetspec_core::history::ExportChange>,
+    #[command(flatten)]
+    pub refresh: RefreshFlag,
+}
+
+/// `2026-12-01` (its midnight, UTC) or an RFC 3339 time.
+fn date(text: &str) -> Result<chrono::DateTime<chrono::Utc>, String> {
+    if let Ok(time) = chrono::DateTime::parse_from_rfc3339(text) {
+        return Ok(time.with_timezone(&chrono::Utc));
+    }
+    chrono::NaiveDate::parse_from_str(text, "%Y-%m-%d")
+        .ok()
+        .and_then(|day| day.and_hms_opt(0, 0, 0))
+        .map(|time| time.and_utc())
+        .ok_or_else(|| format!("{text:?} is not a date such as 2026-12-01 or 2026-12-01T09:00:00Z"))
+}
+
+fn export_change(text: &str) -> Result<onebudgetspec_core::history::ExportChange, String> {
+    onebudgetspec_core::history::ExportChange::parse(text)
+        .ok_or_else(|| format!("{text:?} is not UNIT:REF or UNIT:REF:HEAD"))
+}
+
 #[derive(Debug, Subcommand)]
 pub enum ConfigCommand {
     /// Print every setting, its value, and the layer and the flag's path, variable or
     /// file's name it came from: flag, environment, project, user or default.
-    Show,
+    Show(ConfigShowArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct ConfigShowArgs {
+    /// Print the `analysis` this repository's history is judged by: its newest saved
+    /// result's at the project layer, as every `history` question reads it.
+    #[arg(long, value_name = "REPOSITORY")]
+    pub unit: Option<String>,
 }
 
 #[derive(Debug, Args)]

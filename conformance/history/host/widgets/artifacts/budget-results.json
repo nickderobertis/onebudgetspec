@@ -1,0 +1,9 @@
+[
+  {
+    "created_at": "2026-01-03T13:00:00Z",
+    "expired": false,
+    "head_sha": "7777777777777777777777777777777777777777",
+    "key": "results-pull-7",
+    "ref": "feature/seven"
+  }
+]

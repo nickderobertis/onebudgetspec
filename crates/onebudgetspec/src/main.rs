@@ -5,6 +5,7 @@
 //! decides any of them.
 
 mod cli;
+mod history_text;
 mod render;
 
 use std::io::Write;
@@ -118,7 +119,23 @@ fn run(
         Command::History(HistoryCommand::Refresh(args)) => {
             run_refresh(stdout, &args.units, output, configuration)
         }
-        Command::Config(ConfigCommand::Show) => {
+        Command::History(question) => run_history(stdout, question, output, sources, configuration),
+        Command::Config(ConfigCommand::Show(args)) if args.unit.is_some() => {
+            let unit = args.unit.as_deref().unwrap_or_default();
+            let store = history_store(configuration)?;
+            let reader = history::Reader::new(&store, sources, configuration.history());
+            settled(
+                answered(history::query::unit_configuration(&reader, unit)).map(
+                    |shown| match output {
+                        Output::Json => render::json(stdout, &shown),
+                        Output::Text | Output::Markdown => {
+                            write!(stdout, "{}", shown.render_text())
+                        }
+                    },
+                ),
+            )
+        }
+        Command::Config(ConfigCommand::Show(_)) => {
             let written = match output {
                 Output::Json => render::json(stdout, configuration),
                 Output::Text | Output::Markdown => {
@@ -434,6 +451,199 @@ fn run_refresh(
         text.push_str(&render::refreshed_line(unit));
     }
     Ok(delivered(write!(stdout, "{text}"), exit::WITHIN))
+}
+
+/// A query's answer, or the error the command line exits with: 2 for a setting or a
+/// question naming nothing there is, 3 when the cache or the provider failed.
+fn answered<T>(answer: Result<T, history::QueryError>) -> Result<T, Unanswered> {
+    answer.map_err(|error| match error {
+        history::QueryError::History(error) => Unanswered::Failed(format!(
+            "history could not be read: {error}\nnext: fix what it names, then re-run; what was stored before is kept"
+        )),
+        history::QueryError::Settings(error) => Unanswered::Refused(Error::Invocation {
+            message: error.to_string(),
+            next: "correct the setting it names".into(),
+        }),
+        other => Unanswered::Refused(Error::Invocation {
+            message: other.to_string(),
+            next: "ask about what `onebudgetspec history list` names".into(),
+        }),
+    })
+}
+
+/// Why a history question has no answer: refused with 2, or failed with 3.
+enum Unanswered {
+    Refused(Error),
+    Failed(String),
+}
+
+impl From<Error> for Unanswered {
+    fn from(error: Error) -> Self {
+        Self::Refused(error)
+    }
+}
+
+/// The exit status of a history question: what `written` delivered, 3 with the reason on
+/// stderr when it failed, or the refusal.
+fn settled(answer: Result<std::io::Result<()>, Unanswered>) -> Result<i32, Error> {
+    match answer {
+        Ok(written) => Ok(delivered(written, exit::WITHIN)),
+        Err(Unanswered::Refused(error)) => Err(error),
+        Err(Unanswered::Failed(reason)) => {
+            eprintln!("onebudgetspec: {reason}");
+            Ok(exit::ERROR)
+        }
+    }
+}
+
+fn states(args: &cli::RowsArgs) -> Vec<history::BudgetState> {
+    args.states
+        .iter()
+        .map(|state| match state {
+            cli::StateArg::Worse => history::BudgetState::Worse,
+            cli::StateArg::Fixed => history::BudgetState::Fixed,
+            cli::StateArg::Accepted => history::BudgetState::Accepted,
+            cli::StateArg::Better => history::BudgetState::Better,
+            cli::StateArg::Normal => history::BudgetState::Normal,
+            cli::StateArg::Learning => history::BudgetState::Learning,
+            cli::StateArg::Unmeasured => history::BudgetState::Unmeasured,
+        })
+        .collect()
+}
+
+fn sort(args: &cli::RowsArgs) -> history::Sort {
+    match args.sort {
+        cli::SortArg::Change => history::Sort::Change,
+        cli::SortArg::Name => history::Sort::Name,
+    }
+}
+
+fn filter(args: &cli::FilterArgs) -> history::Filter {
+    let mut filter = history::Filter::new();
+    filter.path.clone_from(&args.path);
+    filter.labels.clone_from(&args.labels);
+    filter.search.clone_from(&args.search);
+    filter
+}
+
+/// `history list`, `tree`, `budget`, `shifts`, `change` and `export`: ask the library and
+/// render its answer.
+fn run_history(
+    stdout: &mut impl Write,
+    question: &HistoryCommand,
+    output: Output,
+    sources: &Sources,
+    configuration: &Configuration,
+) -> Result<i32, Error> {
+    let store = history_store(configuration)?;
+    let reader = history::Reader::new(&store, sources, configuration.history());
+    settled(ask(stdout, question, output == Output::Json, &reader))
+}
+
+/// Ask `reader` `question`, and write its answer as JSON or text.
+fn ask(
+    stdout: &mut impl Write,
+    question: &HistoryCommand,
+    json: bool,
+    reader: &history::Reader<'_>,
+) -> Result<std::io::Result<()>, Unanswered> {
+    Ok(match question {
+        HistoryCommand::Refresh(_) => unreachable_refresh(),
+        HistoryCommand::List(args) => {
+            let mut query = history::ListQuery::new();
+            query.units.clone_from(&args.units);
+            query.filter = filter(&args.filter);
+            query.states = states(&args.rows);
+            query.sort = sort(&args.rows);
+            query.since = args.window.since;
+            query.until = args.window.until;
+            query.limit = Some(args.rows.limit);
+            query.cursor.clone_from(&args.rows.cursor);
+            query.refresh = args.refresh.refresh;
+            let answer = answered(history::list(reader, &query))?;
+            if json {
+                render::json(stdout, &answer)
+            } else {
+                write!(stdout, "{}", history_text::list(&answer))
+            }
+        }
+        HistoryCommand::Tree(args) => {
+            let mut query = history::TreeQuery::new(args.unit.clone());
+            query.filter = filter(&args.filter);
+            query.since = args.window.since;
+            query.until = args.window.until;
+            query.refresh = args.refresh.refresh;
+            let answer = answered(history::tree(reader, &query))?;
+            if json {
+                render::json(stdout, &answer)
+            } else {
+                write!(stdout, "{}", history_text::tree(&answer))
+            }
+        }
+        HistoryCommand::Budget(args) => {
+            let mut query = history::BudgetQuery::new(args.unit.clone(), args.id.clone());
+            query.file.clone_from(&args.file);
+            query.since = args.window.since;
+            query.until = args.window.until;
+            query.refresh = args.refresh.refresh;
+            let answer = answered(history::budget(reader, &query))?;
+            if json {
+                render::json(stdout, &answer)
+            } else {
+                write!(stdout, "{}", history_text::budget(&answer))
+            }
+        }
+        HistoryCommand::Shifts(args) => {
+            let mut query = history::ShiftsQuery::new();
+            query.units.clone_from(&args.units);
+            query.since = args.window.since;
+            query.until = args.window.until;
+            query.refresh = args.refresh.refresh;
+            let answer = answered(history::shifts(reader, &query))?;
+            if json {
+                render::json(stdout, &answer)
+            } else {
+                write!(stdout, "{}", history_text::shifts(&answer))
+            }
+        }
+        HistoryCommand::Change(args) => {
+            let mut change = history::ChangeQuery::new(args.reference.clone());
+            change.head.clone_from(&args.head);
+            change.commit.clone_from(&args.commit);
+            let mut query = history::ChangeRowsQuery::new(args.unit.clone(), change);
+            query.search.clone_from(&args.search);
+            query.states = states(&args.rows);
+            query.sort = sort(&args.rows);
+            query.limit = Some(args.rows.limit);
+            query.cursor.clone_from(&args.rows.cursor);
+            query.refresh = args.refresh.refresh;
+            let answer = answered(history::query::change(reader, &query))?;
+            if json {
+                render::json(stdout, &answer)
+            } else {
+                write!(stdout, "{}", history_text::change(&answer))
+            }
+        }
+        HistoryCommand::Export(args) => {
+            let mut query = history::ExportQuery::new(args.out.clone());
+            query.units.clone_from(&args.units);
+            query.changes.clone_from(&args.changes);
+            query.refresh = args.refresh.refresh;
+            let index = answered(history::export(reader, &query))?;
+            if json {
+                render::json(stdout, &index)
+            } else {
+                write!(stdout, "{}", history_text::exported(&index, &args.out))
+            }
+        }
+    })
+}
+
+/// `history refresh` is answered before [`run_history`] is reached.
+fn unreachable_refresh() -> std::io::Result<()> {
+    Err(std::io::Error::other(
+        "history refresh is answered by its own verb",
+    ))
 }
 
 /// The bytes of `source`, or of stdin for `-`.

@@ -17,6 +17,7 @@ mod elapsed;
 mod errors;
 mod files;
 mod folder;
+mod history;
 mod history_cache;
 mod history_claims;
 mod host;

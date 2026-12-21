@@ -259,6 +259,8 @@ pub struct BudgetScenario {
     /// commit `at`, the last one past its end, times a changed unit's factor. Its level,
     /// noise and level events then play no part.
     pub figures: Vec<f64>,
+    /// Its labels.
+    pub labels: Vec<String>,
 }
 
 impl BudgetScenario {
@@ -287,6 +289,7 @@ impl BudgetScenario {
             link: false,
             commit_related: true,
             figures: Vec::new(),
+            labels: Vec::new(),
         }
     }
 
@@ -296,7 +299,7 @@ impl BudgetScenario {
             id: self.id.clone(),
             file: self.file.clone(),
             description: Some(format!("{} as generated", self.id)),
-            labels: Vec::new(),
+            labels: self.labels.clone(),
             measure: self.measure,
             command: self.command.clone(),
             unit: self.unit.clone(),
