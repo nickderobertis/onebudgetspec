@@ -256,6 +256,19 @@ pub struct EntriesQuery {
     pub revision: Option<String>,
 }
 
+impl EntriesQuery {
+    /// Every entry of `repository`'s `artifact`.
+    #[must_use]
+    pub fn new(repository: impl Into<String>, artifact: impl Into<String>) -> Self {
+        Self {
+            repository: repository.into(),
+            artifact: artifact.into(),
+            after: None,
+            revision: None,
+        }
+    }
+}
+
 /// Which commits of a branch to list.
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -270,6 +283,20 @@ pub struct CommitsQuery {
     pub since: Option<DateTime<Utc>>,
     /// A checkout of the repository to read them from, when there is one.
     pub directory: Option<PathBuf>,
+}
+
+impl CommitsQuery {
+    /// Every commit of `repository`'s `base_ref`.
+    #[must_use]
+    pub fn new(repository: impl Into<String>, base_ref: impl Into<String>) -> Self {
+        Self {
+            repository: repository.into(),
+            base_ref: base_ref.into(),
+            after: None,
+            since: None,
+            directory: None,
+        }
+    }
 }
 
 /// Why a provider could not answer.

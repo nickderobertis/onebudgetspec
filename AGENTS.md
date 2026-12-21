@@ -87,7 +87,8 @@ regenerates them, and each generator's `--check` runs under its project's `lint`
   refresh`, `--record` and `--when-load-below` in the CLI), whose tests build histories with the `testing` feature's seeded generator. Owes
   `crates/onebudgetspec-core/tests/` (`subjects.rs` for `check_subjects`, `render_text.rs` for
   `render_text`, `measured.rs`, `config.rs`, and `history.rs`, `comparable_results.rs` and
-  `regressions.rs` for `history`, `pack.rs` for `pack_append`) and
+  `regressions.rs` for `history`, `pack.rs` for `pack_append`, `sources.rs` for the history
+  keys, the provider and cache programs and `Held`) and
   `crates/onebudgetspec-history-scale` (5,000 budgets over 200 commits, release build, selected
   only by the compact history's sources, which its targets name as inputs) and, through the binary, every journey and
   conformance case; `report` the `rust_report.rs` journey, `Report` `sample_reporting.rs`,

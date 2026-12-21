@@ -566,7 +566,9 @@ mod tests {
     #[test]
     fn base64_round_trips_every_length() {
         for length in 0..10 {
-            let bytes: Vec<u8> = (0..length).map(|at: u8| at.wrapping_mul(37).wrapping_add(250)).collect();
+            let bytes: Vec<u8> = (0..length)
+                .map(|at: u8| at.wrapping_mul(37).wrapping_add(250))
+                .collect();
             assert_eq!(base64_decode(&base64_encode(&bytes)), Some(bytes));
         }
         assert_eq!(base64_encode(b"Man"), "TWFu");
