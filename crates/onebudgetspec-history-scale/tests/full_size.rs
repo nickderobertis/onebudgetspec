@@ -113,14 +113,9 @@ fn written(history: &HistoryPack) -> (HistoryPack, usize) {
     (read, bytes.len())
 }
 
-/// Each budget of `scenario`.
-fn budgets(scenario: &Scenario) -> impl Iterator<Item = &BudgetScenario> {
-    scenario.budgets.iter()
-}
-
 /// That every budget carries 13 older steps.
 fn assert_thirteen_carried(read: &HistoryPack, scenario: &Scenario) {
-    for budget in budgets(scenario) {
+    for budget in &scenario.budgets {
         let counts = read.carried(&budget.file, &budget.id).unwrap();
         assert_eq!(counts.steps, 13, "{} {counts:?}", budget.id);
     }
