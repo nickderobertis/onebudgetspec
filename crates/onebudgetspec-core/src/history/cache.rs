@@ -162,6 +162,15 @@ pub struct HostCache {
 struct Stamp {
     claim: Mark,
     expires_at: DateTime<Utc>,
+    /// Whether its holder holds the lock too; one that took a lapsed claim does not, so the
+    /// stamp alone keeps the claim when the lock's first holder lets it go.
+    #[serde(default = "holds_lock")]
+    locked: bool,
+}
+
+/// A stamp written before it said is its lock holder's.
+const fn holds_lock() -> bool {
+    true
 }
 
 impl HostCache {
@@ -262,12 +271,18 @@ impl HostCache {
         }
         let lapsed = Self::stamp(stamp_path).is_some_and(|stamp| stamp.expires_at < Utc::now());
         if lapsed {
-            self.write_stamp(stamp_path, claim, seconds)?;
+            self.write_stamp(stamp_path, claim, seconds, false)?;
         }
         Ok(lapsed)
     }
 
-    fn write_stamp(&self, path: &Path, claim: &Mark, seconds: u64) -> Result<(), CacheError> {
+    fn write_stamp(
+        &self,
+        path: &Path,
+        claim: &Mark,
+        seconds: u64,
+        locked: bool,
+    ) -> Result<(), CacheError> {
         let expires_at = i64::try_from(seconds)
             .ok()
             .and_then(Duration::try_seconds)
@@ -276,6 +291,7 @@ impl HostCache {
         let stamp = Stamp {
             claim: claim.clone(),
             expires_at,
+            locked,
         };
         let bytes = serde_json::to_vec(&stamp).map_err(|error| self.failed(&error))?;
         write_atomically(path, &bytes).map_err(|error| self.failed(&error))
@@ -312,7 +328,8 @@ impl Cache for HostCache {
             if !ours {
                 return Ok(ClaimState::Held);
             }
-            self.write_stamp(&stamp_path, claim, seconds)?;
+            let locked = self.held().contains_key(claim);
+            self.write_stamp(&stamp_path, claim, seconds, locked)?;
             return Ok(ClaimState::Granted {
                 claim: claim.clone(),
             });
@@ -333,8 +350,16 @@ impl Cache for HostCache {
             Err(fs::TryLockError::Error(error)) => return Err(self.failed(&error)),
         };
         let claim = new_mark();
+        if taken
+            && Self::stamp(&stamp_path)
+                .is_some_and(|stamp| !stamp.locked && stamp.expires_at >= Utc::now())
+        {
+            // The lock's first holder let it go after another took its lapsed claim, which
+            // the stamp alone keeps until it is released or runs out.
+            return Ok(ClaimState::Held);
+        }
         if taken {
-            self.write_stamp(&stamp_path, &claim, seconds)?;
+            self.write_stamp(&stamp_path, &claim, seconds, true)?;
         } else if !self.take_lapsed(&lock_path, &stamp_path, &claim, seconds)? {
             return Ok(ClaimState::Held);
         }

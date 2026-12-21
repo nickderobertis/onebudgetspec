@@ -972,6 +972,55 @@ fn a_host_claim_whose_live_holder_stopped_renewing_is_taken_once_it_runs_out() {
     assert!(freed_soon(&waiting, "k"), "released, the key is free again");
 }
 
+#[test]
+fn a_lapsed_host_claim_taken_by_another_stays_its_when_the_first_holder_lets_go() {
+    let dir = tempfile::tempdir().unwrap();
+    let hung = HostCache::new(dir.path());
+    let ClaimState::Granted { claim: lost } = hung.claim("k", 0, None).unwrap() else {
+        panic!("granted")
+    };
+    std::thread::sleep(Duration::from_millis(20));
+    let waiting = HostCache::new(dir.path());
+    let ClaimState::Granted { claim: taken } = waiting.claim("k", 15, None).unwrap() else {
+        panic!("a claim that ran out is taken")
+    };
+    // The first holder lets its lock go, by a release or by ending, while the one that
+    // took its claim still fetches: a third program finds the claim held all the same.
+    hung.release("k", &lost).unwrap();
+    drop(hung);
+    let third = HostCache::new(dir.path());
+    assert_eq!(third.claim("k", 15, None).unwrap(), ClaimState::Held);
+    assert_eq!(
+        waiting.claim("k", 15, Some(&taken)).unwrap(),
+        ClaimState::Granted {
+            claim: taken.clone()
+        },
+        "its holder renews it"
+    );
+    assert_eq!(third.claim("k", 15, None).unwrap(), ClaimState::Held);
+    waiting.release("k", &taken).unwrap();
+    assert!(freed_soon(&third, "k"), "released, the key is free again");
+}
+
+#[test]
+fn a_lapsed_host_claim_taken_by_another_runs_out_when_that_one_stops_renewing() {
+    let dir = tempfile::tempdir().unwrap();
+    let hung = HostCache::new(dir.path());
+    let ClaimState::Granted { claim: lost } = hung.claim("k", 0, None).unwrap() else {
+        panic!("granted")
+    };
+    std::thread::sleep(Duration::from_millis(20));
+    let ClaimState::Granted { .. } = HostCache::new(dir.path()).claim("k", 0, None).unwrap() else {
+        panic!("a claim that ran out is taken")
+    };
+    hung.release("k", &lost).unwrap();
+    std::thread::sleep(Duration::from_millis(20));
+    assert!(
+        freed_soon(&HostCache::new(dir.path()), "k"),
+        "a taken claim its holder stopped renewing runs out"
+    );
+}
+
 /// Whether `key` can be claimed again within a second of its holder releasing it. The
 /// release ends the lock at once, but a child another test of this process is starting
 /// shares the lock's open file until it runs its own program, a moment later.
