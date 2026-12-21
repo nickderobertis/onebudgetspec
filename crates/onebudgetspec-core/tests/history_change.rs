@@ -293,3 +293,80 @@ fn after_landing_a_result_the_base_does_not_bear_out_reads_normal_and_unconfirme
     let document = asked(&saved, &generated, &landed);
     assert_eq!(row(&document, "build").state, BudgetState::Worse);
 }
+
+#[test]
+fn a_loosened_limit_taking_in_a_regression_open_on_the_base_accepts_it() {
+    let generated = generate(
+        19,
+        60,
+        vec![budget("build", vec![Event::Shift { at: 30, by: 10.0 }])],
+    );
+    let level = generated.run_at(59).unwrap().run.results.results[0]
+        .actual
+        .unwrap();
+    let run = pull_request(
+        &generated,
+        59,
+        "pr",
+        &[("build", level)],
+        &[("build", 200.0)],
+    );
+    let saved = with(&generated, &run);
+    let document = asked(&saved, &generated, &ChangeQuery::new("pr/10").head("pr"));
+    let build = row(&document, "build");
+    assert_eq!(build.state, BudgetState::Accepted);
+    assert!(build.change.is_none(), "within its range: {build:?}");
+    let regression = build.regression.as_ref().unwrap();
+    assert_eq!(regression.state, RegressionState::Accepted);
+    let opened = &regression.suspects.as_ref().unwrap().commits;
+    assert!(
+        opened
+            .iter()
+            .any(|commit| commit.sha == generated.commit(30).sha)
+    );
+    let limit = regression.limit.unwrap();
+    assert_eq!((limit.from, limit.to), (140.0, 200.0));
+    assert_eq!(document.totals.worse, 0);
+}
+
+#[test]
+fn after_landing_a_regression_opened_there_and_then_measured_differently_reads_normal() {
+    let generated = generate(
+        23,
+        60,
+        vec![budget(
+            "build",
+            vec![
+                Event::Shift { at: 30, by: 10.0 },
+                Event::Unit {
+                    at: 45,
+                    unit: "ms".into(),
+                    factor: 1000.0,
+                },
+            ],
+        )],
+    );
+    let run = pull_request(&generated, 30, "pr", &[], &[]);
+    let saved = with(&generated, &run);
+    let landed = ChangeQuery::new("pr/11")
+        .head("pr")
+        .landed(generated.commit(30).sha.clone());
+    let document = asked(&saved, &generated, &landed);
+    let build = row(&document, "build");
+    assert_eq!(build.state, BudgetState::Normal);
+    let regression = build.regression.as_ref().unwrap();
+    assert_eq!(regression.state, RegressionState::MeasuredDifferently);
+    let remeasured = build.remeasured.as_ref().unwrap();
+    assert_eq!(remeasured.changed, vec![Remeasure::Unit]);
+    assert!(
+        remeasured
+            .commits
+            .as_ref()
+            .unwrap()
+            .commits
+            .iter()
+            .any(|commit| commit.sha == generated.commit(45).sha)
+    );
+    // The reading taken before landing stays.
+    assert_eq!(build.change.as_ref().unwrap().kind, ChangeKind::Result);
+}
