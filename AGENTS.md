@@ -43,8 +43,10 @@ and npm, with Python and TypeScript SDKs, all released at one version.
 The Rust types in `crates/onebudgetspec-core` are the one source of the budgets file, both
 reports, and `check --subjects`'s subjects document and answer (`subjects.rs`, the
 `subjects` and `subjects-report` roots, each `schema_version` 1; a subject's `report` is the
-`CheckReport` unchanged, which `tests/schema.rs` reconciles), `record`'s `figures` and
-`config show`'s `config-show`; `onebudgetspec schema` emits them. 0.3.0's public structs and
+`CheckReport` unchanged, which `tests/schema.rs` reconciles), `record`'s `figures`,
+`config show`'s `config-show` and the compact saved history `history-pack`
+(`history/pack.rs`, results and carried steps as arrays whose schemas `tests/pack.rs` holds
+written files to); `onebudgetspec schema` emits them. 0.3.0's public structs and
 enums are frozen (`compatibility.rs` builds a 0.3.0 program against this tree): what a
 result, budget or run adds lives in `measured.rs`'s `#[non_exhaustive]` types, whose one
 wire struct per document (`measured/wire.rs`) writes today's bytes when nothing is added and
@@ -76,11 +78,15 @@ regenerates them, and each generator's `--check` runs under its project's `lint`
   `list_measured`, `record_measured` and `Report` (`measured`), `config::resolve`, and
   `history::analyse` (steps, shifts, gradual moves, suspects and regressions followed to
   their end over saved runs, no I/O) with `history::overview` and `row` (each budget's one
-  row and state over a window, ranked, with totals),
+  row and state over a window, ranked, with totals) and `history::pack_append` (the compact
+  saved history, up to 200 runs and the older steps a reader needs, kept under 64 MB; handed to
+  `analyse` as a `HistoryPack`, and more than 200 runs are folded the same way),
   whose tests build histories with the `testing` feature's seeded generator. Owes
   `crates/onebudgetspec-core/tests/` (`subjects.rs` for `check_subjects`, `render_text.rs` for
   `render_text`, `measured.rs`, `config.rs`, and `history.rs`, `comparable_results.rs` and
-  `regressions.rs` for `history`) and, through the binary, every journey and
+  `regressions.rs` for `history`, `pack.rs` for `pack_append`) and
+  `crates/onebudgetspec-history-scale` (5,000 budgets over 200 commits, release build, selected
+  only by the compact history's sources, which its targets name as inputs) and, through the binary, every journey and
   conformance case; `report` the `rust_report.rs` journey, `Report` `sample_reporting.rs`,
   `record_measured` `record.rs`.
 - **Python** — `onebudgetspec-sdk` (`pip install onebudgetspec-sdk`, requiring

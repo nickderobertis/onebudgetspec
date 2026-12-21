@@ -5,8 +5,8 @@
 use std::collections::HashMap;
 
 use onebudgetspec_core::history::{
-    AnalysisSettings, Baseline, BudgetHistory, ChangeKind, History, LARGEST_RATIO, Noise, Reading,
-    Standing, analyse,
+    AnalysisSettings, Baseline, BudgetHistory, ChangeKind, History, LARGEST_RATIO, Noise,
+    PACK_FILE, Reading, Standing, analyse, pack_append,
 };
 use onebudgetspec_core::testing::{
     BudgetScenario, Event, Generated, ReplayTimes, Replays, Scenario, Shape,
@@ -622,7 +622,7 @@ fn a_step_that_settles_under_the_smallest_size_is_not_detected_as_a_change() {
 }
 
 #[test]
-fn more_than_200_commits_out_of_order_give_the_steps_and_levels_of_the_newest_200() {
+fn more_than_200_commits_out_of_order_fold_the_older_into_what_a_compact_history_carries() {
     let generated = scenario(
         73,
         260,
@@ -643,17 +643,26 @@ fn more_than_200_commits_out_of_order_give_the_steps_and_levels_of_the_newest_20
         saved.add(run.run.head_sha.clone(), run.clone());
     }
     let all = analyse(&generated.base, &saved, None, &AnalysisSettings::default());
-    let mut newest = onebudgetspec_core::history::SavedRuns::new();
-    for run in &generated.runs[60..] {
-        newest.add(run.run.head_sha.clone(), run.clone());
-    }
-    let newest_only = analyse(&generated.base, &newest, None, &AnalysisSettings::default());
+    let oldest_first: Vec<_> = generated.base.commits.iter().rev().cloned().collect();
+    let packed = pack_append(None, &generated.runs, &oldest_first).unwrap();
+    let mut compact = onebudgetspec_core::history::SavedRuns::new();
+    compact.add_pack(PACK_FILE, packed.history);
+    let compact = analyse(
+        &generated.base,
+        &compact,
+        None,
+        &AnalysisSettings::default(),
+    );
     assert_eq!(all.commits.len(), 200);
-    assert_eq!(all.commits, newest_only.commits);
+    assert_eq!(all.commits, compact.commits);
     assert_eq!(all.commits[0], *generated.commit(60));
-    for (left, right) in all.budgets.iter().zip(&newest_only.budgets) {
+    for (left, right) in all.budgets.iter().zip(&compact.budgets) {
         assert_eq!(left.stretches, right.stretches);
-        assert_eq!(left.newest().unwrap().steps.len(), 2);
+        let stretch = left.newest().unwrap();
+        assert_eq!(stretch.steps.len(), 2);
+        // The step before the shift begins with the commits no run held one by one holds.
+        assert_eq!(stretch.steps[0].first.as_ref(), Some(generated.commit(0)));
+        assert_eq!(stretch.steps[1].first.as_ref(), Some(generated.commit(150)));
     }
 }
 

@@ -248,3 +248,17 @@ fn samples_and_links_are_saved_as_each_result_s_extras() {
         assert!(run.extras("budgets.yaml", "plain").is_none());
     }
 }
+
+#[test]
+fn given_figures_are_saved_as_given_and_the_last_one_stands_past_their_end() {
+    let mut scenario = Scenario::new(17, 8);
+    let mut budget = BudgetScenario::new("given", 10.0, 1.0);
+    budget.figures = vec![3.0, 4.5, 6.25];
+    scenario.budgets.push(budget);
+    let generated = scenario.generate();
+    let saved: Vec<Option<f64>> = (0..8).map(|at| value(&generated, at, "given")).collect();
+    assert_eq!(
+        saved,
+        [3.0, 4.5, 6.25, 6.25, 6.25, 6.25, 6.25, 6.25].map(Some)
+    );
+}

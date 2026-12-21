@@ -30,7 +30,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use chrono::{DateTime, Duration, Utc};
 
 use crate::comparison::BudgetRun;
-use crate::history::{Base, Commit, SavedRuns};
+use crate::history::{AnalysisSettings, Base, Commit, History, SavedRuns};
 use crate::measured::{BudgetExtras, Extras, Link, MeasuredRun};
 use crate::{CheckReport, CheckResult, Direction, Host, ListedBudget, Measure, Verdict, judge};
 
@@ -245,6 +245,10 @@ pub struct BudgetScenario {
     pub link: bool,
     /// Whether commits cause its figure; `false` declares `commit_related: false`.
     pub commit_related: bool,
+    /// Its figure at each commit, given rather than drawn, when not empty: `figures[at]` at
+    /// commit `at`, the last one past its end, times a changed unit's factor. Its level,
+    /// noise and level events then play no part.
+    pub figures: Vec<f64>,
 }
 
 impl BudgetScenario {
@@ -272,6 +276,7 @@ impl BudgetScenario {
             samples: 0,
             link: false,
             commit_related: true,
+            figures: Vec::new(),
         }
     }
 
@@ -419,34 +424,36 @@ impl Scenario {
     /// The history this scenario gives.
     #[must_use]
     pub fn generate(&self) -> Generated {
-        let commits = self.branch();
         let measured = self.measured_commits();
-        let mut streams: Vec<Streams> = (0..self.budgets.len())
-            .map(|index| Streams::new(self.seed, index))
-            .collect();
-        let mut last: Vec<Option<Saved>> = vec![None; self.budgets.len()];
-        let mut runs = Vec::with_capacity(measured.len());
-        let mut cursor = measured.iter().peekable();
-        for (at, commit) in commits.iter().enumerate() {
-            let is_measured = cursor.next_if(|next| **next == at).is_some();
-            let mut taken = Vec::new();
-            for (index, budget) in self.budgets.iter().enumerate() {
-                // Every draw happens at every commit, so no event or gap moves another's.
-                let draws = streams[index].draw(budget);
-                if is_measured {
-                    taken.extend(self.measure(budget, index, at, commit, &draws, &mut last[index]));
-                }
-            }
-            if is_measured {
-                runs.push(self.run(at, commit, taken));
-            }
-        }
-        let mut newest_first = commits;
-        newest_first.reverse();
+        let runs: Vec<MeasuredRun> = self.stream().collect();
         Generated {
-            base: Base::new(self.repository.clone(), self.base_ref.clone(), newest_first),
+            base: self.base(),
             runs,
             measured,
+        }
+    }
+
+    /// Its base branch, commits newest first, as [`Scenario::generate`] gives it.
+    #[must_use]
+    pub fn base(&self) -> Base {
+        let mut newest_first = self.branch();
+        newest_first.reverse();
+        Base::new(self.repository.clone(), self.base_ref.clone(), newest_first)
+    }
+
+    /// Its runs one at a time, oldest first, the same as [`Scenario::generate`]'s, so that a
+    /// history too large to hold whole can still be built.
+    #[must_use]
+    pub fn stream(&self) -> Runs<'_> {
+        Runs {
+            scenario: self,
+            commits: self.branch(),
+            measured: self.measured_commits().into_iter().collect(),
+            streams: (0..self.budgets.len())
+                .map(|index| Streams::new(self.seed, index))
+                .collect(),
+            last: vec![None; self.budgets.len()],
+            at: 0,
         }
     }
 
@@ -506,11 +513,15 @@ impl Scenario {
         last: &mut Option<Saved>,
     ) -> Option<Taken> {
         let (declared, factor) = budget.declared(at)?;
+        // A result starts inside its run, which completes half an hour after its commit,
+        // however many budgets measure before it.
         let started = commit.committed_at
             + Duration::minutes(10)
-            + Duration::seconds(10 * i64::try_from(index).unwrap_or(0));
+            + Duration::seconds(10 * i64::try_from(index % 100).unwrap_or(0));
+        let level = budget.mean + budget.noise_sd * (budget.offset(at) + draws.noise);
+        let given = budget.figures.get(at).or(budget.figures.last()).copied();
         let mut fresh = Saved {
-            value: (budget.mean + budget.noise_sd * (budget.offset(at) + draws.noise)) * factor,
+            value: given.unwrap_or(level) * factor,
             started_at: started,
             ended_at: started + Duration::seconds(5),
             measured_at: None,
@@ -605,6 +616,56 @@ impl Scenario {
     }
 }
 
+/// A scenario's runs, one at a time, oldest first.
+#[derive(Debug)]
+pub struct Runs<'a> {
+    scenario: &'a Scenario,
+    commits: Vec<Commit>,
+    measured: BTreeSet<usize>,
+    streams: Vec<Streams>,
+    last: Vec<Option<Saved>>,
+    at: usize,
+}
+
+impl Iterator for Runs<'_> {
+    type Item = MeasuredRun;
+
+    fn next(&mut self) -> Option<MeasuredRun> {
+        while self.at < self.commits.len() {
+            let at = self.at;
+            self.at += 1;
+            let commit = &self.commits[at];
+            let is_measured = self.measured.contains(&at);
+            let mut taken = Vec::new();
+            for (index, budget) in self.scenario.budgets.iter().enumerate() {
+                // Every draw happens at every commit, so no event or gap moves another's.
+                let draws = self.streams[index].draw(budget);
+                if is_measured {
+                    taken.extend(self.scenario.measure(
+                        budget,
+                        index,
+                        at,
+                        commit,
+                        &draws,
+                        &mut self.last[index],
+                    ));
+                }
+            }
+            if is_measured {
+                return Some(self.scenario.run(at, commit, taken));
+            }
+        }
+        None
+    }
+}
+
+/// The history `saved` gives a reader that holds every run one by one, however many, with
+/// no carried history: what a compact history's reader is held to.
+#[must_use]
+pub fn analyse_every_run(base: &Base, saved: &SavedRuns, settings: &AnalysisSettings) -> History {
+    crate::history::analyse_holding(base, saved, None, settings, usize::MAX)
+}
+
 /// One budget's declaration, result, result extras and budget extras at one commit.
 type Taken = (ListedBudget, CheckResult, Extras, BudgetExtras);
 
@@ -617,6 +678,7 @@ struct Draws {
 }
 
 /// Each budget's own random streams, one per kind of draw.
+#[derive(Debug)]
 struct Streams {
     noise: Random,
     replay: Random,

@@ -13,7 +13,7 @@ use crate::measured::{
 
 /// The bundle's own version, bumped whenever any root's schema changes — added, removed,
 /// renamed or altered inside. The golden digest in `tests/schema.rs` fails until it moves.
-pub const SCHEMA_BUNDLE_VERSION: u32 = 5;
+pub const SCHEMA_BUNDLE_VERSION: u32 = 7;
 
 /// The bundle: `{"version": ..., "roots": {"budgets-file", "check-report", "list-report", ...}}`,
 /// each root a self-contained JSON Schema (draft 2020-12).
@@ -36,6 +36,7 @@ pub fn schema_bundle() -> Value {
             "subjects-report": schema_for!(crate::subjects::SubjectsReport),
             "figures": schema_for!(FiguresDocument),
             "config-show": schema_for!(crate::config::Configuration),
+            "history-pack": schema_for!(crate::history::HistoryPack),
         },
     })
 }

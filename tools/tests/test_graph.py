@@ -171,3 +171,99 @@ def test_a_contract_or_case_change_selects_both_sdks(changed: str, tmp_path: Pat
     )
     assert affected.returncode == 0, (affected.stdout, affected.stderr)
     assert {"sdk-python", "sdk-typescript"} <= set(json.loads(affected.stdout)), affected.stdout
+
+
+def test_the_full_size_history_crate_skips_its_edge_only_while_it_names_the_sources(
+    tmp_path: Path,
+) -> None:
+    root = copy_tree(
+        tmp_path,
+        "crates",
+        "sdks/python/project.json",
+        "sdks/typescript/project.json",
+        "npm",
+        "conformance/project.json",
+    )
+    assert graph.problems(root) == []
+    scale = "crates/onebudgetspec-history-scale"
+    project = json.loads((root / scale / "project.json").read_text())
+    project["namedInputs"]["sources"] = ["{projectRoot}/**/*", "rust"]
+    (root / scale / "project.json").write_text(json.dumps(project))
+    assert graph.problems(root) == [
+        "onebudgetspec-history-scale: Cargo depends on onebudgetspec-core without an edge, so "
+        "its inputs must name that crate's sources ({workspaceRoot}/crates/onebudgetspec-core/...),"
+        " and none does"
+    ]
+
+
+def _affected(changed: str, tmp_path: Path) -> set[graph.ProjectName]:
+    """The projects Nx selects for a change to ``changed``."""
+    affected = subprocess.run(
+        [
+            "node",
+            str(ROOT / "node_modules/nx/dist/bin/nx.js"),
+            "show",
+            "projects",
+            "--affected",
+            f"--files={changed}",
+            "--json",
+        ],
+        cwd=ROOT,
+        # This query runs inside Nx's test target; keep its graph database separate
+        # from the parent runner's, including on Windows where open files lock.
+        env={
+            **os.environ,
+            "NX_DAEMON": "false",
+            "NX_WORKSPACE_DATA_DIRECTORY": str(tmp_path / "workspace-data"),
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert affected.returncode == 0, (affected.stdout, affected.stderr)
+    return {graph.ProjectName(name) for name in json.loads(affected.stdout)}
+
+
+CORE = "crates/onebudgetspec-core"
+
+
+@pytest.mark.parametrize(
+    "changed",
+    [
+        f"{CORE}/src/history/pack.rs",
+        f"{CORE}/src/history/pack/wire.rs",
+        f"{CORE}/src/history/carried.rs",
+        f"{CORE}/src/history/steps.rs",
+        f"{CORE}/src/history/regressions.rs",
+        f"{CORE}/src/history.rs",
+        f"{CORE}/src/measured.rs",
+        f"{CORE}/src/measured/wire.rs",
+        f"{CORE}/src/comparison.rs",
+        f"{CORE}/src/report.rs",
+        f"{CORE}/src/model.rs",
+        f"{CORE}/src/testing.rs",
+        "crates/onebudgetspec-history-scale/tests/full_size.rs",
+    ],
+)
+def test_a_change_to_the_compact_history_or_its_sources_selects_the_full_size_case(
+    changed: str, tmp_path: Path
+) -> None:
+    assert "onebudgetspec-history-scale" in _affected(changed, tmp_path)
+
+
+@pytest.mark.parametrize(
+    "changed",
+    [
+        f"{CORE}/src/config.rs",
+        f"{CORE}/src/history/rows.rs",
+        f"{CORE}/src/text.rs",
+        f"{CORE}/src/load.rs",
+        f"{CORE}/tests/pack.rs",
+    ],
+)
+def test_no_other_change_to_the_sdk_selects_the_full_size_case(
+    changed: str, tmp_path: Path
+) -> None:
+    selected = _affected(changed, tmp_path)
+    assert "onebudgetspec-core" in selected
+    assert "onebudgetspec-history-scale" not in selected

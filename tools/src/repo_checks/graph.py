@@ -3,9 +3,10 @@
 Every project carries one ``type:`` tag, and each type may depend only on the types listed
 for it below, so an edge drawn back toward a contract or into a shipped package from a
 test tier fails here. Rust crates must also declare, as Nx dependencies, every workspace
-crate their Cargo manifest depends on, or affected selection would miss them. Nx runs a
-target's command through cmd.exe on Windows, which expands no glob, so a command with one
-runs it under ``bash -c``.
+crate their Cargo manifest depends on, or affected selection would miss them; the one
+exception, ``WITHOUT_EDGE``, must name sources of that crate as its inputs instead, which
+Nx selects it by. Nx runs a target's command through cmd.exe on Windows, which expands no
+glob, so a command with one runs it under ``bash -c``.
 """
 
 import json
@@ -45,6 +46,16 @@ ALLOWED: dict[ProjectType, set[ProjectType]] = {
 }
 
 
+#: Cargo dependencies a crate holds without the Nx edge, each with why. The full-size compact
+#: history case builds against the SDK, but an edge would run it for every change there; its
+#: targets name as inputs the SDK sources the compact history is built from, so Nx selects it
+#: for a change to one of those and for no other.
+_SCALE_REASON = "selected by the compact history's own sources, named as its inputs"
+WITHOUT_EDGE: dict[ProjectName, dict[ProjectName, str]] = {
+    ProjectName("onebudgetspec-history-scale"): {ProjectName("onebudgetspec-core"): _SCALE_REASON},
+}
+
+
 class InvalidProject(ValueError):
     """A project.json without the shape this check reads."""
 
@@ -58,6 +69,8 @@ class Project:
     tags: tuple[str, ...]
     dependencies: tuple[ProjectName, ...]
     commands: tuple[str, ...] = ()
+    #: Every input pattern its named inputs and targets state.
+    inputs: tuple[str, ...] = ()
 
     @classmethod
     def read(cls, path: Path) -> "Project":
@@ -78,6 +91,7 @@ class Project:
             tuple(tags),
             tuple(ProjectName(dependency) for dependency in dependencies),
             _commands(path, rest.get("targets", {})),
+            _inputs(rest.get("namedInputs", {}), rest.get("targets", {})),
         )
 
     def kinds(self) -> list[str]:
@@ -115,6 +129,24 @@ def _commands(path: Path, targets: object) -> tuple[str, ...]:
                         f"{path}: target {name} has a command that is not a string"
                     )
     return tuple(found)
+
+
+def _inputs(named: object, targets: object) -> tuple[str, ...]:
+    """Every string input pattern of ``named`` inputs and of each target of ``targets``."""
+    lists: list[object] = []
+    if isinstance(named, dict):
+        lists.extend(named.values())
+    if isinstance(targets, dict):
+        lists.extend(
+            target.get("inputs") for target in targets.values() if isinstance(target, dict)
+        )
+    return tuple(
+        pattern
+        for entries in lists
+        if isinstance(entries, list)
+        for pattern in entries
+        if isinstance(pattern, str)
+    )
 
 
 def projects(root: Path = ROOT) -> dict[ProjectName, Project]:
@@ -179,14 +211,23 @@ def problems(root: Path = ROOT) -> list[str]:
         if manifest.is_file():
             cargo = tomllib.loads(manifest.read_text())
             crates = {
-                dependency
+                ProjectName(dependency)
                 for table in ("dependencies", "dev-dependencies", "build-dependencies")
                 for dependency in cargo.get(table, {})
                 # A crate's dev-dependency on itself turns on its own feature for its
                 # integration tests; it is not an edge between projects.
                 if dependency in found and dependency != name
             }
-            missing = sorted(crates - set(project.dependencies))
+            exempt = WITHOUT_EDGE.get(name, {})
+            missing = sorted(crates - set(project.dependencies) - set(exempt))
             if missing:
                 issues.append(f"{name}: Cargo depends on {missing}, which its project.json omits")
+            for dependency in sorted(crates & set(exempt) - set(project.dependencies)):
+                held = found[dependency].root.relative_to(root).as_posix()
+                sources = f"{{workspaceRoot}}/{held}/"
+                if not any(pattern.startswith(sources) for pattern in project.inputs):
+                    issues.append(
+                        f"{name}: Cargo depends on {dependency} without an edge, so its inputs "
+                        f"must name that crate's sources ({sources}...), and none does"
+                    )
     return issues

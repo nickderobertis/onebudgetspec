@@ -1,0 +1,62 @@
+{
+  "$schema": "../../node_modules/nx/schemas/project-schema.json",
+  "name": "onebudgetspec-history-scale",
+  "projectType": "library",
+  "tags": ["lang:rust", "type:e2e"],
+  "namedInputs": {
+    "default": ["{projectRoot}/**/*", "rust"],
+    "sources": [
+      "{projectRoot}/**/*",
+      "rust",
+      "{workspaceRoot}/crates/onebudgetspec-core/Cargo.toml",
+      "{workspaceRoot}/crates/onebudgetspec-core/src/history.rs",
+      "{workspaceRoot}/crates/onebudgetspec-core/src/history/pack.rs",
+      "{workspaceRoot}/crates/onebudgetspec-core/src/history/pack/**/*",
+      "{workspaceRoot}/crates/onebudgetspec-core/src/history/carried.rs",
+      "{workspaceRoot}/crates/onebudgetspec-core/src/history/steps.rs",
+      "{workspaceRoot}/crates/onebudgetspec-core/src/history/regressions.rs",
+      "{workspaceRoot}/crates/onebudgetspec-core/src/measured.rs",
+      "{workspaceRoot}/crates/onebudgetspec-core/src/measured/**/*",
+      "{workspaceRoot}/crates/onebudgetspec-core/src/comparison.rs",
+      "{workspaceRoot}/crates/onebudgetspec-core/src/report.rs",
+      "{workspaceRoot}/crates/onebudgetspec-core/src/model.rs",
+      "{workspaceRoot}/crates/onebudgetspec-core/src/testing.rs"
+    ]
+  },
+  "//": "The compact saved history at full size, 5,000 budgets over 200 commits. It has no edge to onebudgetspec-core, which would run it for every change there: its targets name as inputs the sources of the compact file and of what it is built from (the steps and regressions it carries, the run and result types it saves, the generator), so a change to one of those, and no other change to that crate, selects it. tools/src/repo_checks/graph.py accepts its Cargo dependency without the edge for that reason.",
+  "targets": {
+    "format": {
+      "executor": "nx:run-commands",
+      "options": {
+        "command": "cargo fmt -p onebudgetspec-history-scale"
+      }
+    },
+    "format-check": {
+      "executor": "nx:run-commands",
+      "options": {
+        "command": "cargo fmt -p onebudgetspec-history-scale -- --check"
+      }
+    },
+    "lint": {
+      "executor": "nx:run-commands",
+      "options": {
+        "command": "cargo clippy --quiet -p onebudgetspec-history-scale --all-targets --locked -- -D warnings"
+      },
+      "inputs": ["sources"]
+    },
+    "typecheck": {
+      "executor": "nx:run-commands",
+      "options": {
+        "command": "cargo check --quiet -p onebudgetspec-history-scale --all-targets --locked"
+      },
+      "inputs": ["sources"]
+    },
+    "test": {
+      "executor": "nx:run-commands",
+      "options": {
+        "command": "cargo test --quiet --release -p onebudgetspec-history-scale --locked -- --test-threads=1"
+      },
+      "inputs": ["sources"]
+    }
+  }
+}

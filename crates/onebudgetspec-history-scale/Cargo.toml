@@ -1,0 +1,15 @@
+[package]
+name = "onebudgetspec-history-scale"
+description = "The compact saved history at full size: 5,000 budgets over 200 commits in one file."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dev-dependencies]
+onebudgetspec-core = { path = "../onebudgetspec-core", features = ["testing"] }
+serde_json.workspace = true
+
+[lints]
+workspace = true

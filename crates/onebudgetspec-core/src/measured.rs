@@ -44,7 +44,7 @@ use crate::model::SCHEMA_VERSION;
 use crate::report::{CheckReport, CheckResult, Host, ListReport};
 use crate::select::{Selected, SelectedBudgets};
 
-pub(crate) use wire::{BudgetsFileWire, StatedLink};
+pub(crate) use wire::{BudgetsFileWire, ListedWire, StatedLink};
 use wire::{Keyed, ListWire, ReportWire, RunWire, key};
 
 /// The longest link address, in characters.
@@ -329,33 +329,40 @@ struct SavedAnalysisDocument {
 impl<'de> Deserialize<'de> for SavedAnalysis {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let document = SavedAnalysisDocument::deserialize(deserializer)?;
-        let numbers = [
-            ("min_noise_ratio", document.min_noise_ratio),
-            ("confidence", document.confidence),
-            ("min_measurements", document.min_measurements.map(f64::from)),
-            (
-                "min_measurements_after",
-                document.min_measurements_after.map(f64::from),
-            ),
-            ("noise_floor_percent", document.noise_floor_percent),
-        ];
-        for (key, value) in numbers {
-            if let Some(reason) = value.and_then(|value| config::analysis_range_problem(key, value))
-            {
-                return Err(serde::de::Error::custom(format!("analysis.{key} {reason}")));
-            }
-        }
-        Ok(Self {
+        let saved = Self {
             min_noise_ratio: document.min_noise_ratio,
             confidence: document.confidence,
             min_measurements: document.min_measurements,
             min_measurements_after: document.min_measurements_after,
             noise_floor_percent: document.noise_floor_percent,
-        })
+        };
+        match saved.range_problem() {
+            Some(problem) => Err(serde::de::Error::custom(problem)),
+            None => Ok(saved),
+        }
     }
 }
 
 impl SavedAnalysis {
+    /// The first value it states outside its range, as `analysis.<key> <why>`.
+    pub(crate) fn range_problem(&self) -> Option<String> {
+        let numbers = [
+            ("min_noise_ratio", self.min_noise_ratio),
+            ("confidence", self.confidence),
+            ("min_measurements", self.min_measurements.map(f64::from)),
+            (
+                "min_measurements_after",
+                self.min_measurements_after.map(f64::from),
+            ),
+            ("noise_floor_percent", self.noise_floor_percent),
+        ];
+        numbers.into_iter().find_map(|(key, value)| {
+            value
+                .and_then(|value| config::analysis_range_problem(key, value))
+                .map(|reason| format!("analysis.{key} {reason}"))
+        })
+    }
+
     /// Whether it states no key.
     #[must_use]
     pub fn is_empty(&self) -> bool {
