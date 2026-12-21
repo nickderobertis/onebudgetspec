@@ -30,3 +30,11 @@ measured at 87 against a limit of 88 on a baseline of 88s with one 89; twenty re
 measured, whose input was missing from 2 of its 20 baseline samples; and
 `example-lint-seconds`, a report-only budget whose command failed because its tool was not
 installed.
+
+`scope-differences.json`, read by `tests/journeys/saved_report.rs`, is synthetic: one current
+run and 8 base runs of `owner/repo`, with seven budgets whose base runs differ from the current
+run in nothing (`same`), in the timeout of every base run (`timeout-all`) and of three
+(`timeout-some`), and in the unit, the direction, the way of measuring and the command.
+`scope-differences.v0.3.0.json` holds the published 0.3.0's answer to it: its exit code and the
+whole report `onebudgetspec report --input scope-differences.json --json` printed, recorded
+with that release installed by `cargo install onebudgetspec --version =0.3.0 --locked`.

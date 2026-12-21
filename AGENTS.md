@@ -73,9 +73,12 @@ regenerates them, and each generator's `--check` runs under its project's `lint`
   `check` (and `check_with`, which captures commands' output), `check_subjects` (and
   `check_subjects_with`), `list_report`, `schema_bundle`, `report`, `compare`, `render_markdown`,
   `render_text` and `merge_standing_report`, in process; beside them `check_measured`,
-  `list_measured`, `record_measured` and `Report` (`measured`), and `config::resolve`. Owes
+  `list_measured`, `record_measured` and `Report` (`measured`), `config::resolve`, and
+  `history::analyse` (steps, shifts, gradual moves and suspects over saved runs, no I/O),
+  whose tests build histories with the `testing` feature's seeded generator. Owes
   `crates/onebudgetspec-core/tests/` (`subjects.rs` for `check_subjects`, `render_text.rs` for
-  `render_text`, `measured.rs` and `config.rs`) and, through the binary, every journey and
+  `render_text`, `measured.rs`, `config.rs`, and `history.rs` and `comparable_results.rs` for
+  `history`) and, through the binary, every journey and
   conformance case; `report` the `rust_report.rs` journey, `Report` `sample_reporting.rs`,
   `record_measured` `record.rs`.
 - **Python** — `onebudgetspec-sdk` (`pip install onebudgetspec-sdk`, requiring
@@ -116,7 +119,7 @@ A new conformance case must use only flags both SDK runners parse; each fails on
 - `crates/onebudgetspec-e2e/tests/journeys/command_environment.rs` — working directory, a relative program found from the file's directory, inherited environment, empty result file, no shell.
 - `crates/onebudgetspec-e2e/tests/journeys/compatibility.rs` — a program written against the published 0.3.0 and kept as written builds against it and this tree: every public struct by literal and taken apart, every enum matched, `Reporter` implemented; both builds answer the same over saved comparisons, a saved history and a check through `report`; documents carrying every addition load into 0.3.0's types with the same values.
 - `crates/onebudgetspec-e2e/tests/journeys/command_stderr.rs` — a failed or unreadable measurement's `error` keeps its exit status and bounded stderr tail, in JSON and text, captured or streamed; a failing condition's diagnostic line too; success unchanged; a long measurement prints a still-measuring line before it ends.
-- `crates/onebudgetspec-e2e/tests/journeys/saved_report.rs` — saved comparisons reproduce offline with all catalog rows, ordinary exits and real external reporter diagnostics; a row's result note is a Details bullet, never in a table, and a document without notes renders with no Notes block; standing history deduplicates and bounds reports.
+- `crates/onebudgetspec-e2e/tests/journeys/saved_report.rs` — saved comparisons reproduce offline with all catalog rows, ordinary exits and real external reporter diagnostics; a row's result note is a Details bullet, never in a table, and a document without notes renders with no Notes block; standing history deduplicates and bounds reports; base runs of another timeout or measurement give the report 0.3.0 recorded.
 - `crates/onebudgetspec-e2e/tests/journeys/report_text.rs` — `report --output text`, the default, over the synthetic observed failed check: plain text, the verdict first, then each failing enforced budget, then report-only failures, flags against the base mean and SD and baseline notes under a heading saying they do not fail the check; an excluded label keeps an over budget report-only exactly as the exit status does; `--output markdown` and `--json` print what they printed.
 - `crates/onebudgetspec-e2e/tests/journeys/report_layout.rs` — over real saved inputs (onepipeline-ui #676, #686, and #686 with a flagged and an enforced `error` row), every row in exactly one of Needs attention (open), Within budget and Not measured (collapsed), each reason and diagnostic once inside Details, no row marked, and v0.2.0's verdicts, flags, statistics and exits.
 - `crates/onebudgetspec-e2e/tests/journeys/standing_report.rs` — across successive heads, earlier heads' flags sit in one collapsed section after Details, never the current head's; the section is absent with no earlier flag and no omission, holds only the capacity line when heads were left out; a v0.2.0 body is read and its hidden block round-trips byte-for-byte.

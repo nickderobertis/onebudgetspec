@@ -429,3 +429,76 @@ fn a_note_without_a_row_a_second_note_or_a_blank_note_is_refused() {
         assert!(run.expect_status(2).stderr.contains("invalid result note"));
     }
 }
+
+/// A saved input whose base runs differ from its current run in the timeout alone, of all
+/// of them and of some, and in the unit, the direction, the way of measuring and the
+/// command, one budget each, beside a budget that differs in nothing.
+const SCOPE_DIFFERENCES: &str = include_str!("../fixtures/scope-differences.json");
+
+#[test]
+fn base_runs_of_another_timeout_or_measurement_give_the_report_0_3_0_gave() {
+    let recorded: Value =
+        serde_json::from_str(include_str!("../fixtures/scope-differences.v0.3.0.json")).unwrap();
+    // The recording is the published 0.3.0 binary's `report --json` for this input
+    // (fixtures/README.md). It is held against the binary rather than 0.3.0's library in
+    // this process, whose build parses decimals with serde_json's float_roundtrip and so
+    // reads some inputs a last bit apart from how either binary reads them.
+    let fixture = Fixture::new();
+    fixture.write("input.json", SCOPE_DIFFERENCES);
+    let run = fixture.run(["report", "--input", "input.json", "--json"]);
+    let exit = i32::try_from(recorded["exit"].as_i64().unwrap()).unwrap();
+    let report: Value = serde_json::from_str(&run.expect_status(exit).stdout).unwrap();
+    assert_eq!(
+        report, recorded["report"],
+        "the whole report, as 0.3.0 gave it"
+    );
+    let rows: Vec<(&str, u64)> = report["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| {
+            (
+                row["id"].as_str().unwrap(),
+                row["baseline_n"].as_u64().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            ("same", 8),
+            ("timeout-all", 0),
+            ("timeout-some", 5),
+            ("unit", 0),
+            ("direction", 0),
+            ("measure", 0),
+            ("command", 0)
+        ]
+    );
+}
+
+#[test]
+fn the_history_of_those_base_runs_holds_the_results_of_another_timeout_in_one_stretch() {
+    use onebudgetspec_core::history::{AnalysisSettings, Base, Commit, SavedRuns, analyse};
+
+    let saved: Value = serde_json::from_str(SCOPE_DIFFERENCES).unwrap();
+    let mut runs = SavedRuns::new();
+    let mut commits = Vec::new();
+    for run in saved["baseline"].as_array().unwrap().iter().rev() {
+        let sha = run["head_sha"].as_str().unwrap();
+        let at = chrono::DateTime::parse_from_rfc3339(run["completed_at"].as_str().unwrap())
+            .unwrap()
+            .to_utc();
+        commits.push(Commit::new(sha, "base commit", "Author", at));
+        runs.read(sha, run.to_string().as_bytes());
+    }
+    let base = Base::new("owner/repo", "main", commits);
+    let history = analyse(&base, &runs, None, &AnalysisSettings::default());
+    assert!(history.rejected.is_empty(), "{:?}", history.rejected);
+    for id in ["timeout-all", "timeout-some"] {
+        let budget = history.budget("budgets.yaml", id).unwrap();
+        assert_eq!(budget.stretches.len(), 1, "{id}");
+        assert_eq!(budget.stretches[0].points.len(), 8, "{id}");
+        assert_eq!(budget.stretches[0].steps[0].measurements, 8, "{id}");
+    }
+}

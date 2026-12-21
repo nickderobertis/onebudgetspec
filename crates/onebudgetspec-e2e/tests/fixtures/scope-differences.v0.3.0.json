@@ -1,0 +1,379 @@
+{
+  "exit": 1,
+  "report": {
+    "schema_version": 1,
+    "current": {
+      "schema_version": 1,
+      "repository": "owner/repo",
+      "head_sha": "current",
+      "base_ref": "main",
+      "run_id": "run-current",
+      "run_url": "https://example.test/run/current",
+      "attempt": 1,
+      "completed_at": "2026-11-01T00:00:02Z",
+      "catalog": [
+        {
+          "id": "same",
+          "file": "budgets.yaml",
+          "description": null,
+          "labels": [],
+          "measure": "reported",
+          "command": [
+            "node",
+            "measure.js"
+          ],
+          "unit": "ms",
+          "direction": "max",
+          "threshold": 12.0,
+          "timeout_seconds": null
+        },
+        {
+          "id": "timeout-all",
+          "file": "budgets.yaml",
+          "description": null,
+          "labels": [],
+          "measure": "reported",
+          "command": [
+            "node",
+            "measure.js"
+          ],
+          "unit": "ms",
+          "direction": "max",
+          "threshold": 12.0,
+          "timeout_seconds": null
+        },
+        {
+          "id": "timeout-some",
+          "file": "budgets.yaml",
+          "description": null,
+          "labels": [],
+          "measure": "reported",
+          "command": [
+            "node",
+            "measure.js"
+          ],
+          "unit": "ms",
+          "direction": "max",
+          "threshold": 12.0,
+          "timeout_seconds": null
+        },
+        {
+          "id": "unit",
+          "file": "budgets.yaml",
+          "description": null,
+          "labels": [],
+          "measure": "reported",
+          "command": [
+            "node",
+            "measure.js"
+          ],
+          "unit": "ms",
+          "direction": "max",
+          "threshold": 12.0,
+          "timeout_seconds": null
+        },
+        {
+          "id": "direction",
+          "file": "budgets.yaml",
+          "description": null,
+          "labels": [],
+          "measure": "reported",
+          "command": [
+            "node",
+            "measure.js"
+          ],
+          "unit": "ms",
+          "direction": "max",
+          "threshold": 12.0,
+          "timeout_seconds": null
+        },
+        {
+          "id": "measure",
+          "file": "budgets.yaml",
+          "description": null,
+          "labels": [],
+          "measure": "reported",
+          "command": [
+            "node",
+            "measure.js"
+          ],
+          "unit": "ms",
+          "direction": "max",
+          "threshold": 12.0,
+          "timeout_seconds": null
+        },
+        {
+          "id": "command",
+          "file": "budgets.yaml",
+          "description": null,
+          "labels": [],
+          "measure": "reported",
+          "command": [
+            "node",
+            "measure.js"
+          ],
+          "unit": "ms",
+          "direction": "max",
+          "threshold": 12.0,
+          "timeout_seconds": null
+        }
+      ],
+      "results": {
+        "schema_version": 1,
+        "results": [
+          {
+            "id": "same",
+            "file": "budgets.yaml",
+            "labels": [],
+            "unit": "ms",
+            "direction": "max",
+            "threshold": 12.0,
+            "verdict": "over",
+            "actual": 13.0,
+            "headroom": -1.0,
+            "headroom_percent": -8.333333333333332,
+            "detail": null,
+            "error": null,
+            "started_at": "2026-11-01T00:00:00Z",
+            "ended_at": "2026-11-01T00:00:00Z",
+            "host": {
+              "load1": null,
+              "cpus": 1,
+              "mem_available_mib": null,
+              "conditions": {}
+            }
+          },
+          {
+            "id": "timeout-all",
+            "file": "budgets.yaml",
+            "labels": [],
+            "unit": "ms",
+            "direction": "max",
+            "threshold": 12.0,
+            "verdict": "over",
+            "actual": 13.0,
+            "headroom": -1.0,
+            "headroom_percent": -8.333333333333332,
+            "detail": null,
+            "error": null,
+            "started_at": "2026-11-01T00:00:00Z",
+            "ended_at": "2026-11-01T00:00:00Z",
+            "host": {
+              "load1": null,
+              "cpus": 1,
+              "mem_available_mib": null,
+              "conditions": {}
+            }
+          },
+          {
+            "id": "timeout-some",
+            "file": "budgets.yaml",
+            "labels": [],
+            "unit": "ms",
+            "direction": "max",
+            "threshold": 12.0,
+            "verdict": "over",
+            "actual": 13.0,
+            "headroom": -1.0,
+            "headroom_percent": -8.333333333333332,
+            "detail": null,
+            "error": null,
+            "started_at": "2026-11-01T00:00:00Z",
+            "ended_at": "2026-11-01T00:00:00Z",
+            "host": {
+              "load1": null,
+              "cpus": 1,
+              "mem_available_mib": null,
+              "conditions": {}
+            }
+          },
+          {
+            "id": "unit",
+            "file": "budgets.yaml",
+            "labels": [],
+            "unit": "ms",
+            "direction": "max",
+            "threshold": 12.0,
+            "verdict": "over",
+            "actual": 13.0,
+            "headroom": -1.0,
+            "headroom_percent": -8.333333333333332,
+            "detail": null,
+            "error": null,
+            "started_at": "2026-11-01T00:00:00Z",
+            "ended_at": "2026-11-01T00:00:00Z",
+            "host": {
+              "load1": null,
+              "cpus": 1,
+              "mem_available_mib": null,
+              "conditions": {}
+            }
+          },
+          {
+            "id": "direction",
+            "file": "budgets.yaml",
+            "labels": [],
+            "unit": "ms",
+            "direction": "max",
+            "threshold": 12.0,
+            "verdict": "over",
+            "actual": 13.0,
+            "headroom": -1.0,
+            "headroom_percent": -8.333333333333332,
+            "detail": null,
+            "error": null,
+            "started_at": "2026-11-01T00:00:00Z",
+            "ended_at": "2026-11-01T00:00:00Z",
+            "host": {
+              "load1": null,
+              "cpus": 1,
+              "mem_available_mib": null,
+              "conditions": {}
+            }
+          },
+          {
+            "id": "measure",
+            "file": "budgets.yaml",
+            "labels": [],
+            "unit": "ms",
+            "direction": "max",
+            "threshold": 12.0,
+            "verdict": "over",
+            "actual": 13.0,
+            "headroom": -1.0,
+            "headroom_percent": -8.333333333333332,
+            "detail": null,
+            "error": null,
+            "started_at": "2026-11-01T00:00:00Z",
+            "ended_at": "2026-11-01T00:00:00Z",
+            "host": {
+              "load1": null,
+              "cpus": 1,
+              "mem_available_mib": null,
+              "conditions": {}
+            }
+          },
+          {
+            "id": "command",
+            "file": "budgets.yaml",
+            "labels": [],
+            "unit": "ms",
+            "direction": "max",
+            "threshold": 12.0,
+            "verdict": "over",
+            "actual": 13.0,
+            "headroom": -1.0,
+            "headroom_percent": -8.333333333333332,
+            "detail": null,
+            "error": null,
+            "started_at": "2026-11-01T00:00:00Z",
+            "ended_at": "2026-11-01T00:00:00Z",
+            "host": {
+              "load1": null,
+              "cpus": 1,
+              "mem_available_mib": null,
+              "conditions": {}
+            }
+          }
+        ]
+      },
+      "unavailable": []
+    },
+    "rows": [
+      {
+        "file": "budgets.yaml",
+        "id": "same",
+        "unit": "ms",
+        "direction": "max",
+        "threshold": 12.0,
+        "current": 13.0,
+        "verdict": "over",
+        "baseline_n": 8,
+        "mean": 10.0125,
+        "sd": 0.6081294505049303,
+        "percent_change": 29.837702871410748,
+        "sigma_change": 4.912605363084253,
+        "flag": true
+      },
+      {
+        "file": "budgets.yaml",
+        "id": "timeout-all",
+        "unit": "ms",
+        "direction": "max",
+        "threshold": 12.0,
+        "current": 13.0,
+        "verdict": "over",
+        "baseline_n": 0,
+        "flag": false,
+        "unavailable": "measurement/command scope mismatch (8 of 8 baseline samples)"
+      },
+      {
+        "file": "budgets.yaml",
+        "id": "timeout-some",
+        "unit": "ms",
+        "direction": "max",
+        "threshold": 12.0,
+        "current": 13.0,
+        "verdict": "over",
+        "baseline_n": 5,
+        "mean": 10.16,
+        "sd": 0.5683308895353131,
+        "percent_change": 27.95275590551181,
+        "sigma_change": 4.997088935852284,
+        "flag": true,
+        "unavailable": "measurement/command scope mismatch (3 of 8 baseline samples)"
+      },
+      {
+        "file": "budgets.yaml",
+        "id": "unit",
+        "unit": "ms",
+        "direction": "max",
+        "threshold": 12.0,
+        "current": 13.0,
+        "verdict": "over",
+        "baseline_n": 0,
+        "flag": false,
+        "unavailable": "measurement/command scope mismatch (8 of 8 baseline samples)"
+      },
+      {
+        "file": "budgets.yaml",
+        "id": "direction",
+        "unit": "ms",
+        "direction": "max",
+        "threshold": 12.0,
+        "current": 13.0,
+        "verdict": "over",
+        "baseline_n": 0,
+        "flag": false,
+        "unavailable": "measurement/command scope mismatch (8 of 8 baseline samples)"
+      },
+      {
+        "file": "budgets.yaml",
+        "id": "measure",
+        "unit": "ms",
+        "direction": "max",
+        "threshold": 12.0,
+        "current": 13.0,
+        "verdict": "over",
+        "baseline_n": 0,
+        "flag": false,
+        "unavailable": "measurement/command scope mismatch (8 of 8 baseline samples)"
+      },
+      {
+        "file": "budgets.yaml",
+        "id": "command",
+        "unit": "ms",
+        "direction": "max",
+        "threshold": 12.0,
+        "current": 13.0,
+        "verdict": "over",
+        "baseline_n": 0,
+        "flag": false,
+        "unavailable": "measurement/command scope mismatch (8 of 8 baseline samples)"
+      }
+    ],
+    "diagnostics": [
+      "baseline: 8 base commits, base-00 \u2026 base-07"
+    ]
+  }
+}
