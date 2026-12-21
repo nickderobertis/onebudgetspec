@@ -1,0 +1,449 @@
+//! What the cache holds, and what filling it costs a host. `history refresh` on an empty
+//! cache lists the compact histories once and downloads the newest once, asking for no
+//! commits; a look when nothing is new hands back the revision, is answered unchanged and
+//! fetches nothing; one after a new base commit lists once and downloads one entry. Reading
+//! what is held, from the binary's process or another, and after the host has expired every
+//! entry, asks the provider nothing and gives what the entries themselves give. The derived
+//! file, missing, damaged or behind, is rebuilt with no request into the same answer, carried
+//! steps and counts of what was left out among it, and a directory the `testing` writer
+//! filled gives what one filled through the provider gives. A change asked about before its
+//! result was saved has it after the next refresh, which looks for it in one conditional
+//! listing. A configured program cache is used in place of the host directory, and a run on
+//! an empty disk beside a filled program cache downloads no entry. A repository that saves
+//! only results costs four requests to load; a provider that cannot be started is named.
+
+use std::fs;
+use std::path::Path;
+
+use onebudgetspec_core::history::{
+    self, AnalysisSettings, Base, HistoryPack, PACK_FILE, ROLLING_FILE, RUN_FILE, SavedRuns,
+};
+use onebudgetspec_core::testing::Generated;
+use onebudgetspec_e2e::history::{
+    CacheKind, HISTORY, Host, REPOSITORY, RESULTS, Setup, generated, pack_at, save_history,
+    saved_at, unit,
+};
+use serde_json::{Value, json};
+
+use crate::common::{Run, run_in};
+
+fn refresh(setup: &Setup, args: &[&str]) -> Run {
+    let environment = setup.environment();
+    let environment: Vec<(&str, &str)> = environment
+        .iter()
+        .map(|(name, value)| (name.as_str(), value.as_str()))
+        .collect();
+    let mut all = vec!["history", "refresh"];
+    all.extend(args);
+    run_in(setup.path(), all, &environment)
+}
+
+/// What analysing the compact history saved at commit `at` itself gives.
+fn expected(history: &Generated, at: usize) -> history::History {
+    let bytes = pack_at(history, at);
+    let pack: HistoryPack = serde_json::from_slice(&bytes).expect("the pack reads");
+    let mut commits = pack.earlier();
+    commits.extend(pack.commits());
+    commits.reverse();
+    let mut saved = SavedRuns::new();
+    saved.read(format!("h{at:04}/{PACK_FILE}"), &bytes);
+    history::analyse(
+        &Base::new(pack.repository(), pack.base_ref(), commits),
+        &saved,
+        None,
+        &AnalysisSettings::default(),
+    )
+}
+
+fn requests_since(host: &Host, from: usize) -> Vec<Value> {
+    host.requests().into_iter().skip(from).collect()
+}
+
+fn ops(requests: &[Value]) -> Vec<String> {
+    requests
+        .iter()
+        .map(|request| request["op"].as_str().unwrap_or_default().to_owned())
+        .collect()
+}
+
+#[test]
+fn each_look_costs_what_the_contract_says_and_a_filled_cache_asks_nothing() {
+    let host = Host::new();
+    let history = generated(11, 40);
+    for at in 0..39 {
+        save_history(&host, &history, at);
+    }
+    let setup = Setup::new(&host, CacheKind::Host, "");
+
+    // The first load: one listing and one download, which holds every commit's details.
+    let first = refresh(&setup, &["--unit", REPOSITORY]);
+    first.expect_status(0);
+    assert!(
+        first.stdout.contains(&format!(
+            "{REPOSITORY}: 39 base run(s) held; 2 request(s), 2 charged"
+        )),
+        "{}",
+        first.stdout
+    );
+    let requests = host.requests();
+    assert_eq!(ops(&requests), ["entries", "entry"], "{requests:#?}");
+    assert_eq!(requests[0]["artifact"], HISTORY);
+    assert_eq!(requests[1]["key"], "h0038");
+    let revision = requests[0].get("revision").cloned();
+    assert!(revision.is_none(), "a first look hands back no revision");
+
+    // Nothing new: one listing, handed the revision, answered unchanged at no charge.
+    let quiet = refresh(&setup, &["--unit", REPOSITORY]);
+    quiet.expect_status(0);
+    assert!(
+        quiet.stdout.contains("1 request(s), 0 charged"),
+        "{}",
+        quiet.stdout
+    );
+    let look = requests_since(&host, 2);
+    assert_eq!(ops(&look), ["entries"]);
+    assert_eq!(look[0]["revision"], "h0038:39");
+    assert_eq!(look[0]["after"], "h0038");
+    let answered = host.log();
+    assert!(answered.iter().any(|line| line["answered"] == "entries"));
+
+    // One new base commit: one listing and one download, and no commits asked for.
+    save_history(&host, &history, 39);
+    let after_new = refresh(&setup, &["--unit", REPOSITORY]);
+    after_new.expect_status(0);
+    let since = requests_since(&host, 3);
+    assert_eq!(ops(&since), ["entries", "entry"], "{since:#?}");
+    assert_eq!(since[0]["after"], "h0038");
+    assert_eq!(since[1]["key"], "h0039");
+    assert!(
+        after_new
+            .stdout
+            .contains("40 base run(s) held; 2 request(s), 2 charged")
+    );
+    assert_eq!(
+        host.count("commits"),
+        0,
+        "a compact history holds its commits"
+    );
+
+    // A filled cache answers every query with no request, from this process and another,
+    // also once the host has expired every entry.
+    let asked = host.requests().len();
+    host.expire_everything();
+    let held = history::held(&setup.store(&host), &unit()).expect("held");
+    let again = history::held(&setup.store(&host), &unit()).expect("held again");
+    assert_eq!(
+        host.requests().len(),
+        asked,
+        "{:#?}",
+        requests_since(&host, asked)
+    );
+    assert_eq!(held, again);
+    let settings = AnalysisSettings::default();
+    assert_eq!(held.analyse(None, &settings), expected(&history, 39));
+    let shas: Vec<&str> = held
+        .commits()
+        .iter()
+        .map(|commit| commit.sha.as_str())
+        .collect();
+    let measured: Vec<&str> = history
+        .measured
+        .iter()
+        .map(|at| history.commit(*at).sha.as_str())
+        .collect();
+    assert_eq!(shas, measured);
+    let shifting = held
+        .budget("budgets.yaml", "build-seconds")
+        .expect("a budget held");
+    let measurements = held.measurements(shifting);
+    assert_eq!(measurements.len(), 40);
+    assert!(
+        measurements
+            .iter()
+            .all(|measurement| measurement.samples.is_some())
+    );
+}
+
+/// The cache key of the derived file, as the host directory names its file.
+fn derived_file(setup: &Setup) -> std::path::PathBuf {
+    let values = setup.host_cache().join("layout-1").join("values");
+    fs::read_dir(&values)
+        .expect("the cache holds values")
+        .flatten()
+        .map(|entry| entry.path())
+        .find(|path| path.to_string_lossy().contains("derived"))
+        .expect("a derived file")
+}
+
+#[test]
+fn a_derived_file_missing_damaged_or_behind_is_rebuilt_into_the_same_answer() {
+    // 420 commits of a budget that steps every 10: its compact history carries its older
+    // steps and counts the ones it left out.
+    let host = Host::new();
+    let history = generated(5, 420);
+    save_history(&host, &history, 400);
+    let setup = Setup::new(&host, CacheKind::Host, "");
+    refresh(&setup, &["--unit", REPOSITORY]).expect_status(0);
+    let behind = fs::read(derived_file(&setup)).expect("the derived file");
+    save_history(&host, &history, 419);
+    refresh(&setup, &["--unit", REPOSITORY]).expect_status(0);
+    let store = setup.store(&host);
+    let held = history::held(&store, &unit()).expect("held");
+    let stepping = held.budget("budgets.yaml", "bundle-kib").expect("held");
+    let carried = stepping.carried.expect("its older steps are carried");
+    assert!(
+        carried.steps > 0 && !carried.left_out.is_empty(),
+        "{carried:?}"
+    );
+    let answer = held.analyse(None, &AnalysisSettings::default());
+    assert_eq!(answer, expected(&history, 419));
+
+    let asked = host.requests().len();
+    let path = derived_file(&setup);
+    for damage in [
+        None,
+        Some(b"{\"layout\": 1, \"built".to_vec()),
+        Some(behind),
+    ] {
+        match damage {
+            None => fs::remove_file(&path).expect("removed"),
+            Some(bytes) => fs::write(&path, bytes).expect("written"),
+        }
+        let rebuilt = history::held(&store, &unit()).expect("rebuilt");
+        assert_eq!(rebuilt, held);
+        assert_eq!(rebuilt.analyse(None, &AnalysisSettings::default()), answer);
+    }
+    assert_eq!(
+        host.requests().len(),
+        asked,
+        "a rebuild asks the provider nothing"
+    );
+}
+
+#[test]
+fn a_cache_the_testing_writer_filled_gives_what_one_the_provider_filled_gives() {
+    let history = generated(23, 90);
+    let host = Host::new();
+    host.save(
+        HISTORY,
+        "newest",
+        "main",
+        &history.commit(89).sha,
+        saved_at(&history, 89),
+        &[(PACK_FILE, history.pack().expect("packed"))],
+    );
+    let through_provider = Setup::new(&host, CacheKind::Host, "");
+    refresh(&through_provider, &["--unit", REPOSITORY]).expect_status(0);
+    let written = Setup::new(&host, CacheKind::Host, "");
+    history.write_cache(&written.host_cache()).expect("written");
+
+    let asked = host.requests().len();
+    let from_writer = history::held(&written.store(&host), &unit()).expect("held");
+    assert_eq!(
+        host.requests().len(),
+        asked,
+        "a written cache is already filled"
+    );
+    let from_provider = history::held(&through_provider.store(&host), &unit()).expect("held");
+    assert_eq!(from_writer, from_provider);
+    assert_eq!(from_writer.commits().len(), 90);
+}
+
+#[test]
+fn a_change_asked_about_before_its_result_is_found_by_a_later_refresh() {
+    let host = Host::new();
+    let history = generated(31, 12);
+    for at in 0..12 {
+        save_history(&host, &history, at);
+    }
+    let setup = Setup::new(
+        &host,
+        CacheKind::Host,
+        &format!("  - repository: {REPOSITORY}\n"),
+    );
+    refresh(&setup, &[]).expect_status(0);
+    let store = setup.store(&host);
+    let change = "c0ffee0000000000000000000000000000000001";
+
+    // Asked before CI saved it: one look at the results, and no answer kept.
+    let asked = host.requests().len();
+    let none = history::change_result(&store, &unit(), change).expect("asked");
+    assert!(none.is_none());
+    assert_eq!(ops(&requests_since(&host, asked)), ["entries"]);
+
+    // A refresh that saves nothing new still looks once more for the change.
+    let asked = host.requests().len();
+    let waiting = refresh(&setup, &[]);
+    waiting.expect_status(0);
+    assert!(
+        waiting
+            .stdout
+            .contains(&format!("still waiting for {change}")),
+        "{}",
+        waiting.stdout
+    );
+    let looks = requests_since(&host, asked);
+    assert_eq!(ops(&looks), ["entries", "entries"], "{looks:#?}");
+    assert_eq!(looks[1]["artifact"], RESULTS);
+    assert!(
+        looks[1]["revision"].is_string(),
+        "the look is conditional: {looks:#?}"
+    );
+
+    // CI saves the change's result; the next refresh, naming nothing but the repository's
+    // settings, finds it with one listing of results and one download.
+    let mut run = history.runs[11].clone();
+    run.run.head_sha = change.into();
+    run.run.base_ref = "feature".into();
+    host.save(
+        RESULTS,
+        "r-change",
+        "feature",
+        change,
+        saved_at(&history, 11),
+        &[(RUN_FILE, serde_json::to_vec(&run).expect("a run"))],
+    );
+    let asked = host.requests().len();
+    let found = refresh(&setup, &[]);
+    found.expect_status(0);
+    assert!(
+        found.stdout.contains(&format!("found results of {change}")),
+        "{}",
+        found.stdout
+    );
+    let looks = requests_since(&host, asked);
+    assert_eq!(ops(&looks), ["entries", "entries", "entry"], "{looks:#?}");
+    assert_eq!(looks[2]["key"], "r-change");
+
+    let asked = host.requests().len();
+    let result = history::change_result(&store, &unit(), change)
+        .expect("read")
+        .expect("the change's result");
+    assert_eq!(result, run);
+    assert_eq!(host.requests().len(), asked, "it is held now");
+    let quiet = refresh(&setup, &[]);
+    assert!(
+        quiet.stdout.contains("1 request(s), 0 charged"),
+        "{}",
+        quiet.stdout
+    );
+}
+
+#[test]
+fn a_program_cache_replaces_the_host_directory_and_spares_an_empty_disk_every_download() {
+    let host = Host::new();
+    let history = generated(41, 20);
+    for at in 0..20 {
+        save_history(&host, &history, at);
+    }
+    let first = Setup::new(&host, CacheKind::Program, "");
+    refresh(&first, &["--unit", REPOSITORY]).expect_status(0);
+    assert!(
+        !first.host_cache().exists(),
+        "the host directory is not used"
+    );
+    assert!(
+        fs::read_dir(first.program_cache())
+            .expect("the program cache")
+            .count()
+            > 0,
+        "the program cache holds what was fetched"
+    );
+
+    // Another working directory on an empty disk, sharing only the program cache.
+    let second = Setup::new(&host, CacheKind::Program, "");
+    fs::remove_dir_all(second.program_cache()).ok();
+    copy(&first.program_cache(), &second.program_cache());
+    let asked = host.requests().len();
+    refresh(&second, &["--unit", REPOSITORY]).expect_status(0);
+    let looks = requests_since(&host, asked);
+    assert_eq!(ops(&looks), ["entries"], "{looks:#?}");
+    let held = history::held(&second.store(&host), &unit()).expect("held");
+    assert_eq!(held.commits().len(), 20);
+}
+
+fn copy(from: &Path, to: &Path) {
+    fs::create_dir_all(to).expect("a directory");
+    for entry in fs::read_dir(from).expect("readable").flatten() {
+        fs::copy(entry.path(), to.join(entry.file_name())).expect("copied");
+    }
+}
+
+#[test]
+fn a_repository_saving_only_results_loads_with_four_requests() {
+    let host = Host::new();
+    let history = generated(53, 25);
+    let runs: Vec<Value> = history.runs[5..]
+        .iter()
+        .map(|run| serde_json::to_value(run).expect("a run"))
+        .collect();
+    let rolling =
+        json!({"schema_version": 1, "repository": REPOSITORY, "base_ref": "main", "runs": runs});
+    host.save(
+        RESULTS,
+        "r-newest",
+        "main",
+        &history.commit(24).sha,
+        saved_at(&history, 24),
+        &[
+            (ROLLING_FILE, serde_json::to_vec(&rolling).expect("rolling")),
+            (
+                RUN_FILE,
+                serde_json::to_vec(&history.runs[24]).expect("a run"),
+            ),
+        ],
+    );
+    let mut commits = history.base.commits.clone();
+    commits.truncate(25);
+    host.set_commits(&commits);
+    let setup = Setup::new(&host, CacheKind::Host, "");
+    let loaded = refresh(&setup, &["--unit", REPOSITORY]);
+    loaded.expect_status(0);
+    let requests = host.requests();
+    assert_eq!(
+        ops(&requests),
+        ["entries", "entries", "entry", "commits"],
+        "{requests:#?}"
+    );
+    assert_eq!(requests[0]["artifact"], HISTORY);
+    assert_eq!(requests[1]["artifact"], RESULTS);
+    assert!(
+        loaded
+            .stdout
+            .contains("20 base run(s) held; 4 request(s), 4 charged"),
+        "{}",
+        loaded.stdout
+    );
+    let held = history::held(&setup.store(&host), &unit()).expect("held");
+    assert_eq!(held.reach, history::Reach::Limited);
+    assert_eq!(host.requests().len(), 4);
+}
+
+#[test]
+fn a_provider_that_cannot_be_started_is_named_with_its_setting() {
+    let host = Host::new();
+    let setup = Setup::new(&host, CacheKind::Host, "");
+    fs::write(
+        setup.path().join("onebudgetspec.yaml"),
+        "provider: [onebudgetspec-provider-that-is-not-installed]\n",
+    )
+    .expect("written");
+    let failed = refresh(&setup, &["--unit", REPOSITORY]);
+    failed.expect_status(3);
+    assert!(
+        failed
+            .stderr
+            .contains("onebudgetspec-provider-that-is-not-installed"),
+        "{}",
+        failed.stderr
+    );
+    assert!(failed.stderr.contains("`provider`"), "{}", failed.stderr);
+
+    let refused = run_in(setup.path(), ["history", "refresh", "--json"], &[]);
+    refused.expect_status(2);
+    assert!(
+        refused.stderr.contains("prints text only"),
+        "{}",
+        refused.stderr
+    );
+}

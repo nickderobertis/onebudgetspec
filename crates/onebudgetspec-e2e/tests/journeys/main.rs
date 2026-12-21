@@ -15,6 +15,7 @@ mod discovery;
 mod elapsed;
 mod errors;
 mod files;
+mod history_cache;
 mod host;
 mod invalid_files;
 mod json_flag;

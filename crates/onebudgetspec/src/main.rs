@@ -8,17 +8,18 @@ mod cli;
 mod render;
 
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::Parser;
 use onebudgetspec_core::config::{self, Configuration, Sources};
+use onebudgetspec_core::history::{self, Measurements, Quiet, Store, provider::Workspace};
 use onebudgetspec_core::measured::{MeasuredReport, read_figures};
 use onebudgetspec_core::{
     CommandOutput, Error, Selection, Subjects, check_subjects_with, exit, load, schema_bundle,
 };
 
-use crate::cli::{Cli, Command, ConfigCommand, Output, SelectedFiles};
+use crate::cli::{Cli, Command, ConfigCommand, HistoryCommand, Output, SelectedFiles};
 
 fn main() -> ExitCode {
     let cli = match Cli::try_parse() {
@@ -64,35 +65,25 @@ fn run(command: &Command, output: Output, configuration: &Configuration) -> Resu
     }
     let stdout = &mut std::io::stdout().lock();
     match command {
+        Command::Check(args) if args.subjects.is_some() && args.record.record => {
+            Err(Error::Invocation {
+                message: "--record appends one run, and --subjects checks several".into(),
+                next: "drop --record, or check one subject without --subjects".into(),
+            })
+        }
+        Command::Check(args) if args.subjects.is_some() && args.quiet.when_load_below.is_some() => {
+            Err(Error::Invocation {
+                message: "--when-load-below waits before one check, and --subjects checks several"
+                    .into(),
+                next: "drop --when-load-below, or check one subject without --subjects".into(),
+            })
+        }
         Command::Check(args) if args.subjects.is_some() => run_subjects(stdout, args, output),
         Command::Check(args) if args.over_only => Err(Error::Invocation {
             message: "--over-only filters a --subjects answer, and no --subjects was given".into(),
             next: "pass --subjects FILE, or drop --over-only".into(),
         }),
-        Command::Check(args) => {
-            if let Some(path) = &args.save_results {
-                refuse_unusable_results_file(path)?;
-            }
-            let SelectedFiles { files, select } = &args.selected;
-            let budgets = load(&files.paths, files.recursive)?;
-            let selected = budgets.select(&selection(select))?;
-            let checked = selected.check_measured(args.command_output());
-            let report = checked.report;
-            let saved = args
-                .save_results
-                .as_deref()
-                .is_none_or(|path| saved(&report, path));
-            let written = match output {
-                Output::Json => render::json(stdout, &report),
-                Output::Text | Output::Markdown => render::check_text(stdout, &report.report),
-            };
-            let code = delivered(written, report.exit_code());
-            if let CommandOutput::Captured { .. } = args.command_output() {
-                let failed = report.report.results.iter().zip(&checked.output);
-                print_failure_output(stdout, failed.map(|(result, kept)| (None, result, kept)));
-            }
-            Ok(if saved { code } else { exit::ERROR })
-        }
+        Command::Check(args) => run_check(stdout, args, output, configuration),
         Command::Validate(files) => {
             let budgets = load(&files.paths, files.recursive)?;
             let written = match output {
@@ -116,7 +107,10 @@ fn run(command: &Command, output: Output, configuration: &Configuration) -> Resu
             Ok(delivered(written, exit::WITHIN))
         }
         Command::Report(args) => run_report(stdout, args, output),
-        Command::Record(args) => run_record(stdout, args, output),
+        Command::Record(args) => run_record(stdout, args, output, configuration),
+        Command::History(HistoryCommand::Refresh(args)) => {
+            run_refresh(stdout, &args.units, output, configuration)
+        }
         Command::Config(ConfigCommand::Show) => {
             let written = match output {
                 Output::Json => render::json(stdout, configuration),
@@ -133,12 +127,56 @@ fn run(command: &Command, output: Output, configuration: &Configuration) -> Resu
     }
 }
 
+/// `check`: measure the selection once, after waiting for a quiet host when asked, and
+/// render, save and record the report.
+fn run_check(
+    stdout: &mut impl Write,
+    args: &cli::CheckArgs,
+    output: Output,
+    configuration: &Configuration,
+) -> Result<i32, Error> {
+    if let Some(path) = &args.save_results {
+        refuse_unusable_results_file(path)?;
+    }
+    let SelectedFiles { files, select } = &args.selected;
+    let budgets = load(&files.paths, files.recursive)?;
+    let selected = budgets.select(&selection(select))?;
+    let target = args
+        .record
+        .record
+        .then(|| record_target(configuration))
+        .transpose()?;
+    if let Some(code) = wait_for_quiet(&args.quiet)? {
+        return Ok(code);
+    }
+    let checked = selected.check_measured(args.command_output());
+    let report = checked.report;
+    let saved = args
+        .save_results
+        .as_deref()
+        .is_none_or(|path| saved(&report, path));
+    let recorded = target
+        .as_ref()
+        .is_none_or(|target| recorded(target, &report, selected.list_measured(), configuration));
+    let written = match output {
+        Output::Json => render::json(stdout, &report),
+        Output::Text | Output::Markdown => render::check_text(stdout, &report.report),
+    };
+    let code = delivered(written, report.exit_code());
+    if let CommandOutput::Captured { .. } = args.command_output() {
+        let failed = report.report.results.iter().zip(&checked.output);
+        print_failure_output(stdout, failed.map(|(result, kept)| (None, result, kept)));
+    }
+    Ok(if saved && recorded { code } else { exit::ERROR })
+}
+
 /// `record`: read the figures, judge each against its budget, and render and save the
 /// report as `check` does.
 fn run_record(
     stdout: &mut impl Write,
     args: &cli::RecordArgs,
     output: Output,
+    configuration: &Configuration,
 ) -> Result<i32, Error> {
     if output == Output::Markdown {
         return Err(Error::Invocation {
@@ -155,6 +193,11 @@ fn run_record(
     })?;
     let figures = read_figures(&text)?;
     let budgets = load(&args.files.paths, args.files.recursive)?;
+    let target = args
+        .record
+        .record
+        .then(|| record_target(configuration))
+        .transpose()?;
     let report = budgets
         .all()
         .record_measured(&figures)
@@ -168,12 +211,184 @@ fn run_record(
         .save_results
         .as_deref()
         .is_none_or(|path| saved(&report, path));
+    let recorded = target.as_ref().is_none_or(|target| {
+        recorded(
+            target,
+            &report,
+            budgets.all().list_measured(),
+            configuration,
+        )
+    });
     let written = match output {
         Output::Json => render::json(stdout, &report),
         Output::Text | Output::Markdown => render::check_text(stdout, &report.report),
     };
     let code = delivered(written, report.exit_code());
-    Ok(if saved { code } else { exit::ERROR })
+    Ok(if saved && recorded { code } else { exit::ERROR })
+}
+
+/// The process's environment, for the cache's directory and the load's source.
+fn environment() -> Vec<(String, String)> {
+    std::env::vars_os()
+        .filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?)))
+        .collect()
+}
+
+fn history_store(configuration: &Configuration) -> Result<Store, Error> {
+    let directory = std::env::current_dir().map_err(|error| Error::Invocation {
+        message: format!("the working directory cannot be read: {error}"),
+        next: "run from a directory that exists".into(),
+    })?;
+    Store::open(configuration.history(), &environment(), directory).map_err(|error| {
+        Error::Invocation {
+            message: error.reason,
+            next: "fix the `provider` or `cache` setting; `onebudgetspec config show` prints the settings file in force".into(),
+        }
+    })
+}
+
+/// Where `--record` appends: this checkout and its repository's measurements folder,
+/// refused before anything is measured when the checkout has uncommitted changes or the
+/// repository keeps no folder.
+fn record_target(configuration: &Configuration) -> Result<(Store, Workspace, PathBuf), Error> {
+    let store = history_store(configuration)?;
+    let workspace = store.workspace().map_err(|error| Error::Invocation {
+        message: format!("--record needs this checkout's repository and commit: {error}"),
+        next: "fix the `provider` setting, or drop --record".into(),
+    })?;
+    if !workspace.clean {
+        return Err(Error::Invocation {
+            message: format!(
+                "--record refuses a checkout with uncommitted changes: {} at {} has some, so its results would name a commit they did not measure",
+                workspace.repository, workspace.head_sha
+            ),
+            next: "commit or stash the changes, then re-run".into(),
+        });
+    }
+    let folder = configuration
+        .history()
+        .repositories
+        .iter()
+        .filter(|unit| unit.repository == workspace.repository)
+        .find_map(|unit| match &unit.measurements {
+            Measurements::Folder { path } => Some(store.resolve(path)),
+            _ => None,
+        })
+        .ok_or_else(|| Error::Invocation {
+            message: format!(
+                "--record appends to a measurements folder, and the `repositories` setting gives {} none",
+                workspace.repository
+            ),
+            next: format!(
+                "add `repositories: [{{repository: {}, measurements: {{from: folder, path: <folder>}}}}]` to onebudgetspec.yaml",
+                workspace.repository
+            ),
+        })?;
+    Ok((store, workspace, folder))
+}
+
+/// Append the finished run to the folder, or name the reason on stderr and answer false.
+fn recorded(
+    (_, workspace, folder): &(Store, Workspace, PathBuf),
+    report: &onebudgetspec_core::measured::MeasuredReport,
+    list: onebudgetspec_core::measured::MeasuredList,
+    configuration: &Configuration,
+) -> bool {
+    let run = history::folder_run(
+        workspace,
+        report.clone(),
+        list,
+        configuration.saved_analysis(),
+        folder,
+    );
+    match history::record(folder, &run) {
+        Ok(_) => true,
+        Err(error) => {
+            eprintln!(
+                "onebudgetspec: cannot record the run in {}: {error}; make the folder writable, then re-run",
+                folder.display()
+            );
+            false
+        }
+    }
+}
+
+/// With `--when-load-below`, wait for a quiet host: `None` to measure, or the exit status
+/// when the limit passed first.
+fn wait_for_quiet(args: &cli::QuietArgs) -> Result<Option<i32>, Error> {
+    let Some(below) = args.when_load_below else {
+        return Ok(None);
+    };
+    let environment = environment();
+    let mut said = false;
+    let outcome = history::wait_until_quiet(
+        below,
+        std::time::Duration::from_secs(args.wait_at_most),
+        || history::one_minute_load(&environment),
+        |load| {
+            if !said {
+                eprintln!(
+                    "onebudgetspec: waiting for the 1-minute load ({load}) to fall under {below}, for at most {} seconds",
+                    args.wait_at_most
+                );
+                said = true;
+            }
+        },
+    );
+    match outcome {
+        Quiet::Below { .. } => Ok(None),
+        Quiet::StillBusy { load } => {
+            eprintln!(
+                "onebudgetspec: the 1-minute load was still {load} after {} seconds, not under {below}; nothing was measured or recorded\nnext: re-run when the host is quieter, or raise --wait-at-most",
+                args.wait_at_most
+            );
+            Ok(Some(exit::BUSY))
+        }
+        // Unknown, and any way of ending a later release adds, measures nothing.
+        _ => Err(Error::Invocation {
+            message:
+                "--when-load-below needs the host's 1-minute load, and this platform reports none"
+                    .into(),
+            next: format!(
+                "drop --when-load-below, or name a file holding the load in {}",
+                history::LOAD_FROM_ENV
+            ),
+        }),
+    }
+}
+
+/// `history refresh`: look for newer results of each unit and say what is held.
+fn run_refresh(
+    stdout: &mut impl Write,
+    named: &[String],
+    output: Output,
+    configuration: &Configuration,
+) -> Result<i32, Error> {
+    if output != Output::Text {
+        return Err(Error::Invocation {
+            message: "history refresh prints text only".into(),
+            next: "drop --json and --output".into(),
+        });
+    }
+    let store = history_store(configuration)?;
+    let setup = configuration.history();
+    let refreshed = store
+        .units(setup, named)
+        .and_then(|units| history::refresh(&store, &units));
+    let refreshed = match refreshed {
+        Ok(refreshed) => refreshed,
+        Err(error) => {
+            eprintln!(
+                "onebudgetspec: history refresh failed: {error}\nnext: fix what it names, then re-run; what was stored before is kept"
+            );
+            return Ok(exit::ERROR);
+        }
+    };
+    let mut text = String::new();
+    for unit in &refreshed {
+        text.push_str(&render::refreshed_line(unit));
+    }
+    Ok(delivered(write!(stdout, "{text}"), exit::WITHIN))
 }
 
 /// The bytes of `source`, or of stdin for `-`.

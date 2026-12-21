@@ -525,3 +525,21 @@ mod tests {
         assert_eq!(last_lines(&whole), (vec!["one", "two"], 0));
     }
 }
+
+/// One line for a refreshed unit: the runs held, the requests made and charged, and the
+/// changes found and still waiting.
+pub fn refreshed_line(unit: &onebudgetspec_core::history::Refreshed) -> String {
+    use std::fmt::Write as _;
+    let mut line = format!(
+        "{}: {} base run(s) held; {} request(s), {} charged",
+        unit.repository, unit.runs, unit.cost.requests, unit.cost.charged
+    );
+    if !unit.found.is_empty() {
+        let _ = write!(line, "; found results of {}", unit.found.join(", "));
+    }
+    if !unit.waiting.is_empty() {
+        let _ = write!(line, "; still waiting for {}", unit.waiting.join(", "));
+    }
+    line.push('\n');
+    line
+}
