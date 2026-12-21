@@ -28,7 +28,7 @@ budgets:
       history list --json` takes from process start to exit, answered from a filled host
       cache with no remote request, at ten times today's data: 20 repositories holding
       10,000 budgets, 5,000 of them in one, each with 200 measured base commits, listing the
-      first 50 rows. The `history_scale.rs` journey builds the binary with the release
+      first 50 rows. The `onebudgetspec-history-query` journey builds the binary with the release
       profile, fills the cache as a provider would, and records the median of five runs with
       its detail (the time reading the cache's files alone, the rest of the run starting,
       analysing and writing the answer, the peak resident memory and the cache's size on

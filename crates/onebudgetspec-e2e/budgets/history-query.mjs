@@ -1,4 +1,4 @@
-// Reads the figure the history_scale.rs journey recorded and reports it; runs no query.
+// Reads the figure crates/onebudgetspec-history-query/tests/history_query.rs recorded and reports it; runs no query.
 import { readFileSync, writeFileSync } from "node:fs";
 
 const resultFile = process.env.ONEBUDGETSPEC_RESULT;
@@ -16,7 +16,7 @@ try {
   telemetry = JSON.parse(readFileSync(args[1], "utf8"));
 } catch (error) {
   console.error(
-    `missing or unreadable telemetry ${args[1]}: ${String(error)}; run onebudgetspec-e2e:test`,
+    `missing or unreadable telemetry ${args[1]}: ${String(error)}; run onebudgetspec-history-query:test`,
   );
   process.exit(1);
 }
@@ -33,7 +33,7 @@ if (
   !counts.every((key) => Number.isInteger(telemetry[key]) && telemetry[key] > 0) ||
   typeof telemetry.platform !== "string"
 ) {
-  console.error(`incomplete telemetry ${args[1]}; run onebudgetspec-e2e:test`);
+  console.error(`incomplete telemetry ${args[1]}; run onebudgetspec-history-query:test`);
   process.exit(1);
 }
 const fixed = (value) => value.toFixed(3);
