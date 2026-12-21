@@ -1362,19 +1362,19 @@ fn whole_window(loaded: &[Loaded], until: DateTime<Utc>) -> Window {
 /// As [`list`], and when a file cannot be written.
 pub fn export(reader: &Reader<'_>, query: &ExportQuery) -> Result<HistoryIndex, QueryError> {
     let units = reader.units(&query.units)?;
+    let asked = askable_changes(reader, &query.changes)?;
     // A change of a repository not exported is looked for under `--refresh` as well.
     let mut looked_at = units.clone();
-    for asked in &query.changes {
-        let unit = reader.unit(&asked.unit)?;
-        if !looked_at.contains(&unit) {
-            looked_at.push(unit);
+    for (unit, _) in &asked {
+        if !looked_at.contains(unit) {
+            looked_at.push(unit.clone());
         }
     }
     reader.refreshed(&looked_at, query.refresh)?;
     let loaded = reader.load_all(&units)?;
     let observed_at = Utc::now();
     let window = whole_window(&loaded, observed_at);
-    let changes_written = exported_changes(reader, &loaded, &query.changes)?;
+    let changes_written = exported_changes(reader, &loaded, &asked)?;
     let mut rows = Vec::new();
     let mut listed = Vec::new();
     let mut removed = Vec::new();
@@ -1456,29 +1456,44 @@ pub fn export(reader: &Reader<'_>, query: &ExportQuery) -> Result<HistoryIndex, 
     Ok(index)
 }
 
+/// Each change an export is told to hold, as `change` asks it, refused before anything is
+/// read when it names a blank repository, reference or head: `ExportChange::new` takes any
+/// text, where `--change` refuses a blank part as it parses.
+fn askable_changes(
+    reader: &Reader<'_>,
+    changes: &[ExportChange],
+) -> Result<Vec<(Unit, ChangeQuery)>, QueryError> {
+    changes
+        .iter()
+        .map(|asked| {
+            let unit = reader.unit(&asked.unit)?;
+            let mut change = ChangeQuery::new(asked.reference.clone());
+            change.head.clone_from(&asked.head);
+            unaskable(&unit, &change)?;
+            Ok((unit, change))
+        })
+        .collect()
+}
+
 /// Each change `asked` for, judged with every row, and the entry naming its file.
 fn exported_changes(
     reader: &Reader<'_>,
     loaded: &[Loaded],
-    asked: &[ExportChange],
+    asked: &[(Unit, ChangeQuery)],
 ) -> Result<Vec<(ExportedChange, HistoryChange)>, QueryError> {
     let mut changes_written = Vec::new();
-    for asked in asked {
-        let unit = reader.unit(&asked.unit)?;
-        let mut change = ChangeQuery::new(asked.reference.clone());
-        change.head.clone_from(&asked.head);
-        unaskable(&unit, &change)?;
-        let held = match loaded.iter().find(|loaded| loaded.unit == unit) {
+    for (unit, change) in asked {
+        let held = match loaded.iter().find(|loaded| loaded.unit == *unit) {
             Some(loaded) => loaded.held.clone(),
-            None => held(reader.store, &unit)?,
+            None => held(reader.store, unit)?,
         };
-        let document = judged_change(reader, &unit, &held, &change)?;
-        let key = change_key(&unit.repository, &asked.reference, asked.head.as_deref());
+        let document = judged_change(reader, unit, &held, change)?;
+        let key = change_key(&unit.repository, &change.reference, change.head.as_deref());
         changes_written.push((
             ExportedChange {
                 unit: unit.repository.clone(),
-                reference: asked.reference.clone(),
-                head: asked.head.clone(),
+                reference: change.reference.clone(),
+                head: change.head.clone(),
                 key: key.clone(),
             },
             document,

@@ -964,3 +964,49 @@ fn a_blank_repository_reference_or_commit_is_refused_naming_it() {
     }
     assert!(!out.exists(), "nothing exported");
 }
+
+/// A change a program builds with a blank repository, reference or head is refused by
+/// `export` as `--change` refuses it: before the cache or provider is read, even under
+/// `refresh`, and with nothing written.
+#[test]
+fn an_export_refuses_a_change_a_program_built_with_a_blank_part_before_reading_anything() {
+    let fixture = FixtureReader::new();
+    let mut sources = Sources::new(fixture.path());
+    sources.environment = fixture.environment();
+    let configuration = config::resolve(&sources).expect("the settings resolve");
+    let store = Store::open(
+        configuration.history(),
+        &sources.environment,
+        fixture.path(),
+    )
+    .expect("the store opens");
+    let reader = Reader::new(&store, &sources, configuration.history());
+    let out = fixture.path().join("exported");
+    for (change, reason) in [
+        (ExportChange::new(" ", "pull/7", None), "empty repository"),
+        (
+            ExportChange::new(WIDGETS, " ", None),
+            "is named by its reference, and it was blank",
+        ),
+        (
+            ExportChange::new(WIDGETS, "pull/7", Some(String::new())),
+            "was named by a blank commit",
+        ),
+    ] {
+        let mut query = ExportQuery::new(&out);
+        query.refresh = true;
+        query.changes.push(change.clone());
+        match history::export(&reader, &query) {
+            Err(history::QueryError::Invalid(refused)) => {
+                assert!(refused.contains(reason), "{change:?}: {refused}");
+            }
+            other => panic!("{change:?} was not refused as a question: {other:?}"),
+        }
+    }
+    assert!(!out.exists(), "nothing was written");
+    assert_eq!(fixture.requests(), 0, "nothing was asked");
+    assert!(
+        !fixture.path().join("cache").exists(),
+        "the cache was not read"
+    );
+}
