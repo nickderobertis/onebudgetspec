@@ -32,7 +32,9 @@ def other_version(version: str) -> str:
 
 
 # Build outputs, and the files a test run writes and removes while other tests copy: a
-# coverage data file listed by one copy can be gone before it is read.
+# coverage data file listed by one copy can be gone before it is read, and the temporary
+# ``.<hash>.bun-build`` file a concurrent bun build in the TypeScript SDK holds open cannot
+# be read on Windows.
 TEST_RUN_ARTIFACTS = shutil.ignore_patterns(
     "node_modules",
     "dist",
@@ -43,6 +45,7 @@ TEST_RUN_ARTIFACTS = shutil.ignore_patterns(
     ".coverage.*",
     ".pytest_cache",
     ".ruff_cache",
+    "*.bun-build",
 )
 
 
