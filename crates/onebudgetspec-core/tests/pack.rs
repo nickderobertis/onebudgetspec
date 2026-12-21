@@ -1779,6 +1779,21 @@ fn a_compact_file_with_a_malformed_carried_history_is_refused_whole() {
         |w| w["budgets"][0]["threshold"] = (-5.0).into(),
         "a listed budget with a negative limit",
     );
+}
+
+/// A change to a written compact file that the reader must refuse.
+type FileSpoil = Box<dyn Fn(&mut serde_json::Value)>;
+
+#[test]
+fn a_compact_file_malformed_in_any_other_way_is_refused_whole() {
+    let (_, file) = every_member();
+    let written = serde_json::to_value(&file).unwrap();
+    let (stepped, ()) = carried_where(&written, |item| {
+        (item["steps"].as_array().unwrap().len() >= 2).then_some(())
+    });
+    let (remeasured, ()) = carried_where(&written, |item| {
+        (!item["remeasured"].as_array().unwrap().is_empty()).then_some(())
+    });
     let earlier = written["earlier"].as_array().unwrap().len();
     let (spanned, span_step) = carried_where(&written, |item| {
         item["steps"].as_array().unwrap().iter().position(|step| {
@@ -1786,7 +1801,7 @@ fn a_compact_file_with_a_malformed_carried_history_is_refused_whole() {
                 .is_some_and(|into| into.get(3).is_some_and(|span| !span.is_null()))
         })
     });
-    let spoils: Vec<(&str, Box<dyn Fn(&mut serde_json::Value)>)> = vec![
+    let spoils: Vec<(&str, FileSpoil)> = vec![
         (
             "another schema version",
             Box::new(|w| w["schema_version"] = 2.into()),
