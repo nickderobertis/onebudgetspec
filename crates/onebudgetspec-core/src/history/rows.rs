@@ -15,7 +15,7 @@ use crate::measured::Link;
 use crate::{Direction, Verdict, judge};
 
 /// The default window: the last this many days.
-pub const WINDOW_DAYS: i64 = 7;
+pub const WINDOW_DAYS: u32 = 7;
 /// The most points a row's trend holds.
 pub const TREND_POINTS: usize = 60;
 
@@ -43,10 +43,14 @@ impl Window {
         Self::days(until, WINDOW_DAYS)
     }
 
-    /// The `days` days up to `until`.
+    /// The `days` days up to `until`, from the earliest time there is where they reach
+    /// further back.
     #[must_use]
-    pub fn days(until: DateTime<Utc>, days: i64) -> Self {
-        Self::new(until - Duration::days(days), until)
+    pub fn days(until: DateTime<Utc>, days: u32) -> Self {
+        let since = until
+            .checked_sub_signed(Duration::days(i64::from(days)))
+            .unwrap_or(DateTime::<Utc>::MIN_UTC);
+        Self::new(since, until)
     }
 
     /// Whether `at` is inside it.

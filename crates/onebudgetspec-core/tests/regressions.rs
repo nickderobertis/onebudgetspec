@@ -1243,3 +1243,78 @@ fn of_two_changes_of_equal_size_inside_the_window_the_newest_is_shown() {
     assert_eq!(shown.change.as_ref(), Some(&second.change));
     assert!(names(shown.suspects.as_ref(), generated.commit(80)));
 }
+
+#[test]
+fn a_window_reaching_past_the_earliest_time_starts_there() {
+    let until = DateTime::<Utc>::MIN_UTC + Duration::days(1);
+    let window = Window::days(until, u32::MAX);
+    assert_eq!(window.since, DateTime::<Utc>::MIN_UTC);
+    assert_eq!(window.until, until);
+}
+
+#[test]
+fn a_budget_no_base_run_holds_has_no_row() {
+    let generated = one(89, 60, budget("held", Vec::new()));
+    let history = analysed(&generated);
+    let window = week(&generated);
+    assert!(row(&history, UNIT, "budgets.yaml", "held", &window).is_some());
+    assert!(row(&history, UNIT, "budgets.yaml", "unknown", &window).is_none());
+    assert!(row(&history, UNIT, "other/budgets.yaml", "held", &window).is_none());
+}
+
+#[test]
+fn a_fix_of_a_budget_commits_do_not_cause_is_dated_by_measurement_and_names_no_commit() {
+    let mut free = budget(
+        "free-fixed",
+        vec![Event::Shift { at: 60, by: 6.0 }, Event::Fix { at: 140 }],
+    );
+    free.commit_related = false;
+    let generated = one(97, 200, free);
+    let history = analysed(&generated);
+    let stretch = only(&history).newest().unwrap();
+    let [regression] = &stretch.regressions[..] else {
+        panic!("{:?}", stretch.regressions);
+    };
+    assert_eq!(regression.state, RegressionState::Fixed);
+    assert!(regression.closed_by.is_none() && regression.suspects.is_none());
+    // Its fix began at the time of measurement, not at its commit's time.
+    assert_eq!(regression.closed_at, Some(stretch.points[140].at()));
+    assert_ne!(
+        regression.closed_at,
+        Some(generated.commit(140).committed_at)
+    );
+    assert_eq!(regression.opened_at, stretch.points[60].at());
+}
+
+#[test]
+fn a_substantial_improvement_becomes_the_normal_level_a_later_regression_is_held_against() {
+    for (what, events, normal) in [
+        (
+            "after a fix past it",
+            vec![
+                Event::Shift { at: 40, by: 6.0 },
+                Event::Shift { at: 100, by: -12.0 },
+                Event::Shift { at: 160, by: 7.0 },
+            ],
+            70.0,
+        ),
+        (
+            "with nothing open",
+            vec![
+                Event::Shift { at: 60, by: -8.0 },
+                Event::Shift { at: 130, by: 6.0 },
+            ],
+            60.0,
+        ),
+    ] {
+        let generated = one(101, 220, budget("improved", events));
+        let history = analysed(&generated);
+        // Held against the old level, the last step would be no regression at all.
+        let latest = regressions(&history).last().unwrap();
+        assert_eq!(latest.state, RegressionState::Open, "{what}");
+        assert!(
+            (latest.normal.mean - normal).abs() < 3.0,
+            "{what}: {latest:?}"
+        );
+    }
+}
