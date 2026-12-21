@@ -1179,6 +1179,9 @@ fn a_20_commit_file_holding_no_runs_at_all_gives_an_empty_limited_history() {
     assert_eq!(history.commits.len(), 1);
 }
 
+/// A change that takes a setting out of its range.
+type Breaks = fn(&mut AnalysisSettings);
+
 #[test]
 fn settings_outside_what_the_analysis_keys_accept_give_no_baseline_and_say_which() {
     let generated = known();
@@ -1194,7 +1197,7 @@ fn settings_outside_what_the_analysis_keys_accept_give_no_baseline_and_say_which
             .iter()
             .all(|budget| budget.newest().unwrap().baseline == Baseline::Steady)
     );
-    let cases: [(&str, fn(&mut AnalysisSettings)); 9] = [
+    let cases: [(&str, Breaks); 9] = [
         ("analysis.min_noise_ratio", |s| s.min_noise_ratio = 0.0),
         ("analysis.min_noise_ratio", |s| s.min_noise_ratio = f64::NAN),
         ("analysis.confidence", |s| s.confidence = 1.0),
