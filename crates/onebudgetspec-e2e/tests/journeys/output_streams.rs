@@ -240,16 +240,16 @@ const LOUDEST: &str = "const fs = require(\"fs\"); const b = Buffer.alloc(104857
 
 /// What the platform reports of the waited `check` process's peak memory, in MiB, and which
 /// reading that is.
-struct Peak {
-    mib: f64,
-    reading: &'static str,
+pub(crate) struct Peak {
+    pub(crate) mib: f64,
+    pub(crate) reading: &'static str,
 }
 
 /// Run `command` to its end, reading both streams, and take its peak memory as the budget
 /// `onebudgetspec-check-output-peak-memory` measures it: `wait4`'s `ru_maxrss`, the larger
 /// of the process's own peak and its reaped children's.
 #[cfg(unix)]
-fn run_measured(command: &mut Command) -> (Run, Peak) {
+pub(crate) fn run_measured(command: &mut Command) -> (Run, Peak) {
     let mut child = crate::common::spawn(command);
     let (stdout, stderr) = drain(&mut child);
     let pid = libc::pid_t::try_from(child.id()).expect("a pid fits pid_t");
@@ -287,7 +287,7 @@ fn run_measured(command: &mut Command) -> (Run, Peak) {
 /// `onebudgetspec-check-output-peak-memory` measures it: `PeakWorkingSetSize` of the `check`
 /// process alone, read after it exits and before its handle closes.
 #[cfg(windows)]
-fn run_measured(command: &mut Command) -> (Run, Peak) {
+pub(crate) fn run_measured(command: &mut Command) -> (Run, Peak) {
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::System::ProcessStatus::{
         GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS,

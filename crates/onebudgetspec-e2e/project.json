@@ -40,7 +40,8 @@
       },
       "outputs": [
         "{workspaceRoot}/target/llvm-cov-target",
-        "{projectRoot}/telemetry/check-output-peak-memory.json"
+        "{projectRoot}/telemetry/check-output-peak-memory.json",
+        "{projectRoot}/telemetry/history-query.json"
       ],
       "cache": false,
       "dependsOn": ["workspace:coverage-clear", "onebudgetspec:build"]

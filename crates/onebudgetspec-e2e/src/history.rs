@@ -827,7 +827,8 @@ pub fn write_scale_cache(directory: &Path) {
         for index in 0..SCALE_REPOSITORIES {
             scope.spawn(move || {
                 let count = if index == 0 { SCALE_LARGEST } else { others };
-                let mut scenario = Scenario::new(1_000 + u64::try_from(index).unwrap_or(0), SCALE_COMMITS);
+                let mut scenario =
+                    Scenario::new(1_000 + u64::try_from(index).unwrap_or(0), SCALE_COMMITS);
                 scenario.repository = scale_repository(index);
                 scenario.budgets = (0..count)
                     .map(|budget| {
