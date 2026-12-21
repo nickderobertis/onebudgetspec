@@ -428,6 +428,7 @@ fn a_command_printing_256_mib_is_captured_in_bounded_memory() {
 #[cfg(target_os = "linux")]
 #[test]
 fn an_unwritable_stdout_is_reported_on_stderr() {
+    use onebudgetspec_e2e::history::{CacheKind, Host, REPOSITORY, Setup, generated, save_history};
     let fixture = Fixture::new();
     noisy(&fixture);
     for args in [
@@ -460,7 +461,6 @@ fn an_unwritable_stdout_is_reported_on_stderr() {
     }
 
     // `history refresh` fetches and stores what is new, then cannot say what it holds.
-    use onebudgetspec_e2e::history::{CacheKind, Host, REPOSITORY, Setup, generated, save_history};
     let host = Host::new();
     let history = generated(7, 4);
     save_history(&host, &history, 3);
