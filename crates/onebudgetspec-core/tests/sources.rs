@@ -1691,3 +1691,41 @@ fn a_release_that_fails_leaves_the_answer_and_the_changes_waiting_kept() {
     assert_eq!(refreshed[0].waiting, ["waiting"], "the change is kept");
     assert_eq!(history::held(&store, &unit).unwrap(), held);
 }
+
+#[test]
+fn a_claim_stamp_with_an_empty_mark_is_nobody_s_and_its_holder_still_frees_the_key() {
+    assert!(serde_json::from_str::<Mark>(r#""""#).is_err());
+    assert_eq!(
+        serde_json::from_str::<Mark>(r#""m""#).unwrap(),
+        mark("m"),
+        "a mark reads back as written"
+    );
+    assert_eq!(serde_json::to_string(&mark("m")).unwrap(), r#""m""#);
+
+    let dir = tempfile::tempdir().unwrap();
+    let holder = HostCache::new(dir.path());
+    let ClaimState::Granted { claim } = holder.claim("k", 15, None).unwrap() else {
+        panic!("granted")
+    };
+    let stamp = dir.path().join("layout-1").join("claims").join("k.claim");
+    assert!(stamp.is_file(), "the claim is stamped");
+    fs::write(
+        &stamp,
+        r#"{"claim": "", "expires_at": "2000-01-01T00:00:00Z"}"#,
+    )
+    .unwrap();
+    // Read as no stamp: the holder cannot renew a claim the stamp does not name, and a
+    // stamp that ran out long ago does not hand the live holder's lock to another.
+    assert_eq!(
+        holder.claim("k", 15, Some(&claim)).unwrap(),
+        ClaimState::Held
+    );
+    let other = HostCache::new(dir.path());
+    assert_eq!(other.claim("k", 15, None).unwrap(), ClaimState::Held);
+    // Its holder's release still ends its lock, and the key is free again.
+    holder.release("k", &claim).unwrap();
+    assert!(matches!(
+        other.claim("k", 15, None).unwrap(),
+        ClaimState::Granted { .. }
+    ));
+}

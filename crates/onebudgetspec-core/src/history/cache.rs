@@ -43,9 +43,25 @@ pub enum ClaimState {
     Unsupported,
 }
 
-/// The mark a claim is granted by, which renews and releases it: never empty.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+/// The mark a claim is granted by, which renews and releases it: never empty, also when
+/// read back from a file or an answer.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
 pub struct Mark(String);
+
+impl TryFrom<String> for Mark {
+    type Error = &'static str;
+
+    fn try_from(text: String) -> Result<Self, Self::Error> {
+        Self::new(text).ok_or("a claim's mark is never empty")
+    }
+}
+
+impl From<Mark> for String {
+    fn from(mark: Mark) -> Self {
+        mark.0
+    }
+}
 
 impl Mark {
     /// The mark `text`; `None` when it is empty.
@@ -138,13 +154,13 @@ pub trait Cache: Send + Sync {
 #[derive(Debug)]
 pub struct HostCache {
     directory: PathBuf,
-    locks: Mutex<HashMap<String, File>>,
+    locks: Mutex<HashMap<Mark, File>>,
 }
 
 /// The stamp beside a host claim's lock.
 #[derive(Serialize, Deserialize)]
 struct Stamp {
-    claim: String,
+    claim: Mark,
     expires_at: DateTime<Utc>,
 }
 
@@ -213,7 +229,7 @@ impl HostCache {
         )
     }
 
-    fn held(&self) -> std::sync::MutexGuard<'_, HashMap<String, File>> {
+    fn held(&self) -> std::sync::MutexGuard<'_, HashMap<Mark, File>> {
         self.locks.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -229,7 +245,7 @@ impl HostCache {
         &self,
         lock_path: &Path,
         stamp_path: &Path,
-        claim: &str,
+        claim: &Mark,
         seconds: u64,
     ) -> Result<bool, CacheError> {
         let taking = OpenOptions::new()
@@ -251,14 +267,14 @@ impl HostCache {
         Ok(lapsed)
     }
 
-    fn write_stamp(&self, path: &Path, claim: &str, seconds: u64) -> Result<(), CacheError> {
+    fn write_stamp(&self, path: &Path, claim: &Mark, seconds: u64) -> Result<(), CacheError> {
         let expires_at = i64::try_from(seconds)
             .ok()
             .and_then(Duration::try_seconds)
             .and_then(|lasting| Utc::now().checked_add_signed(lasting))
             .ok_or_else(|| CacheError::new(format!("a claim of {seconds} seconds is too long")))?;
         let stamp = Stamp {
-            claim: claim.to_owned(),
+            claim: claim.clone(),
             expires_at,
         };
         let bytes = serde_json::to_vec(&stamp).map_err(|error| self.failed(&error))?;
@@ -292,11 +308,11 @@ impl Cache for HostCache {
         let (lock_path, stamp_path) = self.claim_paths(key);
         if let Some(claim) = claim {
             // A renewal: kept only while the stamp is still this holder's.
-            let ours = Self::stamp(&stamp_path).is_some_and(|stamp| stamp.claim == claim.as_str());
+            let ours = Self::stamp(&stamp_path).is_some_and(|stamp| stamp.claim == *claim);
             if !ours {
                 return Ok(ClaimState::Held);
             }
-            self.write_stamp(&stamp_path, claim.as_str(), seconds)?;
+            self.write_stamp(&stamp_path, claim, seconds)?;
             return Ok(ClaimState::Granted {
                 claim: claim.clone(),
             });
@@ -325,30 +341,30 @@ impl Cache for HostCache {
         if taken {
             self.held().insert(claim.clone(), file);
         }
-        Ok(ClaimState::Granted { claim: Mark(claim) })
+        Ok(ClaimState::Granted { claim })
     }
 
     fn release(&self, key: &str, claim: &Mark) -> Result<(), CacheError> {
         let (_, stamp_path) = self.claim_paths(key);
-        if Self::stamp(&stamp_path).is_some_and(|stamp| stamp.claim == claim.as_str()) {
+        if Self::stamp(&stamp_path).is_some_and(|stamp| stamp.claim == *claim) {
             // Gone already is released all the same.
             let _ = fs::remove_file(&stamp_path);
         }
         // Closing the file ends its lock.
-        self.held().remove(claim.as_str());
+        self.held().remove(claim);
         Ok(())
     }
 }
 
 /// A unique mark for a claim: this process, the time and a count.
-fn new_mark() -> String {
+fn new_mark() -> Mark {
     static COUNT: AtomicU64 = AtomicU64::new(0);
-    format!(
+    Mark(format!(
         "{}-{}-{}",
         std::process::id(),
         Utc::now().timestamp_nanos_opt().unwrap_or_default(),
         COUNT.fetch_add(1, Ordering::Relaxed)
-    )
+    ))
 }
 
 /// A key as one file name: letters, digits, `.`, `_` and `-` as they are, every other byte
