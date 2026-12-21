@@ -13,7 +13,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Literal, TypedDict
+from typing import Literal, TypedDict, get_args
 
 import pytest
 from conftest import ROOT
@@ -25,6 +25,7 @@ from onebudgetspec_sdk import (
     ExportChange,
     HistoryList,
     OnebudgetspecError,
+    Sort,
     config_show,
     history_budget,
     history_change,
@@ -361,6 +362,27 @@ def test_an_export_holds_each_change_it_is_told_to_as_history_change_answers_it(
     plain = fixture.path / "plain"
     assert history_export(plain, fixture.path, binary=built_binary).exported_changes == []
     assert not [path for path in _exported(plain) if path.startswith("changes/")]
+
+
+@pytest.mark.parametrize("verb", ["list", "change"])
+def test_the_sorts_typed_here_are_the_binary_s_own(built_binary: Path, verb: str) -> None:
+    """``Sort`` names exactly the values the binary's ``--sort`` lists, in its order."""
+    shown = subprocess.run(
+        [str(built_binary), "history", verb, "--help"],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=True,
+    ).stdout
+    after = shown[shown.index("--sort") :]
+    lines = after[after.index("Possible values:") :].splitlines()[1:]
+    listed: list[str] = []
+    for line in lines:
+        entry = line.strip()
+        if not entry.startswith("- ") or ":" not in entry:
+            break
+        listed.append(entry[2:].split(":", 1)[0])
+    assert list(get_args(Sort)) == listed
 
 
 def test_a_budget_no_history_holds_is_refused_with_the_binary_s_message(

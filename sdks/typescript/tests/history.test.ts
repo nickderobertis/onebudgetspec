@@ -14,6 +14,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join, relative, sep } from "node:path";
+import { HISTORY_LIMIT_MAX, HISTORY_SORTS } from "../src/client.ts";
 import {
   configShow,
   type HistoryExportChange,
@@ -408,6 +409,30 @@ test("refresh asks the provider again, and Dates and dates read as the strings t
   expect(asDate.window).toEqual(asString.window);
 });
 
+test("the sorts and the page bounds checked here are the binary's own", async () => {
+  const { options, cwd } = fixtureReader();
+  for (const verb of ["list", "change"]) {
+    const help = runCli(["history", verb, "--help"], cwd);
+    expect(help.status).toBe(0);
+    const after = help.stdout.slice(help.stdout.indexOf("--sort"));
+    const lines = after.slice(after.indexOf("Possible values:")).split(/\r?\n/).slice(1);
+    const sorts: string[] = [];
+    for (const line of lines) {
+      const value = /^\s+- (\w+):/.exec(line)?.[1];
+      if (value === undefined) break;
+      sorts.push(value);
+    }
+    expect(sorts).toEqual([...HISTORY_SORTS]);
+  }
+  const largest = await historyList({ ...options, ...WINDOW, limit: HISTORY_LIMIT_MAX });
+  expect(largest.rows.length).toBeGreaterThan(0);
+  for (const limit of [0, HISTORY_LIMIT_MAX + 1]) {
+    const refused = runCli(["history", "list", `--limit=${limit}`, "--json"], cwd);
+    expect(refused.status).toBe(2);
+    expect(refused.stderr).toContain(`'${limit}' for '--limit <N>'`);
+  }
+});
+
 test("arguments the binary could not read as given are refused before it runs", async () => {
   const { options } = fixtureReader();
   // What a JavaScript caller, unchecked by the compiler, can pass.
@@ -420,6 +445,7 @@ test("arguments the binary could not read as given are refused before it runs", 
     [() => historyList({ ...options, states: loose(["bad"]) }), TypeError, /states must/],
     [() => historyList({ ...options, sort: loose("size") }), TypeError, /sort must/],
     [() => historyList({ ...options, limit: -1 }), RangeError, /limit must/],
+    [() => historyList({ ...options, limit: 0 }), RangeError, /limit must/],
     [() => historyList({ ...options, limit: 1.5 }), RangeError, /limit must/],
     [() => historyList({ ...options, limit: 2 ** 32 }), RangeError, /limit must/],
     [() => historyList({ ...options, refresh: loose("yes") }), TypeError, /refresh must/],

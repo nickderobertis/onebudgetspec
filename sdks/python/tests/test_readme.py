@@ -12,6 +12,7 @@ import inspect
 import re
 from collections.abc import Callable
 from pathlib import Path
+from typing import NamedTuple
 
 from conftest import ROOT
 
@@ -23,44 +24,62 @@ STATED_ONCE = {"config", "set", "binary"}
 CALL = re.compile(r"`(\w+)\(([^)`]*)\)(?: -> ([\w | ]+))?`")
 
 
-def _root_calls() -> list[tuple[str, str, str]]:
+class Call(NamedTuple):
+    """A call as a README writes it."""
+
+    name: str
+    parameters: str
+    #: The return type named after ``->``, or empty where none is.
+    returned: str
+
+
+class Parameter(NamedTuple):
+    """One parameter of a call, as a README states it or a signature has it."""
+
+    name: str
+    #: The default as written, or ``None`` for a required parameter.
+    default: str | None
+    keyword_only: bool
+
+
+def _root_calls() -> list[Call]:
     """Each call of the root README's Python column."""
     row = next(
         line
         for line in (ROOT / "README.md").read_text().splitlines()
         if line.startswith("| Calls |")
     )
-    return CALL.findall(row.split(" | ")[2])
+    return [Call(*found) for found in CALL.findall(row.split(" | ")[2])]
 
 
-def _sdk_calls() -> list[tuple[str, str, str]]:
+def _sdk_calls() -> list[Call]:
     """Each call this SDK's README lists, one to a bullet."""
     readme = (Path(__file__).resolve().parents[1] / "README.md").read_text()
     return [
-        call
+        Call(*found)
         for line in readme.splitlines()
         if line.startswith("- `")
-        for call in CALL.findall(line)
+        for found in CALL.findall(line)
     ]
 
 
-def _stated(parameters: str) -> list[tuple[str, str | None, bool]]:
-    """Each stated parameter's name, default as written, and whether it is keyword-only."""
-    stated: list[tuple[str, str | None, bool]] = []
+def _stated(parameters: str) -> list[Parameter]:
+    """Each parameter ``parameters`` states."""
+    stated: list[Parameter] = []
     keyword_only = False
     for part in filter(None, (part.strip() for part in parameters.split(","))):
         if part == "*":
             keyword_only = True
             continue
         named, _, default = part.partition("=")
-        stated.append((named.split(":")[0].strip(), default.strip() or None, keyword_only))
+        stated.append(Parameter(named.split(":")[0].strip(), default.strip() or None, keyword_only))
     return stated
 
 
-def _actual(call: Callable[..., object], left_out: set[str]) -> list[tuple[str, str | None, bool]]:
+def _actual(call: Callable[..., object], left_out: set[str]) -> list[Parameter]:
     """``call``'s parameters as :func:`_stated` reads them, less ``left_out``."""
     return [
-        (
+        Parameter(
             parameter.name,
             None if parameter.default is inspect.Parameter.empty else repr(parameter.default),
             parameter.kind is inspect.Parameter.KEYWORD_ONLY,
@@ -75,16 +94,17 @@ def _returned(call: Callable[..., object]) -> str:
     return getattr(annotation, "__name__", str(annotation))
 
 
-def _held(calls: list[tuple[str, str, str]], beside: Callable[[str], set[str]]) -> int:
+def _held(calls: list[Call], beside: Callable[[str], set[str]]) -> int:
     """Each listed call with its parameters held to its signature; how many were."""
     held = 0
-    for name, parameters, returned in calls:
-        if parameters == "...":
+    for listed in calls:
+        if listed.parameters == "...":
             continue
-        call = getattr(onebudgetspec_sdk, name)
-        assert _stated(parameters) == _actual(call, STATED_ONCE | beside(name)), name
-        if returned:
-            assert _returned(call) == returned.strip(), name
+        call = getattr(onebudgetspec_sdk, listed.name)
+        left_out = STATED_ONCE | beside(listed.name)
+        assert _stated(listed.parameters) == _actual(call, left_out), listed.name
+        if listed.returned:
+            assert _returned(call) == listed.returned.strip(), listed.name
         held += 1
     return held
 
@@ -97,7 +117,7 @@ def test_every_python_call_the_root_readme_lists_has_the_parameters_it_states() 
 def test_every_call_this_sdk_s_readme_lists_has_the_parameters_it_states() -> None:
     """Every history question, with ``refresh`` stated once for all but ``history_refresh``."""
     calls = _sdk_calls()
-    names = {name for name, _, _ in calls}
+    names = {call.name for call in calls}
     assert {
         "history_list",
         "history_tree",

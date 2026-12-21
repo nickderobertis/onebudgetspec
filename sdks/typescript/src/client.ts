@@ -753,8 +753,10 @@ const HISTORY_STATE_KEYS: Record<HistoryState, true> = {
   unmeasured: true,
 };
 const HISTORY_STATES = Object.keys(HISTORY_STATE_KEYS) as HistoryState[];
+/** Each order of rows the binary's `--sort` takes; `history.test.ts` holds it to `--help`. */
+export const HISTORY_SORTS = ["change", "name"] as const;
 /** The order of rows: by the change in standard deviations, largest first, or by name. */
-export type HistorySort = "change" | "name";
+export type HistorySort = (typeof HISTORY_SORTS)[number];
 /** A time a history window starts or ends at: a `Date`, or an RFC 3339 date-time with an
  * offset, as `2026-12-01T09:00:00Z`, or a date, as `2026-12-01`, read as its midnight UTC. */
 export type HistoryTime = Date | string;
@@ -896,24 +898,30 @@ function filterFlags(options: HistoryFilterOptions): string[] {
   ];
 }
 
-/** The largest `limit` the binary reads, a 32-bit unsigned integer. */
-const LIMIT_MAX = 2 ** 32 - 1;
+/** The largest `limit` the binary reads, a non-zero 32-bit unsigned integer;
+ * `history.test.ts` holds it, and the smallest, 1, to what the binary refuses. */
+export const HISTORY_LIMIT_MAX = 2 ** 32 - 1;
 
 function pageFlags(options: HistoryPageOptions): string[] {
   const states = strings("states", options.states);
-  const unknown = states.find((state) => !(HISTORY_STATES as readonly string[]).includes(state));
+  const unknown = states.find((state) => !HISTORY_STATES.some((known) => known === state));
   if (unknown !== undefined) {
     throw new TypeError(
       `states must each be one of ${HISTORY_STATES.join(", ")}, not ${JSON.stringify(unknown)}`,
     );
   }
   const { sort, limit } = options;
-  if (sort !== undefined && sort !== "change" && sort !== "name") {
-    throw new TypeError(`sort must be "change" or "name", not ${JSON.stringify(sort)}`);
+  if (sort !== undefined && !HISTORY_SORTS.some((known) => known === sort)) {
+    throw new TypeError(
+      `sort must be one of ${HISTORY_SORTS.join(", ")}, not ${JSON.stringify(sort)}`,
+    );
   }
-  if (limit !== undefined && !(Number.isInteger(limit) && limit >= 0 && limit <= LIMIT_MAX)) {
+  if (
+    limit !== undefined &&
+    !(Number.isInteger(limit) && limit >= 1 && limit <= HISTORY_LIMIT_MAX)
+  ) {
     throw new RangeError(
-      `limit must be an integer from 0 to ${LIMIT_MAX}, not ${JSON.stringify(limit)}`,
+      `limit must be an integer from 1 to ${HISTORY_LIMIT_MAX}, not ${JSON.stringify(limit)}`,
     );
   }
   return [
