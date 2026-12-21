@@ -25,7 +25,7 @@ use crate::common::{Run, run_in, validate};
 const SINCE: &str = "2026-01-01T00:00:00Z";
 const UNTIL: &str = "2026-02-01T00:00:00Z";
 
-/// The ids `judged_history` holds, as each one's file and id.
+/// The ids of the budgets `judged_history` holds, each asked about in `budgets.yaml`.
 const BUDGETS: [&str; 15] = [
     "sudden",
     "gradual",

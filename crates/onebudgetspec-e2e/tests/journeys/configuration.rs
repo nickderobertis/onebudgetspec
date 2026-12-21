@@ -698,7 +698,8 @@ struct Repositories {
     setup: onebudgetspec_e2e::history::Setup,
 }
 
-/// The repositories of [`Repositories`], and the `min_noise_ratio` each one's runs state.
+/// The repositories of [`Repositories`]; the `min_noise_ratio` each one's runs state is
+/// given to [`Repositories::new`].
 const READ: [&str; 3] = [
     "example.test/owner/first",
     "example.test/owner/second",

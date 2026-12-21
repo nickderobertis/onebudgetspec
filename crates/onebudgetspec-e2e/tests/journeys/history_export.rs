@@ -160,8 +160,8 @@ fn json(setup: &Setup, args: &[&str]) -> Value {
     ask(setup, &all).json()
 }
 
-/// A server answering each GET of a path with the file of that path under `root`, until
-/// the test ends.
+/// A server answering each GET of a path with the file of that path under `root`, on a port
+/// of its own. Its thread is never stopped: it listens until the test process exits.
 fn serve(root: PathBuf) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").expect("a port");
     let address = listener.local_addr().expect("an address");

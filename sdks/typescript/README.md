@@ -43,8 +43,8 @@ const bundle = await schema(); // the JSON Schema bundle
 
 The history calls ask the saved history the `provider` and `cache` settings read, as
 `onebudgetspec history` does. Each also takes `cwd` and `refresh` (look for newer results
-first); `since` and `until` are a `Date`, an RFC 3339 date-time with an offset, or a date
-such as `2026-12-01`:
+first; not `historyRefresh`, which only looks); `since` and `until` are a `Date`, an RFC 3339
+date-time with an offset, or a date such as `2026-12-01`:
 
 - `historyList({units, path, labels, search, states, sort, limit, cursor, since, until})` →
   `Promise<HistoryList>`: every budget's row, ranked, a page at a time; pass `next_cursor`

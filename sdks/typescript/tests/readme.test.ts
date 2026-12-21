@@ -1,8 +1,8 @@
 // The root README's table of TypeScript calls, and this SDK's README, name each call's
 // options as the SDK types them: every key listed, with those each README states once for
 // every call (`config`, `set` and `binary`; in the root's, `check`'s `saveResults` beside
-// it; in this one's, `cwd` and, but for `historyRefresh`, `refresh` for every history
-// question), is every key of the call's options type. Each record below is keyed by its
+// it; in this one's, `cwd` for every history question and `refresh` for each but the one
+// that README names), is every key of the call's options type. Each record below is keyed by its
 // type's every key, so the type check fails when a key is added or removed until the
 // record, and so this comparison, sees it.
 import { expect, test } from "bun:test";
@@ -175,9 +175,15 @@ test("every call this SDK's README lists names its options type's every key", ()
   );
   const typed = { ...TYPED, ...HISTORY };
   expect(listed.map(([name]) => name).toSorted()).toEqual(Object.keys(typed).toSorted());
+  // The one history call the README says takes no `refresh`, which its type lacks too.
+  const without = /takes `cwd` and `refresh` \(look for newer results\s+first; not `(\w+)`/.exec(
+    readme,
+  )?.[1];
+  expect(without).toBe("historyRefresh");
+  expect(Object.keys(historyRefresh)).not.toContain("refresh");
   for (const [name, keys] of listed) {
     const asked = name.startsWith("history") ? ["cwd"] : [];
-    const refresh = name.startsWith("history") && name !== "historyRefresh" ? ["refresh"] : [];
+    const refresh = name.startsWith("history") && name !== without ? ["refresh"] : [];
     expect({ name, keys: [...keys, ...STATED_ONCE, ...asked, ...refresh].toSorted() }).toEqual({
       name,
       keys: Object.keys(typed[name] ?? {}).toSorted(),

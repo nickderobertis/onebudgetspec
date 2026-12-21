@@ -4,8 +4,8 @@ Every call the root README's table and this SDK's README list with their paramet
 to :func:`inspect.signature`: the same names, in order, with the same defaults, the
 keyword-only ones after ``*``, and the return type named. The parameters each README states
 once for every call rather than in each call's list are left out: ``config``, ``set`` and
-``binary``, ``check``'s ``save_results`` in the root README, and every history question's
-``refresh`` in this SDK's.
+``binary``, ``check``'s ``save_results`` in the root README, and ``refresh`` in this SDK's
+for every history question but the one it says takes none.
 """
 
 import inspect
@@ -52,9 +52,13 @@ def _root_calls() -> list[Call]:
     return [Call(*found) for found in CALL.findall(row.split(" | ")[2])]
 
 
+def _sdk_readme() -> str:
+    return (Path(__file__).resolve().parents[1] / "README.md").read_text()
+
+
 def _sdk_calls() -> list[Call]:
     """Each call this SDK's README lists, one to a bullet."""
-    readme = (Path(__file__).resolve().parents[1] / "README.md").read_text()
+    readme = _sdk_readme()
     return [
         Call(*found)
         for line in readme.splitlines()
@@ -115,7 +119,14 @@ def test_every_python_call_the_root_readme_lists_has_the_parameters_it_states() 
 
 
 def test_every_call_this_sdk_s_readme_lists_has_the_parameters_it_states() -> None:
-    """Every history question, with ``refresh`` stated once for all but ``history_refresh``."""
+    """Every history question, with ``refresh`` stated once for all but the one named."""
+    stated = re.search(
+        r"`refresh=False` \(look for\s+newer results first; not `(\w+)`\)", _sdk_readme()
+    )
+    assert stated is not None, "the README names the history call that takes no refresh"
+    without = stated.group(1)
+    assert without == "history_refresh"
+    assert "refresh" not in inspect.signature(onebudgetspec_sdk.history_refresh).parameters
     calls = _sdk_calls()
     names = {call.name for call in calls}
     assert {
@@ -127,4 +138,10 @@ def test_every_call_this_sdk_s_readme_lists_has_the_parameters_it_states() -> No
         "history_export",
         "history_refresh",
     } <= names
-    assert _held(calls, lambda name: {"refresh"} if name.startswith("history_") else set()) >= 8
+    assert (
+        _held(
+            calls,
+            lambda name: {"refresh"} if name.startswith("history_") and name != without else set(),
+        )
+        >= 8
+    )
