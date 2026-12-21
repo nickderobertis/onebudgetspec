@@ -3,11 +3,11 @@
 //! project file (found from the working directory up), the user file and the default as each
 //! is removed. At every step the built binary's `config show` and the library's
 //! `config::resolve` give the same value and name the same layer. A named file replaces both
-//! files, from `--config` and from `ONEBUDGETSPEC_CONFIG`; an unknown key, a wrong type and
-//! a value out of range are refused at every layer with 2, naming the key and the layer, by
-//! `config show` and by a verb that would run something, which then runs nothing; so is a
-//! settings file that cannot be read, naming it and its layer, and a configuration variable
-//! that is not UTF-8, naming it.
+//! files, from `--config` and from `ONEBUDGETSPEC_CONFIG`, the flag winning when both name
+//! one; an unknown key, a wrong type and a value out of range are refused at every layer with
+//! 2, naming the key and the layer, by `config show` and by a verb that would run something,
+//! which then runs nothing; so is a settings file that cannot be read, naming it and its
+//! layer, and a configuration variable that is not UTF-8, naming it.
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -256,6 +256,19 @@ fn a_named_file_replaces_both_files_from_its_flag_and_from_its_variable() {
         &[(
             "ONEBUDGETSPEC_CONFIG".into(),
             named.to_string_lossy().into_owned(),
+        )],
+    ));
+    // Given both, the flag's file is read and the variable's is not, not even merged in.
+    let other = layers.fixture.write(
+        "elsewhere/other.yaml",
+        "analysis:\n  confidence: 0.8\n  min_noise_ratio: 7\n",
+    );
+    check(&layers.show(
+        &[],
+        Some(&named),
+        &[(
+            "ONEBUDGETSPEC_CONFIG".into(),
+            other.to_string_lossy().into_owned(),
         )],
     ));
     let missing = layers.run(
