@@ -4,8 +4,6 @@
 # Docs: https://github.com/nickderobertis/oneharness
 run_mode = "fallback"
 harnesses = ["codex", "claude-code"]
-# The CI judge's largest batch over a full pull request diff needs more than the 600 s default.
-timeout = 1800
 
 [harness.codex]
 model = "gpt-6.1-sol"

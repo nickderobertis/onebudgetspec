@@ -177,6 +177,9 @@ pub mod exit {
     pub const INVALID: i32 = 2;
     /// At least one measurement errored, or the report could not be written.
     pub const ERROR: i32 = 3;
+    /// `--when-load-below` waited as long as it was allowed and the load never fell; nothing
+    /// was measured.
+    pub const BUSY: i32 = 4;
 }
 
 impl CheckReport {

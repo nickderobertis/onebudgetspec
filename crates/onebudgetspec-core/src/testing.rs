@@ -30,7 +30,17 @@ use std::collections::{BTreeMap, BTreeSet};
 use chrono::{DateTime, Duration, Utc};
 
 use crate::comparison::BudgetRun;
-use crate::history::{AnalysisSettings, Base, Commit, History, SavedRuns};
+use std::path::Path;
+
+use crate::history::cache::HostCache;
+use crate::history::provider::{
+    CommitListing, CommitsQuery, Cost, Downloaded, EntriesQuery, ListedEntry, Listing, Provider,
+    ProviderError, Workspace,
+};
+use crate::history::{
+    AnalysisSettings, Base, Commit, History, PACK_FILE, PackError, SavedRuns, Store, Unit,
+    pack_append, refresh,
+};
 use crate::measured::{BudgetExtras, Extras, Link, MeasuredRun};
 use crate::{CheckReport, CheckResult, Direction, Host, ListedBudget, Measure, Verdict, judge};
 
@@ -817,6 +827,48 @@ impl Generated {
         saved
     }
 
+    /// The compact history CI saves at the newest measured commit: every run packed, the
+    /// newest [`PACK_RUNS`](crate::history::PACK_RUNS) one by one.
+    ///
+    /// # Errors
+    /// When the runs cannot be packed, as [`pack_append`] says.
+    pub fn pack(&self) -> Result<Vec<u8>, PackError> {
+        let mut oldest_first = self.base.commits.clone();
+        oldest_first.reverse();
+        let packed = pack_append(None, &self.runs, &oldest_first)?;
+        serde_json::to_vec(&packed.history).map_err(|error| PackError {
+            reason: error.to_string(),
+        })
+    }
+
+    /// Fill `directory`, a host cache directory, as a provider would have filled it with
+    /// this history: one compact history entry, [`Generated::pack`], saved at the newest
+    /// measured commit of the base branch and listed under the default artifact, with its
+    /// derived file. A program reading that directory then holds what one filled through a
+    /// provider from the same history holds, and asks the provider nothing.
+    ///
+    /// # Errors
+    /// When the runs cannot be packed or the directory cannot be written.
+    pub fn write_cache(&self, directory: &Path) -> Result<(), String> {
+        let pack = self.pack().map_err(|error| error.reason)?;
+        let newest = self
+            .measured
+            .last()
+            .map(|at| self.commit(*at).clone())
+            .ok_or("the history has no measured commit")?;
+        let entry = ListedEntry::new(
+            format!("generated-{}", newest.sha),
+            self.base.base_ref.clone(),
+            newest.sha.clone(),
+            newest.committed_at + Duration::minutes(30),
+        );
+        let provider = Filled { entry, pack };
+        let store = Store::new(provider, HostCache::new(directory));
+        let unit = Unit::new(self.base.repository.clone()).on(self.base.base_ref.clone());
+        refresh(&store, &[unit]).map_err(|error| error.reason)?;
+        Ok(())
+    }
+
     /// Each run as the JSON document a host saves, by the name `run <commit>.json`.
     #[must_use]
     pub fn documents(&self) -> Vec<(String, Vec<u8>)> {
@@ -879,5 +931,40 @@ impl Generated {
             }
         }
         serde_json::to_vec(&run).unwrap_or_default()
+    }
+}
+
+/// The provider [`Generated::write_cache`] fills a cache from: one compact history entry, at
+/// no cost.
+struct Filled {
+    entry: ListedEntry,
+    pack: Vec<u8>,
+}
+
+impl Provider for Filled {
+    fn workspace(&self, _: &Path) -> Result<Workspace, ProviderError> {
+        Err(ProviderError::new("a generated history has no checkout"))
+    }
+
+    fn entries(&self, query: &EntriesQuery) -> Result<Listing, ProviderError> {
+        let entries = if query.artifact == crate::history::DEFAULT_HISTORY_ARTIFACT {
+            vec![self.entry.clone()]
+        } else {
+            Vec::new()
+        };
+        Ok(Listing::new(entries, true, None, Cost::default()))
+    }
+
+    fn entry(&self, _: &str, key: &str, output: &Path) -> Result<Downloaded, ProviderError> {
+        if key != self.entry.key {
+            return Err(ProviderError::new(format!("no entry {key}")));
+        }
+        std::fs::write(output.join(PACK_FILE), &self.pack)
+            .map_err(|error| ProviderError::new(error.to_string()))?;
+        Ok(Downloaded::new(vec![PACK_FILE.into()], Cost::default()))
+    }
+
+    fn commits(&self, _: &CommitsQuery) -> Result<CommitListing, ProviderError> {
+        Ok(CommitListing::new(Vec::new(), true, Cost::default()))
     }
 }

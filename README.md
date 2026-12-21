@@ -198,10 +198,11 @@ with `SelectedBudgets::record_measured`, the SDKs with `record`. The document is
 ## The command line
 
 ```sh
-onebudgetspec check [PATH]... [--id ID]... [--label LABEL]... [--exclude-label LABEL]... [--recursive] [--save-results FILE] [--stream-output | --still-measuring-every SECONDS]
+onebudgetspec check [PATH]... [--id ID]... [--label LABEL]... [--exclude-label LABEL]... [--recursive] [--save-results FILE] [--stream-output | --still-measuring-every SECONDS] [--record] [--when-load-below LOAD [--wait-at-most SECONDS]]
 onebudgetspec check --subjects FILE|- [--id ID]... [--label LABEL]... [--exclude-label LABEL]... [--recursive] [--over-only] [--stream-output | --still-measuring-every SECONDS]
 onebudgetspec report --input FILE [--reporter PROGRAM --destination D --key K]
-onebudgetspec record [PATH]... [--recursive] --figures FILE|- [--save-results FILE]
+onebudgetspec record [PATH]... [--recursive] --figures FILE|- [--save-results FILE] [--record]
+onebudgetspec history refresh [--unit REPOSITORY]...
 onebudgetspec validate [PATH]... [--recursive]
 onebudgetspec list [PATH]... [--id ID]... [--label LABEL]... [--exclude-label LABEL]... [--recursive]
 onebudgetspec config show
@@ -212,8 +213,9 @@ Every verb also takes `--set PATH=VALUE` (repeatable) and `--config FILE` (see
 [Settings](#settings)).
 
 With no PATH, `./budgets.yaml` is read. `--recursive` searches a directory for files named
-`budgets.yaml`, honouring `.gitignore`. Every verb takes `--output text|json` (`--json` for
-short). `schema` prints the JSON Schema bundle for the budgets file, the reports, the
+`budgets.yaml`, honouring `.gitignore`. Every verb but `history refresh` takes
+`--output text|json` (`--json` for short); `history refresh` prints text only and refuses
+`--json` and `--output json` with exit 2. `schema` prints the JSON Schema bundle for the budgets file, the reports, the
 subjects document and its answer, the figures document and `config show`'s answer.
 
 Text output opens with the verdict, then every `over` and `error` budget with its value, its
@@ -391,7 +393,8 @@ standing comment adds a collapsed *Flags on earlier heads* section after Details
 | 0 | every selected budget is within |
 | 1 | at least one is over, and none errored |
 | 2 | the invocation or a file is invalid; nothing was run (the reason is on stderr) |
-| 3 | at least one measurement errored (its reason is that result's `error`, in the report), or the report could not be written or the `--save-results` file could not be saved (that reason is on stderr) |
+| 3 | at least one measurement errored (its reason is that result's `error`, in the report), or the report could not be written, the `--save-results` file could not be saved or the `--record` run could not be recorded, or `history refresh` could not fetch (that reason is on stderr) |
+| 4 | `--when-load-below` waited as long as `--wait-at-most` allows and the load never fell; nothing was measured or recorded (the load is on stderr) |
 
 The npm launcher adds three of its own, each with the reason on stderr: `64` on a platform
 no carrier is published for (Intel macOS among them, said so by name), `69` when the carrier package is missing or its binary
@@ -430,7 +433,8 @@ and the flag, variable or file that set it. `ONEBUDGETSPEC_RESULT`, `_BUDGET_ID`
 `onebudgetspec config show` prints every key, its value and where it came from (`--json`:
 the `config-show` root, each key `{value, layer, name?}`, `layer` one of `flag`,
 `environment`, `project`, `user` and `default`, and `name` the flag's path, the variable or
-the file's name):
+the file's name). `repositories`, `provider` and `cache` are shown as a settings file states
+them, every default written out, in JSON:
 
 ```text
 analysis.min_noise_ratio = 4 (project: onebudgetspec.yaml)
@@ -438,6 +442,9 @@ analysis.confidence = 0.997 (default)
 analysis.min_measurements = 8 (flag: analysis.min_measurements)
 analysis.min_measurements_after = 3 (default)
 analysis.noise_floor_percent = 1 (default)
+repositories = [] (default)
+provider = ["onebudgetspec-provider"] (default)
+cache = {"from":"host"} (default)
 ```
 
 The `analysis` section holds the numbers a repository's budget history is judged by. They
@@ -450,6 +457,193 @@ apply to every budget of the repository; no budget overrides them.
 | `min_measurements` | 5 | distinct measurements before a budget has a baseline; at least 2 | yes, by where a step is found |
 | `min_measurements_after` | 3 | distinct measurements on the new side of a shift; at least 2 | yes, by where a step is found |
 | `noise_floor_percent` | 1 | least noise, as a percentage of the mean; above 0 | yes, it divides the change of a budget at the floor |
+
+## History
+
+A budget's history is its saved results over its repository's base branch. Measure them on
+a consistent system, such as a pinned CI runner: every measurement has its own noise, and a
+steady machine keeps it small, so a real change stands out from it sooner. There are two
+places to keep them.
+
+- **CI**, the default: each base commit's run saves a compact history of up to 200 commits
+  (`budget-history.json`) as one artifact, and every run saves its own results
+  (`budget-run.json`, beside the 20-commit `rolling-history.json`) as another.
+- **A folder on one quiet host**, for somebody with no CI: `check --record` (or
+  `record --record`) appends each finished run to the folder, and `--when-load-below N`
+  measures only once the host's 1-minute load is under `N`.
+
+```yaml title="onebudgetspec.yaml"
+repositories:                       # default: the repository of the working directory
+  - repository: github.com/owner/name
+    base_ref: main                  # default main
+    measurements: {from: ci, history: budget-history, artifact: budget-results}   # the default
+  # measurements: {from: folder, path: /srv/budget-results} # a single quiet host
+provider: [onebudgetspec-provider]  # the program that answers version control and CI questions
+cache: {from: host}                 # the default; or {command: [my-cache, --flag]}
+```
+
+Each of the three keys is a [setting](#settings), replaced whole by the highest layer that
+states it. onebudgetspec starts no version control or CI tool itself and calls no host's
+API: every such question goes to the `provider` program, which answers one JSON request on
+stdin with one JSON answer on stdout (`onebudgetspec_core::history::provider` gives the
+shapes, and `Provider` is the same thing as a Rust trait). Its error, when it cannot be
+started, names the program and the `provider` key.
+
+`onebudgetspec history refresh [--unit REPOSITORY]...` (`history::refresh` in Rust) looks
+for newer results of each repository and stores them; a program reads what is held through
+`onebudgetspec_core::history`, which fetches a repository once first when nothing of it is
+held. What it asks of a host, for each repository, however many programs ask at once:
+
+| Moment | Charged requests |
+| --- | --- |
+| Any query on a filled cache | 0 |
+| A look when nothing is new | 0: one listing, answered as unchanged, and one more while a change waits for its result |
+| A look after one new base commit | 2: the listing and one download |
+| The first load | 2: the listing and one download, which holds 200 commits and their details |
+| The first load of a repository saving only results | 4: the empty history listing, the results listing, the newest file, one commit listing |
+
+A change asked about before it has a result is remembered, and every refresh of its
+repository looks for it again, so a result saved long after is found; "no result" is never
+kept as an answer. Nothing looks on a timer.
+
+### A single quiet host
+
+`check --record` takes the repository, commit and branch from the provider and appends the
+finished run to the folder the repository's `measurements` names; a checkout with
+uncommitted changes is refused with `2` before anything is measured, and nothing is
+recorded. `check --when-load-below N [--wait-at-most SECONDS]` waits until the 1-minute
+load is under `N`, for at most 3600 seconds by default; when the limit passes it measures
+and records nothing, says what the load was and exits `4`. Where the platform reports no
+load, as on Windows, it is refused with `2` before anything is measured.
+`ONEBUDGETSPEC_LOAD_FROM` names a file whose first number is read as the load in place of
+the platform's, for a host whose own figure is kept elsewhere.
+
+### The cache
+
+Every program on a host shares one cache, so what was fetched once is never fetched again
+on that host. By default it is a directory per host and user: `ONEBUDGETSPEC_CACHE_DIR`,
+else `onebudgetspec` in the user's cache directory, its writes atomic and its layout
+versioned. Fetched entries are kept after the host expires them, and a cache file that
+cannot be read is fetched again. Beside the entries it keeps one derived file per
+repository, which a query reads instead of every entry and which is rebuilt from them, with
+no request, whenever it is missing, damaged or behind.
+
+Each thing is fetched once, also when several programs want it at the same moment: a
+program fetching something holds a claim on it, and every other one waits, saying so once
+on stderr, and then uses what the first stored. A claim lasts 15 seconds, and its holder
+renews it while it fetches, so one left by a program that died runs out; the host
+directory's claim also ends the moment its holder ends.
+
+### Writing a cache program
+
+`cache: {command: [program, args...]}` replaces the directory with a program of your own,
+such as one over a shared disk or a key-value store. It answers one JSON request on stdin
+with one JSON answer on stdout; keys and values mean nothing to it, and values come and go
+in base64.
+
+```text
+{op:"get", key}                     -> {value?}       // absent when it holds none
+{op:"put", key, value}              -> {}
+{op:"claim", key, seconds, claim?}  -> {state: "granted", claim} | {state: "held"} | {state: "unsupported"}
+{op:"release", key, claim}          -> {}
+```
+
+A `claim` with no `claim` asks for a new one; with the `claim` it was granted, its holder
+keeps it for `seconds` more. A cache that offers no claims still works: one that answers
+`unsupported`, or fails when asked for a claim, is used without them, every answer stays
+right, and two programs may fetch the same result twice. In Rust, `history::Cache` needs
+only `get` and `put`. This one keeps values in a directory and offers claims:
+
+<!-- cache-program -->
+```js
+// budget-cache.mjs DIRECTORY: a cache in DIRECTORY, shared by every machine that mounts it.
+// cache: {command: [node, budget-cache.mjs, /mnt/shared/budget-cache]}
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { createHash, randomUUID } from "node:crypto";
+import { join } from "node:path";
+
+const root = process.argv[2];
+const request = JSON.parse(readFileSync(0, "utf8"));
+const text = (value) => typeof value === "string" && value !== "";
+const checks = {
+  get: true,
+  put: typeof request.value === "string",
+  claim: Number.isFinite(request.seconds) && request.seconds >= 0 && (request.claim === undefined || text(request.claim)),
+  release: text(request.claim),
+};
+const valid = text(request.key) && Object.hasOwn(checks, request.op) && checks[request.op];
+if (!valid) {
+  process.stderr.write(`budget-cache: not a request: ${JSON.stringify(request)}\n`);
+  process.exit(1);
+}
+mkdirSync(root, { recursive: true });
+const file = join(root, createHash("sha256").update(request.key).digest("hex"));
+// Windows refuses for a moment to replace a file another process is reading; try again.
+const replace = (from, to) => {
+  for (let tries = 1; ; tries += 1) {
+    try {
+      return renameSync(from, to);
+    } catch (error) {
+      if (tries === 100 || !["EPERM", "EACCES", "EBUSY"].includes(error.code)) throw error;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+    }
+  }
+};
+const write = (path, text) => {
+  writeFileSync(`${path}.${process.pid}`, text);
+  replace(`${path}.${process.pid}`, path); // whole or not at all
+};
+const holder = () => {
+  try {
+    return JSON.parse(readFileSync(`${file}.claim`, "utf8"));
+  } catch (error) {
+    // None, or one only just being written, which counts as held.
+    return error.code === "ENOENT" ? null : { until: Number.POSITIVE_INFINITY };
+  }
+};
+const until = () => Date.now() + request.seconds * 1000;
+// Takers go one at a time: only one can make the `.taking` directory. One left by a taker
+// that died is cleared once it is older than any claim.
+const taking = () => {
+  try {
+    mkdirSync(`${file}.taking`);
+    return true;
+  } catch {
+    if (Date.now() - statSync(`${file}.taking`, { throwIfNoEntry: false })?.mtimeMs > 60_000) {
+      rmSync(`${file}.taking`, { recursive: true, force: true });
+    }
+    return false;
+  }
+};
+
+let answer = {};
+if (request.op === "get" && existsSync(file)) {
+  answer = { value: readFileSync(file, "utf8") }; // base64, kept as it came
+} else if (request.op === "put") {
+  write(file, request.value);
+} else if (request.op === "claim" && request.claim) {
+  // A renewal: the holder keeps its claim for `seconds` more, if it is still its own.
+  const mine = holder()?.claim === request.claim;
+  if (mine) write(`${file}.claim`, JSON.stringify({ claim: request.claim, until: until() }));
+  answer = mine ? { state: "granted", claim: request.claim } : { state: "held" };
+} else if (request.op === "claim") {
+  answer = { state: "held" };
+  if (!(holder()?.until > Date.now()) && taking()) {
+    // Looked at again by the one taker: none, or one that ran out, its holder gone.
+    const held = holder();
+    if (!(held?.until > Date.now())) {
+      if (held) unlinkSync(`${file}.claim`);
+      const claim = randomUUID();
+      writeFileSync(`${file}.claim`, JSON.stringify({ claim, until: until() }));
+      answer = { state: "granted", claim };
+    }
+    rmSync(`${file}.taking`, { recursive: true });
+  }
+} else if (request.op === "release" && holder()?.claim === request.claim) {
+  unlinkSync(`${file}.claim`);
+}
+process.stdout.write(JSON.stringify(answer));
+```
 
 ## SDKs
 

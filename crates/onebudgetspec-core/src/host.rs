@@ -20,7 +20,7 @@ pub(crate) fn sample() -> Sample {
 }
 
 #[cfg(unix)]
-fn load1() -> Option<f64> {
+pub(crate) fn load1() -> Option<f64> {
     let mut averages = [0.0_f64; 3];
     // SAFETY: getloadavg writes at most `nelem` doubles into the buffer it is given, and
     // the buffer holds three; asking for one keeps well inside it.
@@ -30,7 +30,7 @@ fn load1() -> Option<f64> {
 
 // Windows has no load average, so it stays unknown there.
 #[cfg(not(unix))]
-fn load1() -> Option<f64> {
+pub(crate) fn load1() -> Option<f64> {
     None
 }
 

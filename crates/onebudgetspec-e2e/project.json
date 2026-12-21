@@ -4,9 +4,9 @@
   "projectType": "library",
   "tags": ["lang:rust", "type:e2e"],
   "namedInputs": {
-    "default": ["{projectRoot}/**/*", "rust"]
+    "default": ["{projectRoot}/**/*", "rust", "{workspaceRoot}/README.md"]
   },
-  "//": "The journeys: the built binary driven over real budgets files, and a program of its own that reports through the Rust SDK under it. Behind its own edge, so only a change that can reach the binary or the SDK runs them.",
+  "//": "The journeys: the built binary driven over real budgets files, and a program of its own that reports through the Rust SDK under it. Behind its own edge, so only a change that can reach the binary or the SDK runs them. The README is an input because the history journeys run the cache program it gives and resolve the settings example it shows.",
   "implicitDependencies": ["onebudgetspec", "onebudgetspec-core"],
   "targets": {
     "format": {

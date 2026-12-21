@@ -101,7 +101,9 @@ def _show(work: Path, built_binary: Path, settings: dict | None = None) -> Confi
     cli = run_cli(built_binary, ["config", "show", "--json", *flags], work)
     assert cli.returncode == 0, cli.stderr
     shown = config_show(cwd=work, set=settings, binary=built_binary)
-    assert shown.model_dump(mode="json", exclude_unset=True) == json.loads(cli.stdout)
+    assert shown.model_dump(mode="json", by_alias=True, exclude_unset=True) == json.loads(
+        cli.stdout
+    )
     return shown
 
 

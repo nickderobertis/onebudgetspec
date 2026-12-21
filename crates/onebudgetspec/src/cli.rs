@@ -8,7 +8,8 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 ///
 /// Exit status: 0 when every selected budget is within; 1 when at least one is over and
 /// none errored; 3 when at least one measurement errored; 2 when the invocation or a
-/// budgets file is invalid, with nothing run.
+/// budgets file is invalid, with nothing run; 4 when `--when-load-below` waited its limit
+/// and the load never fell, with nothing measured.
 #[derive(Debug, Parser)]
 #[command(name = "onebudgetspec", version, about, long_about)]
 pub struct Cli {
@@ -96,6 +97,10 @@ pub enum Command {
     /// from.
     #[command(subcommand)]
     Config(ConfigCommand),
+    /// Work with saved history: `history refresh` looks for newer results and stores them
+    /// in the cache every program of this host shares.
+    #[command(subcommand)]
+    History(HistoryCommand),
     /// Reproduce a comparison from saved observations.
     ///
     /// Text output, the default, is plain text for a log: its first line says whether the
@@ -109,6 +114,26 @@ pub enum Command {
     /// from; the input's saved judgement is shown as saved, whatever the settings here.
     /// `--output markdown` prints the pull-request comment, and `--json` the comparison.
     Report(ReportArgs),
+}
+
+#[derive(Debug, Subcommand)]
+pub enum HistoryCommand {
+    /// Look for newer results of each repository and store them in the cache.
+    ///
+    /// The repositories are the `repositories` setting's, or the repository of the working
+    /// directory when it lists none; the `provider` program answers every version control
+    /// and CI question. A repository whose CI saves compact histories costs nothing when
+    /// nothing is new and two requests when something is. A change asked about that has no
+    /// result yet is looked for again. Prints one line per repository: the runs held, the
+    /// requests made, and the changes found and still waiting.
+    Refresh(RefreshArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct RefreshArgs {
+    /// Refresh only this repository (repeatable).
+    #[arg(long = "unit", value_name = "REPOSITORY")]
+    pub units: Vec<String>,
 }
 
 #[derive(Debug, Subcommand)]
@@ -131,6 +156,46 @@ pub struct RecordArgs {
     /// directories are created.
     #[arg(long, value_name = "FILE")]
     pub save_results: Option<PathBuf>,
+
+    #[command(flatten)]
+    pub record: RecordFlag,
+}
+
+/// Appending the finished run to a folder, for a single quiet host with no CI.
+#[derive(Debug, Args)]
+pub struct RecordFlag {
+    /// Append the finished run to the measurements folder the `repositories` setting gives
+    /// this checkout's repository (`measurements: {from: folder, path}`), its repository,
+    /// commit and branch from the `provider`. A checkout with uncommitted changes is
+    /// refused before anything is measured.
+    #[arg(long)]
+    pub record: bool,
+}
+
+/// Waiting for a quiet host before measuring.
+#[derive(Debug, Args)]
+pub struct QuietArgs {
+    /// Wait until the host's 1-minute load is under this before measuring. Where the
+    /// platform reports no load, as on Windows, it is refused with nothing measured.
+    #[arg(long, value_name = "LOAD", value_parser = positive_load)]
+    pub when_load_below: Option<onebudgetspec_core::history::LoadLimit>,
+
+    /// With --when-load-below, wait at most this long; when it passes, nothing is measured
+    /// or recorded, the load is printed, and the exit status is 4.
+    #[arg(
+        long,
+        value_name = "SECONDS",
+        default_value_t = onebudgetspec_core::history::QUIET_WAIT_DEFAULT.as_secs(),
+        requires = "when_load_below"
+    )]
+    pub wait_at_most: u64,
+}
+
+fn positive_load(text: &str) -> Result<onebudgetspec_core::history::LoadLimit, String> {
+    text.parse::<f64>()
+        .ok()
+        .and_then(onebudgetspec_core::history::LoadLimit::new)
+        .ok_or_else(|| format!("{text:?} is not a load above 0"))
 }
 
 #[derive(Debug, Args)]
@@ -188,6 +253,12 @@ pub struct CheckArgs {
         conflicts_with = "stream_output"
     )]
     pub still_measuring_every: u64,
+
+    #[command(flatten)]
+    pub record: RecordFlag,
+
+    #[command(flatten)]
+    pub quiet: QuietArgs,
 }
 
 impl CheckArgs {

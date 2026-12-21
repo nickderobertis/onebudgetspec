@@ -273,3 +273,76 @@ def test_a_binary_file_is_skipped(tmp_path: Path) -> None:
     root = copy_tree(tmp_path, *LIBRARY)
     (root / "npm/cli/bin/blob").write_bytes(b"\xff\xfe onevcs")
     assert boundary.scan(root) == []
+
+
+@pytest.mark.parametrize(
+    ("where", "line", "tool"),
+    [
+        (
+            "crates/onebudgetspec-core/src/lib.rs",
+            'let _ = std::process::Command::new("git");',
+            "git",
+        ),
+        ("crates/onebudgetspec/src/main.rs", 'Command::new("gh").args(["api", "x"]);', "gh"),
+        ("crates/onebudgetspec/src/main.rs", 'Command::new("git.exe");', "git"),
+        (
+            "sdks/python/src/onebudgetspec_sdk/__init__.py",
+            "subprocess.run(['gh', 'run', 'list'])",
+            "gh",
+        ),
+        ("sdks/typescript/src/index.ts", 'execFileSync("git", ["log"]);', "git"),
+        ("sdks/typescript/src/index.ts", "execSync(`git rev-parse HEAD`);", "git"),
+        ("npm/cli/bin/onebudgetspec.js", 'spawn("gh api repos");', "gh"),
+    ],
+)
+def test_a_version_control_or_host_tool_planted_in_a_source_fails_the_scan(
+    tmp_path: Path, where: str, line: str, tool: str
+) -> None:
+    root = copy_tree(tmp_path, *LIBRARY)
+    source = root / where
+    source.write_text(source.read_text() + f"\n{line}\n")
+    findings = boundary.scan(root)
+    assert any(
+        f.startswith(f"{where}:") and f.endswith(f"quotes the program name {tool}")
+        for f in findings
+    ), findings
+
+
+@pytest.mark.parametrize(
+    "address",
+    [
+        "https://api.github.com/repos/owner/name/actions/artifacts",
+        "https://uploads.github.com/repos/owner/name/releases",
+        "https://github.example.com/api/v3/repos/owner/name",
+        "https://gitlab.com/api/v4/projects",
+        "https://api.bitbucket.org/2.0/repositories",
+        "https://dev.azure.com/org/project/_apis/build",
+    ],
+)
+def test_a_host_api_address_planted_in_anything_shipped_fails_the_scan(
+    tmp_path: Path, address: str
+) -> None:
+    root = copy_tree(tmp_path, *LIBRARY)
+    for where in ("crates/onebudgetspec-core/src/lib.rs", "README.md"):
+        shipped = root / where
+        shipped.write_text(shipped.read_text() + f'\n// let url = "{address}";\n')
+        findings = boundary.scan(root)
+        assert any(
+            f.startswith(f"{where}:") and "names the host API address" in f for f in findings
+        ), findings
+
+
+@pytest.mark.parametrize(
+    ("where", "line"),
+    [
+        (
+            "crates/onebudgetspec-core/src/lib.rs",
+            "//! Starts no `git` or `gh`: the provider answers.",
+        ),
+        ("README.md", 'It never runs "git" itself.'),
+        ("crates/onebudgetspec-core/src/lib.rs", 'let digits = "github";'),
+        ("README.md", "https://github.com/owner/name/commit/abc"),
+    ],
+)
+def test_prose_about_the_tools_and_a_host_s_web_pages_pass(where: str, line: str) -> None:
+    assert boundary.scan_hosts(where, line) == []

@@ -140,4 +140,5 @@ lint-llm-validate *args:
 # The judged lint over what this branch changed since it forked from the base.
 lint-llm-diff base="origin/main" *args:
     @command -v llmlint >/dev/null 2>&1 || { echo "llmlint not installed — run 'just setup-llmlint'" >&2; exit 1; }
-    @llmlint --diff --diff-base "$1" "${@:2}"
+    @# The CI judge's largest batch over a full pull request diff needs more than llmlint's 600 s default.
+    @llmlint --diff --diff-base "$1" --timeout 1800 "${@:2}"

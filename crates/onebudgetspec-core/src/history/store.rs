@@ -1,0 +1,1381 @@
+//! Reading what the cache holds, and fetching from the provider what it does not: each
+//! thing once, also when several programs want it at the same moment.
+//!
+//! Every provider request whose answer the cache keeps (a listing, an entry, a list of
+//! commits) is made under a claim on its key: a program reads the key, claims it when
+//! something is missing, and once granted reads it again before asking. It stores the answer
+//! and then releases the claim, renewing it every [`RENEW_EVERY`] while it fetches. A program
+//! that finds a claim held waits, says so once, and uses what the other stored; if the other
+//! stored nothing, the claim comes to it and it asks for itself. No program waits for one
+//! claim while it holds another. A listing is stored with the time it was made, so a
+//! program that had to wait uses the one that finished meanwhile, and one that starts after
+//! it finished looks again; a stored listing only ever adds entries.
+//!
+//! The cache keys, under [`KEY_LAYOUT`], are a repository's listing of each artifact, each
+//! entry fetched, the commits of a branch, the changes asked about that have no result yet,
+//! and the derived file ([`Held`]) a query reads.
+
+use std::collections::{BTreeSet, HashSet};
+use std::fmt::{self, Write as _};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::{Mutex, PoisonError};
+use std::time::Duration;
+
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+use super::cache::{CLAIM_SECONDS, Cache, CacheError, ClaimState, HostCache, Mark, ProgramCache};
+use super::derived::Held;
+use super::provider::{
+    CommitsQuery, Cost, EntriesQuery, ListedCommit, ListedEntry, ProgramProvider, Provider,
+    ProviderError,
+};
+use super::setup::{CacheChoice, HistorySetup, Measurements, Unit};
+use super::{Base, Commit, HistoryPack, PACK_FILE, SavedRuns};
+use crate::measured::MeasuredRun;
+
+/// The version of the keys this library stores under; a later one reads none of these.
+pub const KEY_LAYOUT: &str = "v1";
+/// A results entry's 20-commit file.
+pub const ROLLING_FILE: &str = "rolling-history.json";
+/// A results entry's own run.
+pub const RUN_FILE: &str = "budget-run.json";
+/// How often a holder renews its claim while it fetches.
+pub const RENEW_EVERY: Duration = Duration::from_secs(5);
+/// How often a program waiting for a claim looks again.
+const POLL: Duration = Duration::from_millis(150);
+
+/// Why history could not be read or fetched.
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HistoryError {
+    /// What went wrong.
+    pub reason: String,
+}
+
+impl HistoryError {
+    fn new(reason: impl Into<String>) -> Self {
+        Self {
+            reason: reason.into(),
+        }
+    }
+}
+
+impl fmt::Display for HistoryError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(&self.reason)
+    }
+}
+
+impl std::error::Error for HistoryError {}
+
+impl From<CacheError> for HistoryError {
+    fn from(error: CacheError) -> Self {
+        Self::new(error.reason)
+    }
+}
+
+impl From<ProviderError> for HistoryError {
+    fn from(error: ProviderError) -> Self {
+        Self::new(error.reason)
+    }
+}
+
+/// A provider and a cache, and what to say while waiting for another program.
+pub struct Store {
+    provider: Box<dyn Provider>,
+    cache: Box<dyn Cache>,
+    notice: Box<dyn Fn(&str) + Send + Sync>,
+    working_directory: PathBuf,
+    spent: Mutex<Cost>,
+}
+
+impl fmt::Debug for Store {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("Store")
+            .field("working_directory", &self.working_directory)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Store {
+    /// Ask `provider` and keep its answers in `cache`, saying on standard error when it
+    /// waits for another program; a folder or checkout named relatively is found from the
+    /// process's working directory.
+    #[must_use]
+    pub fn new(provider: impl Provider + 'static, cache: impl Cache + 'static) -> Self {
+        Self {
+            provider: Box::new(provider),
+            cache: Box::new(cache),
+            notice: Box::new(|line| eprintln!("onebudgetspec: {line}")),
+            working_directory: std::env::current_dir().unwrap_or_default(),
+            spent: Mutex::new(Cost::default()),
+        }
+    }
+
+    /// The provider program and the cache `setup` names, under `environment`, finding a
+    /// relative folder from `working_directory`.
+    ///
+    /// # Errors
+    /// When `setup` names no program, or names the host cache and the environment names no
+    /// directory for it.
+    pub fn open(
+        setup: &HistorySetup,
+        environment: &[(String, String)],
+        working_directory: impl Into<PathBuf>,
+    ) -> Result<Self, HistoryError> {
+        let provider = ProgramProvider::new(setup.provider.clone());
+        let mut store = match &setup.cache {
+            CacheChoice::Host => {
+                let directory = HostCache::default_directory(environment).ok_or_else(|| {
+                    HistoryError::new(
+                        "the host cache has no directory: set ONEBUDGETSPEC_CACHE_DIR, or HOME (LOCALAPPDATA on Windows)",
+                    )
+                })?;
+                Self::new(provider, HostCache::new(directory))
+            }
+            CacheChoice::Program { command } => {
+                Self::new(provider, ProgramCache::new(command.clone()))
+            }
+        };
+        store.working_directory = working_directory.into();
+        Ok(store)
+    }
+
+    /// This store, saying `notice` in place of a line on standard error when it waits.
+    #[must_use]
+    pub fn with_notice(mut self, notice: impl Fn(&str) + Send + Sync + 'static) -> Self {
+        self.notice = Box::new(notice);
+        self
+    }
+
+    /// What every provider request this store made has cost so far.
+    #[must_use]
+    pub fn spent(&self) -> Cost {
+        *self.spent.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn spend(&self, cost: Cost) {
+        let mut spent = self.spent.lock().unwrap_or_else(PoisonError::into_inner);
+        *spent = *spent + cost;
+    }
+
+    /// The units `named` picks: each one `setup` lists by that repository, else a unit of
+    /// that repository with every default. With none named, every unit `setup` lists, or
+    /// when it lists none, the repository of the working directory, as the provider names
+    /// it.
+    ///
+    /// # Errors
+    /// When the provider must name the working directory's repository and cannot.
+    pub fn units(&self, setup: &HistorySetup, named: &[String]) -> Result<Vec<Unit>, HistoryError> {
+        if !named.is_empty() {
+            return Ok(named
+                .iter()
+                .map(|name| {
+                    setup
+                        .repositories
+                        .iter()
+                        .find(|unit| unit.repository == *name)
+                        .cloned()
+                        .unwrap_or_else(|| Unit::new(name.clone()))
+                })
+                .collect());
+        }
+        if !setup.repositories.is_empty() {
+            return Ok(setup.repositories.clone());
+        }
+        let workspace = self.provider.workspace(&self.working_directory)?;
+        Ok(vec![Unit::new(workspace.repository)])
+    }
+
+    /// The checkout of the working directory, as the provider describes it.
+    ///
+    /// # Errors
+    /// When the provider cannot say.
+    pub fn workspace(&self) -> Result<super::provider::Workspace, HistoryError> {
+        Ok(self.provider.workspace(&self.working_directory)?)
+    }
+
+    /// `path`, found from the working directory when it is relative.
+    #[must_use]
+    pub fn resolve(&self, path: &Path) -> PathBuf {
+        self.working_directory.join(path)
+    }
+}
+
+/// What [`refresh`] did for one unit.
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Refreshed {
+    /// The unit's repository.
+    pub repository: String,
+    /// The base runs now held.
+    pub runs: usize,
+    /// What its provider requests cost.
+    pub cost: Cost,
+    /// The changes asked about whose results this refresh found.
+    pub found: Vec<String>,
+    /// The changes asked about that still have no result.
+    pub waiting: Vec<String>,
+}
+
+/// Look for newer results of each of `units` and store them, then hold each one's derived
+/// file current. A change asked about by [`change_result`] that has no result yet is looked for
+/// again here.
+///
+/// # Errors
+/// When the provider or the cache fails; what was stored before stays.
+pub fn refresh(store: &Store, units: &[Unit]) -> Result<Vec<Refreshed>, HistoryError> {
+    units.iter().try_for_each(checked)?;
+    units
+        .iter()
+        .map(|unit| {
+            let before = store.spent();
+            let started = Utc::now();
+            let reader = Reader { store, unit };
+            reader.look_all(started)?;
+            let (found, waiting) = reader.look_for_changes(started)?;
+            let held = reader.held_now()?;
+            let after = store.spent();
+            Ok(Refreshed {
+                repository: unit.repository.clone(),
+                runs: held.commits().len(),
+                cost: after.since(before),
+                found,
+                waiting,
+            })
+        })
+        .collect()
+}
+
+/// What the cache holds of `unit`, from its derived file, rebuilt from the entries held
+/// with no provider request when that is missing, unreadable, of another layout or behind.
+/// A unit never held is fetched once first.
+///
+/// # Errors
+/// When the provider or the cache fails.
+pub fn held(store: &Store, unit: &Unit) -> Result<Held, HistoryError> {
+    checked(unit)?;
+    let reader = Reader { store, unit };
+    if !reader.ever_held()? {
+        reader.look_all(Utc::now())?;
+    }
+    reader.held_now()
+}
+
+/// The result a change at `head_sha` saved, from the cache, else from the provider. When it
+/// has none yet, the change is remembered, and every [`refresh`] of its repository looks
+/// for it again; "no result" is never kept as an answer.
+///
+/// # Errors
+/// When `head_sha` is blank, which no saved run names, before anything is asked or
+/// remembered; when the provider or the cache fails, or the result saved does not parse.
+pub fn change_result(
+    store: &Store,
+    unit: &Unit,
+    head_sha: &str,
+) -> Result<Option<MeasuredRun>, HistoryError> {
+    checked(unit)?;
+    if head_sha.trim().is_empty() {
+        return Err(HistoryError::new(format!(
+            "a change of {} is named by its commit, and none was given",
+            unit.repository
+        )));
+    }
+    let reader = Reader { store, unit };
+    let Measurements::Ci { artifact, .. } = &unit.measurements else {
+        return Err(HistoryError::new(format!(
+            "{} keeps its measurements in a folder, which holds no change's result",
+            unit.repository
+        )));
+    };
+    let mut listing = reader.listing(artifact)?;
+    if listing.is_none()
+        || listing
+            .as_ref()
+            .and_then(|l| run_entry(l, head_sha))
+            .is_none()
+    {
+        listing = Some(reader.look(artifact, Utc::now())?);
+    }
+    if let Some(entry) = listing
+        .as_ref()
+        .and_then(|listing| run_entry(listing, head_sha))
+    {
+        let bundle = reader.entry(&entry.key)?;
+        return reader.run_of(&entry.key, head_sha, &bundle).map(Some);
+    }
+    reader.remember(head_sha)?;
+    Ok(None)
+}
+
+/// A unit that names something a provider can be asked about, or why not.
+fn checked(unit: &Unit) -> Result<(), HistoryError> {
+    unit.problem()
+        .map_or(Ok(()), |reason| Err(HistoryError::new(reason)))
+}
+
+/// The newest entry saved by a run of `head_sha`.
+fn run_entry<'a>(listing: &'a StoredListing, head_sha: &str) -> Option<&'a ListedEntry> {
+    listing
+        .entries
+        .iter()
+        .find(|entry| entry.head_sha == head_sha)
+}
+
+/// Whether every one of `names` says something and none is said twice: how a stored list of
+/// keys or commit hashes is told from a damaged one.
+pub(super) fn distinct_names<'a>(names: impl IntoIterator<Item = &'a str>) -> bool {
+    let mut seen = HashSet::new();
+    names
+        .into_iter()
+        .all(|name| !name.trim().is_empty() && seen.insert(name))
+}
+
+/// A listing as stored: every entry ever listed, newest key first, when it was made, the
+/// newest key every older entry is known through, and the mark of the listing that reached
+/// it. A listing the provider cut short adds what it listed and moves neither, so the next
+/// look asks again from where the last whole one ended.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct StoredListing {
+    made_at: Option<DateTime<Utc>>,
+    revision: Option<String>,
+    #[serde(default)]
+    through: Option<String>,
+    entries: Vec<ListedEntry>,
+}
+
+/// A branch's commits as stored, newest first, when they were listed, and the newest commit
+/// every older one is known through, which a listing cut short does not move.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct StoredCommits {
+    made_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    through: Option<String>,
+    commits: Vec<CommitDoc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct CommitDoc {
+    sha: String,
+    summary: String,
+    author: String,
+    committed_at: DateTime<Utc>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    url: Option<String>,
+    #[serde(default)]
+    parents: Vec<String>,
+}
+
+impl CommitDoc {
+    fn new(listed: ListedCommit) -> Self {
+        Self {
+            sha: listed.commit.sha,
+            summary: listed.commit.summary,
+            author: listed.commit.author,
+            committed_at: listed.commit.committed_at,
+            url: listed.commit.url,
+            parents: listed.parents,
+        }
+    }
+
+    fn commit(&self) -> Commit {
+        Commit {
+            sha: self.sha.clone(),
+            summary: self.summary.clone(),
+            author: self.author.clone(),
+            committed_at: self.committed_at,
+            url: self.url.clone(),
+        }
+    }
+}
+
+/// What a compact history entry covers, kept beside it so that choosing the entries a
+/// history needs parses none: the commits of its runs, every commit it names, and when its
+/// oldest run completed.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct Summary {
+    /// The SHA-256 of the compact history file it was worked out from and of what it says of
+    /// it ([`Summary::sealed`]), so a summary beside another file, or one whose contents were
+    /// damaged, is worked out again.
+    #[serde(default)]
+    seal: Option<String>,
+    runs: Vec<String>,
+    commits: Vec<String>,
+    newest: Option<String>,
+    oldest_completed: Option<DateTime<Utc>>,
+}
+
+impl StoredListing {
+    /// The listing `bytes` hold; `None` when they do not parse, or name an entry with no
+    /// key, branch or commit, as a provider's answer may not, or one key twice.
+    fn read(bytes: &[u8]) -> Option<Self> {
+        serde_json::from_slice::<Self>(bytes)
+            .ok()
+            .filter(|listing| {
+                listing.entries.iter().all(|entry| {
+                    !entry.branch.trim().is_empty() && !entry.head_sha.trim().is_empty()
+                }) && distinct_names(listing.entries.iter().map(|entry| entry.key.as_str()))
+            })
+    }
+}
+
+impl StoredCommits {
+    /// The commits `bytes` hold; `None` when they do not parse, or name a commit with no hash
+    /// or one hash twice.
+    fn read(bytes: &[u8]) -> Option<Self> {
+        serde_json::from_slice::<Self>(bytes).ok().filter(|stored| {
+            distinct_names(stored.commits.iter().map(|commit| commit.sha.as_str()))
+        })
+    }
+}
+
+impl Summary {
+    /// The seal of this summary of the compact history file whose SHA-256 is `pack_sha256`.
+    fn sealed(&self, pack_sha256: &str) -> String {
+        let said = serde_json::to_vec(&(
+            pack_sha256,
+            &self.runs,
+            &self.commits,
+            &self.newest,
+            &self.oldest_completed,
+        ))
+        .unwrap_or_default();
+        sha256_hex(&said)
+    }
+}
+
+/// The SHA-256 of `bytes`, in lowercase hex.
+fn sha256_hex(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .fold(String::new(), |mut hex, byte| {
+            let _ = write!(hex, "{byte:02x}");
+            hex
+        })
+}
+
+/// The changes asked about that have no result yet.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct Pending {
+    changes: Vec<String>,
+}
+
+impl Pending {
+    /// The changes `bytes` hold; `None` when they do not parse, or name a change with no
+    /// commit, as [`change_result`] refuses, or one commit twice: a damaged list, read as
+    /// none rather than waited on forever or looked for twice.
+    fn read(bytes: &[u8]) -> Option<Self> {
+        serde_json::from_slice::<Self>(bytes)
+            .ok()
+            .filter(|pending| distinct_names(pending.changes.iter().map(String::as_str)))
+    }
+}
+
+/// An entry's saved files, as one value: the files this library reads, by name.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct Bundle {
+    files: Vec<(String, Vec<u8>)>,
+}
+
+const BUNDLE_MAGIC: &[u8] = b"onebudgetspec-entry-1\n";
+
+impl Bundle {
+    fn file(&self, name: &str) -> Option<&[u8]> {
+        self.files
+            .iter()
+            .find(|(file, _)| file == name)
+            .map(|(_, bytes)| bytes.as_slice())
+    }
+
+    fn to_bytes(&self) -> Vec<u8> {
+        let mut bytes = BUNDLE_MAGIC.to_vec();
+        for (name, content) in &self.files {
+            bytes.extend((name.len() as u64).to_le_bytes());
+            bytes.extend(name.as_bytes());
+            bytes.extend((content.len() as u64).to_le_bytes());
+            bytes.extend(content);
+        }
+        bytes
+    }
+
+    /// The bundle `bytes` hold; `None` for one that is damaged: a part cut short, or a file
+    /// this library does not read or one named twice, as no bundle it writes holds.
+    fn read(bytes: &[u8]) -> Option<Self> {
+        fn take<'b>(rest: &mut &'b [u8], count: usize) -> Option<&'b [u8]> {
+            let (taken, after) = (rest.get(..count)?, rest.get(count..)?);
+            *rest = after;
+            Some(taken)
+        }
+        fn length(rest: &mut &[u8]) -> Option<usize> {
+            usize::try_from(u64::from_le_bytes(take(rest, 8)?.try_into().ok()?)).ok()
+        }
+        let mut rest = bytes.strip_prefix(BUNDLE_MAGIC)?;
+        let mut files = Vec::new();
+        while !rest.is_empty() {
+            let name = length(&mut rest)?;
+            let name = String::from_utf8(take(&mut rest, name)?.to_vec()).ok()?;
+            let content = length(&mut rest)?;
+            files.push((name, take(&mut rest, content)?.to_vec()));
+        }
+        let known = files
+            .iter()
+            .all(|(name, _)| [PACK_FILE, ROLLING_FILE, RUN_FILE].contains(&name.as_str()));
+        (known && distinct_names(files.iter().map(|(name, _)| name.as_str())))
+            .then_some(Self { files })
+    }
+}
+
+/// The branch a compact history names, read without the rest of it.
+#[derive(Deserialize)]
+struct PackBranch {
+    base_ref: String,
+}
+
+/// One unit read through a store.
+struct Reader<'s> {
+    store: &'s Store,
+    unit: &'s Unit,
+}
+
+/// The kinds of thing a unit keeps in the cache, each under its own part of the key.
+#[derive(Clone, Copy)]
+enum KeyKind {
+    /// A stored listing of one artifact.
+    Listing,
+    /// The commits listed of the base branch.
+    Commits,
+    /// The changes asked about that wait for their result.
+    Pending,
+    /// One fetched entry's files.
+    Entry,
+    /// What one fetched entry holds, read once.
+    Summary,
+    /// The derived file.
+    Derived,
+}
+
+impl KeyKind {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Listing => "listing",
+            Self::Commits => "commits",
+            Self::Pending => "pending",
+            Self::Entry => "entry",
+            Self::Summary => "summary",
+            Self::Derived => "derived",
+        }
+    }
+}
+
+/// What the derived file of a unit is built from, and how.
+enum Sources {
+    /// Compact histories, the first the one whose commits the base branch comes from.
+    Packs(Vec<(String, Bundle)>),
+    /// A 20-commit file, or one run, and the commits listed.
+    Limited {
+        key: String,
+        bundle: Bundle,
+        commits: StoredCommits,
+    },
+    /// The runs a folder holds, and the commits listed.
+    Folder {
+        files: Vec<(String, Vec<u8>)>,
+        commits: StoredCommits,
+    },
+    /// Nothing saved yet.
+    Nothing,
+}
+
+impl Reader<'_> {
+    fn key(&self, kind: KeyKind, rest: &str) -> String {
+        format!(
+            "{KEY_LAYOUT}/{}/{}/{rest}",
+            kind.as_str(),
+            self.unit.repository
+        )
+    }
+
+    fn cache(&self) -> &dyn Cache {
+        self.store.cache.as_ref()
+    }
+
+    fn provider(&self) -> &dyn Provider {
+        self.store.provider.as_ref()
+    }
+
+    /// Whether anything of this unit was ever fetched.
+    fn ever_held(&self) -> Result<bool, HistoryError> {
+        Ok(match &self.unit.measurements {
+            Measurements::Ci { history, .. } => self.listing(history)?.is_some(),
+            Measurements::Folder { .. } => self.commits()?.is_some(),
+        })
+    }
+
+    /// The stored listing of `artifact`; one that cannot be read, or names an entry with no
+    /// key, branch or commit or one key twice, is held as none and so listed again.
+    fn listing(&self, artifact: &str) -> Result<Option<StoredListing>, HistoryError> {
+        Ok(self
+            .cache()
+            .get(&self.key(KeyKind::Listing, artifact))?
+            .and_then(|bytes| StoredListing::read(&bytes)))
+    }
+
+    /// The stored commits of the base branch; a list that cannot be read, or names a commit
+    /// with no hash or one hash twice, is held as none and so listed again.
+    fn commits(&self) -> Result<Option<StoredCommits>, HistoryError> {
+        Ok(self
+            .cache()
+            .get(&self.key(KeyKind::Commits, &self.unit.base_ref))?
+            .and_then(|bytes| StoredCommits::read(&bytes)))
+    }
+
+    /// Look for what is new: the compact histories, or where there are none, the newest
+    /// 20-commit file and the commits it needs; for a folder, the commits its runs need.
+    fn look_all(&self, started: DateTime<Utc>) -> Result<(), HistoryError> {
+        match &self.unit.measurements {
+            Measurements::Ci { history, artifact } => {
+                let listing = self.look(history, started)?;
+                if base_entries(&listing, &self.unit.base_ref).next().is_some() {
+                    self.packs(&listing)?;
+                } else {
+                    let results = self.look(artifact, started)?;
+                    if let Some(entry) = self.newest_base_run(&results) {
+                        let bundle = self.entry(&entry.key)?;
+                        let shas = Self::runs_of(&entry.key, &bundle).into_iter().collect();
+                        self.commits_covering(&shas, None, started)?;
+                    }
+                }
+            }
+            Measurements::Folder { path } => {
+                let files = self.folder_files(path)?;
+                let shas = self.base_commits_of(&files);
+                self.commits_covering(&shas, Some(&self.store.working_directory), started)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Look again for the results of every change asked about that has none, in one
+    /// listing; the ones found and the ones still waiting.
+    fn look_for_changes(
+        &self,
+        started: DateTime<Utc>,
+    ) -> Result<(Vec<String>, Vec<String>), HistoryError> {
+        let Measurements::Ci { artifact, .. } = &self.unit.measurements else {
+            return Ok((Vec::new(), Vec::new()));
+        };
+        let pending = self.pending()?;
+        if pending.changes.is_empty() {
+            return Ok((Vec::new(), Vec::new()));
+        }
+        let listing = self.look(artifact, started)?;
+        let mut found = Vec::new();
+        let mut waiting = Vec::new();
+        for head_sha in pending.changes {
+            // Found only once its result reads as a valid run of that commit.
+            let run = run_entry(&listing, &head_sha)
+                .map(|entry| {
+                    let bundle = self.entry(&entry.key)?;
+                    Ok::<_, HistoryError>(self.run_of(&entry.key, &head_sha, &bundle).is_ok())
+                })
+                .transpose()?;
+            if run == Some(true) {
+                found.push(head_sha);
+            } else {
+                waiting.push(head_sha);
+            }
+        }
+        self.update_pending(|pending| pending.changes.retain(|change| !found.contains(change)))?;
+        Ok((found, waiting))
+    }
+
+    fn pending(&self) -> Result<Pending, HistoryError> {
+        Ok(self
+            .cache()
+            .get(&self.key(KeyKind::Pending, "changes"))?
+            .and_then(|bytes| Pending::read(&bytes))
+            .unwrap_or_default())
+    }
+
+    fn remember(&self, head_sha: &str) -> Result<(), HistoryError> {
+        self.update_pending(|pending| {
+            if !pending.changes.iter().any(|change| change == head_sha) {
+                pending.changes.push(head_sha.to_owned());
+            }
+        })
+    }
+
+    /// Change the list of changes waiting for a result under a claim on it, so that two
+    /// programs changing it at once each keep the other's change. A cache without claims
+    /// changes it without one.
+    fn update_pending(&self, change: impl FnOnce(&mut Pending)) -> Result<(), HistoryError> {
+        let key = self.key(KeyKind::Pending, "changes");
+        let claim = loop {
+            match self.cache().claim(&key, CLAIM_SECONDS, None) {
+                Ok(ClaimState::Granted { claim }) => break Some(claim),
+                Ok(ClaimState::Held) => std::thread::sleep(POLL),
+                Ok(ClaimState::Unsupported) | Err(_) => break None,
+            }
+        };
+        let outcome = self.pending().and_then(|mut pending| {
+            change(&mut pending);
+            self.put_json(&key, &pending)
+        });
+        if let Some(claim) = claim {
+            // A release that fails leaves the claim to run out.
+            let _ = self.cache().release(&key, &claim);
+        }
+        outcome
+    }
+
+    fn put_json(&self, key: &str, value: &impl Serialize) -> Result<(), HistoryError> {
+        let bytes =
+            serde_json::to_vec(value).map_err(|error| HistoryError::new(error.to_string()))?;
+        Ok(self.cache().put(key, &bytes)?)
+    }
+
+    /// The listing of `artifact`, looked at once since `started`: the one another program
+    /// finished meanwhile, else one made now, asking only after the newest key held and
+    /// handing back the newest mark.
+    fn look(&self, artifact: &str, started: DateTime<Utc>) -> Result<StoredListing, HistoryError> {
+        let key = self.key(KeyKind::Listing, artifact);
+        let fresh = |stored: Option<&[u8]>| {
+            stored
+                .and_then(StoredListing::read)
+                .filter(|listing| listing.made_at.is_some_and(|made| made >= started))
+        };
+        let what = format!("the listing of {artifact} of {}", self.unit.repository);
+        self.obtain(&key, &what, fresh, |stored| {
+            let held: StoredListing = stored.and_then(StoredListing::read).unwrap_or_default();
+            let answer = self.provider().entries(&EntriesQuery {
+                repository: self.unit.repository.clone(),
+                artifact: artifact.to_owned(),
+                after: held.through.clone(),
+                revision: held.revision.clone(),
+            })?;
+            self.store.spend(answer.cost);
+            // The answer runs from the newest key down; what it does not list stays after it.
+            let mut seen = HashSet::new();
+            let mut entries: Vec<ListedEntry> = answer.entries;
+            entries.retain(|entry| seen.insert(entry.key.clone()));
+            entries.extend(
+                held.entries
+                    .into_iter()
+                    .filter(|entry| !seen.contains(&entry.key)),
+            );
+            let listing = if answer.complete {
+                StoredListing {
+                    made_at: Some(Utc::now()),
+                    revision: answer.revision.or(if answer.unchanged {
+                        held.revision
+                    } else {
+                        None
+                    }),
+                    through: entries.first().map(|entry| entry.key.clone()),
+                    entries,
+                }
+            } else {
+                StoredListing {
+                    made_at: Some(Utc::now()),
+                    revision: None,
+                    through: held.through,
+                    entries,
+                }
+            };
+            let bytes = serde_json::to_vec(&listing)
+                .map_err(|error| HistoryError::new(error.to_string()))?;
+            Ok((bytes, listing))
+        })
+    }
+
+    /// Entry `key`'s files, from the cache, else downloaded once.
+    fn entry(&self, key: &str) -> Result<Bundle, HistoryError> {
+        let cache_key = self.key(KeyKind::Entry, key);
+        let what = format!("entry {key} of {}", self.unit.repository);
+        self.obtain(
+            &cache_key,
+            &what,
+            |stored| stored.and_then(Bundle::read),
+            |_| {
+                let output = tempfile::tempdir().map_err(|error| {
+                    HistoryError::new(format!("cannot make a directory to download into: {error}"))
+                })?;
+                let downloaded = self.provider().entry(&self.unit.repository, key, output.path())?;
+                self.store.spend(downloaded.cost);
+                let mut bundle = Bundle::default();
+                for name in [PACK_FILE, ROLLING_FILE, RUN_FILE] {
+                    if !downloaded.files.iter().any(|file| file == name) {
+                        continue;
+                    }
+                    let bytes = fs::read(output.path().join(name)).map_err(|error| {
+                        HistoryError::new(format!(
+                            "the provider said it wrote {name} of entry {key} of {}, but it cannot be read: {error}",
+                            self.unit.repository
+                        ))
+                    })?;
+                    bundle.files.push((name.to_owned(), bytes));
+                }
+                Ok((bundle.to_bytes(), bundle))
+            },
+        )
+    }
+
+    /// What compact history entry `key` covers, from beside it, else worked out from it.
+    fn summary(&self, key: &str, bundle: &Bundle) -> Result<Summary, HistoryError> {
+        let summary_key = self.key(KeyKind::Summary, key);
+        let pack_sha256 = bundle.file(PACK_FILE).map(sha256_hex);
+        if let Some(summary) = self
+            .cache()
+            .get(&summary_key)?
+            .and_then(|bytes| serde_json::from_slice::<Summary>(&bytes).ok())
+            .filter(|summary| {
+                pack_sha256
+                    .as_deref()
+                    .is_some_and(|pack| summary.seal.as_deref() == Some(&*summary.sealed(pack)))
+            })
+        {
+            return Ok(summary);
+        }
+        let summary = bundle
+            .file(PACK_FILE)
+            .and_then(|bytes| serde_json::from_slice::<HistoryPack>(bytes).ok())
+            .map(|pack| {
+                let commits = pack.commits();
+                Summary {
+                    seal: None,
+                    runs: pack
+                        .runs()
+                        .iter()
+                        .map(|run| run.run.head_sha.clone())
+                        .collect(),
+                    newest: commits.last().map(|commit| commit.sha.clone()),
+                    commits: pack
+                        .earlier()
+                        .into_iter()
+                        .chain(commits)
+                        .map(|commit| commit.sha)
+                        .collect(),
+                    oldest_completed: pack.run(0).and_then(|run| {
+                        DateTime::parse_from_rfc3339(&run.run.completed_at)
+                            .ok()
+                            .map(|time| time.with_timezone(&Utc))
+                    }),
+                }
+            })
+            .unwrap_or_default();
+        let summary = Summary {
+            seal: pack_sha256.as_deref().map(|pack| summary.sealed(pack)),
+            ..summary
+        };
+        self.put_json(&summary_key, &summary)?;
+        Ok(summary)
+    }
+
+    /// The compact histories a history needs, each fetched once: the newest, and each other
+    /// saved since its oldest run whose result it lacks, as where two base pushes overlapped.
+    /// The first is the one whose commits the base branch comes from.
+    fn packs(&self, listing: &StoredListing) -> Result<Vec<(String, Bundle)>, HistoryError> {
+        let entries = base_entries(listing, &self.unit.base_ref)
+            .filter(|entry| !entry.expired || self.holds(&entry.key));
+        let mut covered: HashSet<String> = HashSet::new();
+        let mut since = None;
+        let mut chosen: Vec<(String, Bundle, Summary)> = Vec::new();
+        for entry in entries {
+            if !chosen.is_empty()
+                && (covered.contains(&entry.head_sha)
+                    || since.is_some_and(|since| entry.created_at < since))
+            {
+                continue;
+            }
+            let bundle = self.entry(&entry.key)?;
+            // A host lists an entry under a branch, but one whose compact history names
+            // another is not this unit's: it neither covers runs nor sets how far back to
+            // look, so the base entries it would hide are still read.
+            if !self.names_own_branch(&bundle) {
+                continue;
+            }
+            let summary = self.summary(&entry.key, &bundle)?;
+            if chosen.is_empty() {
+                since = summary.oldest_completed;
+            }
+            covered.extend(summary.runs.iter().cloned());
+            chosen.push((entry.key.clone(), bundle, summary));
+        }
+        if chosen.is_empty() {
+            return Ok(Vec::new());
+        }
+        // The base branch comes from the history whose newest commit no other one names.
+        let descendant = chosen
+            .iter()
+            .position(|(key, _, summary)| {
+                summary.newest.as_ref().is_some_and(|newest| {
+                    chosen
+                        .iter()
+                        .all(|(other, _, theirs)| other == key || !theirs.commits.contains(newest))
+                })
+            })
+            .unwrap_or(0);
+        let first = chosen.remove(descendant);
+        Ok(std::iter::once(first)
+            .chain(chosen)
+            .map(|(key, bundle, _)| (key, bundle))
+            .collect())
+    }
+
+    /// Whether `bundle`'s compact history, when it holds one, names this unit's branch.
+    fn names_own_branch(&self, bundle: &Bundle) -> bool {
+        bundle.file(PACK_FILE).is_none_or(|bytes| {
+            serde_json::from_slice::<PackBranch>(bytes)
+                .map_or(true, |pack| pack.base_ref == self.unit.base_ref)
+        })
+    }
+
+    fn holds(&self, key: &str) -> bool {
+        self.cache()
+            .get(&self.key(KeyKind::Entry, key))
+            .ok()
+            .flatten()
+            .and_then(|bytes| Bundle::read(&bytes))
+            .is_some()
+    }
+
+    /// The newest results entry of a base run, which holds the 20-commit file or the run.
+    fn newest_base_run<'l>(&self, listing: &'l StoredListing) -> Option<&'l ListedEntry> {
+        base_entries(listing, &self.unit.base_ref)
+            .find(|entry| !entry.expired || self.holds(&entry.key))
+    }
+
+    /// The document a results entry holds for a history: its 20-commit file, else its run.
+    fn history_file(bundle: &Bundle) -> Option<(&'static str, &[u8])> {
+        bundle
+            .file(ROLLING_FILE)
+            .map(|bytes| (ROLLING_FILE, bytes))
+            .or_else(|| bundle.file(RUN_FILE).map(|bytes| (RUN_FILE, bytes)))
+    }
+
+    /// The commits of the runs a results entry holds for a history.
+    fn runs_of(key: &str, bundle: &Bundle) -> Vec<String> {
+        let Some((_, bytes)) = Self::history_file(bundle) else {
+            return Vec::new();
+        };
+        let mut saved = SavedRuns::new();
+        saved.read(key, bytes);
+        saved
+            .entries
+            .iter()
+            .filter_map(|entry| entry.run.as_ref().ok())
+            .map(|run| run.run.head_sha.clone())
+            .collect()
+    }
+
+    /// A change's own run, from entry `key`.
+    fn run_of(
+        &self,
+        key: &str,
+        head_sha: &str,
+        bundle: &Bundle,
+    ) -> Result<MeasuredRun, HistoryError> {
+        let bytes = bundle.file(RUN_FILE).ok_or_else(|| {
+            HistoryError::new(format!(
+                "entry {key} of {} holds no {RUN_FILE}",
+                self.unit.repository
+            ))
+        })?;
+        let run: MeasuredRun = serde_json::from_slice(bytes).map_err(|error| {
+            HistoryError::new(format!(
+                "{RUN_FILE} of entry {key} of {} is not a saved run: {error}",
+                self.unit.repository
+            ))
+        })?;
+        crate::comparison::validate_run(&run.run).map_err(|reason| {
+            HistoryError::new(format!(
+                "{RUN_FILE} of entry {key} of {} is not a valid run: {reason}",
+                self.unit.repository
+            ))
+        })?;
+        // llmlint: ignore[boundary_inputs_validated] The run's repository is not held to the unit's name: the unit names a repository as its provider does, a saved run as its CI wrote it, and the two need not be spelled alike. The entry came from this unit's own results listing, so it is this repository's; its validity and its commit are checked here.
+        if run.run.head_sha != head_sha {
+            return Err(HistoryError::new(format!(
+                "{RUN_FILE} of entry {key} of {} measured {}, not {head_sha}",
+                self.unit.repository, run.run.head_sha
+            )));
+        }
+        Ok(run)
+    }
+
+    /// The branch's commits, listed again only when they lack one of `shas`.
+    fn commits_covering(
+        &self,
+        shas: &BTreeSet<String>,
+        directory: Option<&Path>,
+        started: DateTime<Utc>,
+    ) -> Result<StoredCommits, HistoryError> {
+        let held = self.commits()?.unwrap_or_default();
+        let listed: HashSet<&str> = held
+            .commits
+            .iter()
+            .map(|commit| commit.sha.as_str())
+            .collect();
+        if held.made_at.is_some() && shas.iter().all(|sha| listed.contains(sha.as_str())) {
+            return Ok(held);
+        }
+        let key = self.key(KeyKind::Commits, &self.unit.base_ref);
+        let what = format!("the commits of {}", self.unit.repository);
+        let fresh = |stored: Option<&[u8]>| {
+            stored
+                .and_then(StoredCommits::read)
+                .filter(|commits| commits.made_at.is_some_and(|made| made >= started))
+        };
+        self.obtain(&key, &what, fresh, |stored| {
+            let held: StoredCommits = stored.and_then(StoredCommits::read).unwrap_or_default();
+            let answer = self.provider().commits(&CommitsQuery {
+                repository: self.unit.repository.clone(),
+                base_ref: self.unit.base_ref.clone(),
+                after: held.through.clone(),
+                since: None,
+                directory: directory.map(Path::to_path_buf),
+            })?;
+            self.store.spend(answer.cost);
+            let mut seen = HashSet::new();
+            let mut commits: Vec<CommitDoc> = answer
+                .commits
+                .into_iter()
+                .filter(|listed| seen.insert(listed.commit.sha.clone()))
+                .map(CommitDoc::new)
+                .collect();
+            commits.extend(
+                held.commits
+                    .into_iter()
+                    .filter(|commit| !seen.contains(&commit.sha)),
+            );
+            let through = if answer.complete {
+                commits.first().map(|commit| commit.sha.clone())
+            } else {
+                held.through
+            };
+            let stored = StoredCommits {
+                made_at: Some(Utc::now()),
+                through,
+                commits,
+            };
+            let bytes = serde_json::to_vec(&stored)
+                .map_err(|error| HistoryError::new(error.to_string()))?;
+            Ok((bytes, stored))
+        })
+    }
+
+    /// The commits of the base branch's runs among `files`.
+    fn base_commits_of(&self, files: &[(String, Vec<u8>)]) -> BTreeSet<String> {
+        files
+            .iter()
+            .filter_map(|(_, bytes)| head_of(bytes))
+            .filter(|(_, base_ref)| *base_ref == self.unit.base_ref)
+            .map(|(head_sha, _)| head_sha)
+            .collect()
+    }
+
+    /// Every saved run in a folder, by file name, in name order.
+    fn folder_files(&self, path: &Path) -> Result<Vec<(String, Vec<u8>)>, HistoryError> {
+        let folder = self.store.resolve(path);
+        let listed = match fs::read_dir(&folder) {
+            Ok(listed) => listed,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(error) => {
+                return Err(HistoryError::new(format!(
+                    "the measurements folder {} cannot be read: {error}",
+                    folder.display()
+                )));
+            }
+        };
+        let mut files = Vec::new();
+        for entry in listed.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let json = Path::new(&name)
+                .extension()
+                .is_some_and(|extension| extension.eq_ignore_ascii_case("json"));
+            if !json || name.starts_with('.') {
+                continue;
+            }
+            let bytes = fs::read(entry.path()).map_err(|error| {
+                HistoryError::new(format!(
+                    "{} cannot be read: {error}",
+                    entry.path().display()
+                ))
+            })?;
+            files.push((name, bytes));
+        }
+        files.sort_by(|left, right| left.0.cmp(&right.0));
+        Ok(files)
+    }
+
+    /// What the derived file is built from, fetching what a look stored but no program
+    /// fetched yet.
+    fn sources(&self) -> Result<Sources, HistoryError> {
+        match &self.unit.measurements {
+            Measurements::Ci { history, artifact } => {
+                let listing = self.listing(history)?.unwrap_or_default();
+                if base_entries(&listing, &self.unit.base_ref).next().is_some() {
+                    return Ok(Sources::Packs(self.packs(&listing)?));
+                }
+                let results = self.listing(artifact)?.unwrap_or_default();
+                let Some(entry) = self.newest_base_run(&results) else {
+                    return Ok(Sources::Nothing);
+                };
+                let bundle = self.entry(&entry.key)?;
+                let shas = Self::runs_of(&entry.key, &bundle).into_iter().collect();
+                let commits = self.commits_covering(&shas, None, Utc::now())?;
+                Ok(Sources::Limited {
+                    key: entry.key.clone(),
+                    bundle,
+                    commits,
+                })
+            }
+            Measurements::Folder { path } => {
+                let files = self.folder_files(path)?;
+                let shas = self.base_commits_of(&files);
+                let commits =
+                    self.commits_covering(&shas, Some(&self.store.working_directory), Utc::now())?;
+                Ok(Sources::Folder { files, commits })
+            }
+        }
+    }
+
+    /// What is held now, from the derived file when it is current, else rebuilt and stored.
+    fn held_now(&self) -> Result<Held, HistoryError> {
+        let sources = self.sources()?;
+        let built_from: Vec<String> = match &sources {
+            Sources::Packs(packs) => packs
+                .iter()
+                .map(|(key, _)| format!("entry {key}"))
+                .collect(),
+            Sources::Limited { key, commits, .. } => {
+                vec![format!("entry {key}"), commits_mark(commits)]
+            }
+            Sources::Folder { files, commits } => files
+                .iter()
+                .map(|(name, bytes)| format!("file {name} {}", sha256_hex(bytes)))
+                .chain(std::iter::once(commits_mark(commits)))
+                .collect(),
+            Sources::Nothing => Vec::new(),
+        };
+        let derived_key = self.key(KeyKind::Derived, &self.unit.base_ref);
+        if let Some(held) = self
+            .cache()
+            .get(&derived_key)?
+            .and_then(|bytes| Held::from_file(&bytes, &self.unit.base_ref, &built_from))
+        {
+            return Ok(held);
+        }
+        let held = self.build(sources);
+        self.cache().put(&derived_key, &held.to_file(&built_from))?;
+        Ok(held)
+    }
+
+    fn build(&self, sources: Sources) -> Held {
+        let mut saved = SavedRuns::new();
+        let (repository, base_ref, commits) = match sources {
+            Sources::Packs(mut packs) => {
+                // A host lists an entry under a branch, but only a compact history that
+                // itself names this unit's branch is read as it: one naming another is left
+                // out, its branch, commits and runs alike.
+                packs.retain(|(_, bundle)| self.names_own_branch(bundle));
+                let base = packs
+                    .first()
+                    .and_then(|(_, bundle)| bundle.file(PACK_FILE))
+                    .and_then(|bytes| serde_json::from_slice::<HistoryPack>(bytes).ok())
+                    .map(|pack| {
+                        let mut commits: Vec<Commit> = pack.earlier();
+                        commits.extend(pack.commits());
+                        commits.reverse();
+                        (
+                            pack.repository().to_owned(),
+                            pack.base_ref().to_owned(),
+                            commits,
+                        )
+                    });
+                for (key, bundle) in &packs {
+                    if let Some(bytes) = bundle.file(PACK_FILE) {
+                        saved.read(format!("{key}/{PACK_FILE}"), bytes);
+                    }
+                }
+                base.unwrap_or_else(|| self.nothing())
+            }
+            Sources::Limited {
+                key,
+                bundle,
+                commits,
+            } => {
+                if let Some((name, bytes)) = Self::history_file(&bundle) {
+                    saved.read(format!("{key}/{name}"), bytes);
+                }
+                let (repository, base_ref) = self.stated(&saved);
+                (
+                    repository,
+                    base_ref,
+                    commits.commits.iter().map(CommitDoc::commit).collect(),
+                )
+            }
+            Sources::Folder { files, commits } => {
+                for (name, bytes) in &files {
+                    saved.read(name.clone(), bytes);
+                }
+                (
+                    self.unit.repository.clone(),
+                    self.unit.base_ref.clone(),
+                    commits.commits.iter().map(CommitDoc::commit).collect(),
+                )
+            }
+            Sources::Nothing => self.nothing(),
+        };
+        Held::from_runs(Base::new(repository, base_ref, commits), &saved)
+    }
+
+    fn nothing(&self) -> (String, String, Vec<Commit>) {
+        (
+            self.unit.repository.clone(),
+            self.unit.base_ref.clone(),
+            Vec::new(),
+        )
+    }
+
+    /// The repository and base branch the runs of a 20-commit file state, which its own
+    /// history is held to.
+    fn stated(&self, saved: &SavedRuns) -> (String, String) {
+        saved
+            .entries
+            .iter()
+            .filter_map(|entry| entry.run.as_ref().ok())
+            .find(|run| run.run.base_ref == self.unit.base_ref)
+            .map_or_else(
+                || (self.unit.repository.clone(), self.unit.base_ref.clone()),
+                |run| (run.run.repository.clone(), run.run.base_ref.clone()),
+            )
+    }
+
+    /// What `have` finds under `key`, else what `fetch` fetches and stores there, under a
+    /// claim on `key`, renewed while it fetches.
+    fn obtain<T>(
+        &self,
+        key: &str,
+        what: &str,
+        have: impl Fn(Option<&[u8]>) -> Option<T>,
+        fetch: impl FnOnce(Option<&[u8]>) -> Result<(Vec<u8>, T), HistoryError>,
+    ) -> Result<T, HistoryError> {
+        let mut fetch = Some(fetch);
+        let mut said = false;
+        loop {
+            let stored = self.cache().get(key)?;
+            if let Some(found) = have(stored.as_deref()) {
+                return Ok(found);
+            }
+            let claim = match self.cache().claim(key, CLAIM_SECONDS, None) {
+                Ok(ClaimState::Granted { claim }) => Some(claim),
+                Ok(ClaimState::Held) => {
+                    if !said {
+                        (self.store.notice)(&format!(
+                            "waiting for another program fetching {what}"
+                        ));
+                        said = true;
+                    }
+                    std::thread::sleep(POLL);
+                    continue;
+                }
+                // A cache that offers no claims, or fails when asked for one, is used
+                // without: the answer stays right, and another program may fetch it too.
+                Ok(ClaimState::Unsupported) | Err(_) => None,
+            };
+            let Some(fetch) = fetch.take() else {
+                return Err(HistoryError::new(format!("{what} was fetched twice")));
+            };
+            let outcome = self.fetch_holding(key, claim.as_ref(), &have, fetch);
+            if let Some(claim) = &claim {
+                // A release that fails leaves the claim to run out.
+                let _ = self.cache().release(key, claim);
+            }
+            return outcome;
+        }
+    }
+
+    fn fetch_holding<T>(
+        &self,
+        key: &str,
+        claim: Option<&Mark>,
+        have: &impl Fn(Option<&[u8]>) -> Option<T>,
+        fetch: impl FnOnce(Option<&[u8]>) -> Result<(Vec<u8>, T), HistoryError>,
+    ) -> Result<T, HistoryError> {
+        let stored = self.cache().get(key)?;
+        if claim.is_some()
+            && let Some(found) = have(stored.as_deref())
+        {
+            return Ok(found);
+        }
+        let (bytes, found) = match claim {
+            Some(claim) => self.renewing(key, claim, || fetch(stored.as_deref()))?,
+            None => fetch(stored.as_deref())?,
+        };
+        self.cache().put(key, &bytes)?;
+        Ok(found)
+    }
+
+    /// Run `work`, renewing the claim `claim` on `key` every [`RENEW_EVERY`] until it ends.
+    fn renewing<R>(&self, key: &str, claim: &Mark, work: impl FnOnce() -> R) -> R {
+        let (stop, stopped) = mpsc::channel::<()>();
+        let cache = self.cache();
+        std::thread::scope(|scope| {
+            scope.spawn(move || {
+                while let Err(RecvTimeoutError::Timeout) = stopped.recv_timeout(RENEW_EVERY) {
+                    // A renewal that fails leaves the claim to run out; the fetch goes on.
+                    let _ = cache.claim(key, CLAIM_SECONDS, Some(claim));
+                }
+            });
+            let result = work();
+            drop(stop);
+            result
+        })
+    }
+}
+
+/// The entries saved by runs of `base_ref`, newest key first.
+fn base_entries<'l>(
+    listing: &'l StoredListing,
+    base_ref: &str,
+) -> std::vec::IntoIter<&'l ListedEntry> {
+    listing
+        .entries
+        .iter()
+        .filter(|entry| entry.branch == base_ref)
+        .collect::<Vec<_>>()
+        .into_iter()
+}
+
+/// The newest commit listed and how many, which names the commits a derived file was built
+/// from.
+fn commits_mark(commits: &StoredCommits) -> String {
+    format!(
+        "commits {} {}",
+        commits
+            .commits
+            .first()
+            .map_or("", |commit| commit.sha.as_str()),
+        commits.commits.len()
+    )
+}
+
+/// The commit and branch a saved run states, read without the rest of it; `None` when either
+/// is blank, which no recorded run states, so a damaged file steers no request for commits.
+fn head_of(bytes: &[u8]) -> Option<(String, String)> {
+    #[derive(Deserialize)]
+    struct Head {
+        head_sha: String,
+        base_ref: String,
+    }
+    serde_json::from_slice::<Head>(bytes)
+        .ok()
+        .filter(|head| !head.head_sha.trim().is_empty() && !head.base_ref.trim().is_empty())
+        .map(|head| (head.head_sha, head.base_ref))
+}

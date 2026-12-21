@@ -2,7 +2,7 @@
 // Do not edit: re-run the generator. The client validates every report against these.
 
 /** The version of the schema bundle these types were generated from. */
-export const SCHEMA_BUNDLE_VERSION = 8;
+export const SCHEMA_BUNDLE_VERSION = 9;
 
 /** Every root the schema bundle carries, which the client requires of one. */
 export const BUNDLE_ROOTS: readonly string[] = [
@@ -3673,6 +3673,103 @@ export const reportSchemas = {
         ],
         type: "object",
       },
+      Cache: {
+        anyOf: [
+          {
+            $ref: "#/$defs/HostCache",
+            description: "The directory every program of the host shares.",
+          },
+          { $ref: "#/$defs/ProgramCache", description: "A program speaking the cache protocol." },
+        ],
+        description: "`{from: host}` or `{command: [...]}`, and nothing else.",
+      },
+      CacheSetting: {
+        additionalProperties: false,
+        description:
+          "A resolved `repositories`, `provider` or `cache`: its value as a settings file states it,\nevery default written out, its layer, and what stated it.",
+        not: {
+          anyOf: [
+            {
+              properties: { layer: { const: "default" }, name: { type: "string" } },
+              required: ["layer", "name"],
+              type: "object",
+            },
+            {
+              not: {
+                properties: { name: { minLength: 1, type: "string" } },
+                required: ["name"],
+                type: "object",
+              },
+              properties: { layer: { not: { const: "default" } } },
+              required: ["layer"],
+              type: "object",
+            },
+          ],
+        },
+        properties: {
+          layer: { $ref: "#/$defs/Layer", description: "The layer it came from." },
+          name: {
+            default: null,
+            description:
+              "The flag's path, the variable or the file's name, never a directory; absent for a\ndefault.",
+            type: ["string", "null"],
+          },
+          value: {
+            $ref: "#/$defs/Cache",
+            description:
+              "The value in force, as a settings file states it, every default written out.",
+          },
+        },
+        required: ["value", "layer"],
+        type: "object",
+      },
+      Command: {
+        description: "A program and its arguments: a list whose first item names the program.",
+        items: { type: "string" },
+        minItems: 1,
+        prefixItems: [{ pattern: "\\S", type: "string" }],
+        type: "array",
+      },
+      CommandSetting: {
+        additionalProperties: false,
+        description:
+          "A resolved `repositories`, `provider` or `cache`: its value as a settings file states it,\nevery default written out, its layer, and what stated it.",
+        not: {
+          anyOf: [
+            {
+              properties: { layer: { const: "default" }, name: { type: "string" } },
+              required: ["layer", "name"],
+              type: "object",
+            },
+            {
+              not: {
+                properties: { name: { minLength: 1, type: "string" } },
+                required: ["name"],
+                type: "object",
+              },
+              properties: { layer: { not: { const: "default" } } },
+              required: ["layer"],
+              type: "object",
+            },
+          ],
+        },
+        properties: {
+          layer: { $ref: "#/$defs/Layer", description: "The layer it came from." },
+          name: {
+            default: null,
+            description:
+              "The flag's path, the variable or the file's name, never a directory; absent for a\ndefault.",
+            type: ["string", "null"],
+          },
+          value: {
+            $ref: "#/$defs/Command",
+            description:
+              "The value in force, as a settings file states it, every default written out.",
+          },
+        },
+        required: ["value", "layer"],
+        type: "object",
+      },
       CountSetting: {
         additionalProperties: false,
         description:
@@ -3713,6 +3810,14 @@ export const reportSchemas = {
         required: ["value", "layer"],
         type: "object",
       },
+      HostCache: {
+        additionalProperties: false,
+        description: "`{from: host}`.",
+        properties: { from: { $ref: "#/$defs/HostOnly" } },
+        required: ["from"],
+        type: "object",
+      },
+      HostOnly: { enum: ["host"], type: "string" },
       Layer: {
         description: "Where a setting's value came from.",
         oneOf: [
@@ -3727,6 +3832,118 @@ export const reportSchemas = {
           { const: "user", description: "The user file.", type: "string" },
           { const: "default", description: "No layer stated it.", type: "string" },
         ],
+      },
+      Measurements: {
+        description: "Where a repository's measurements are saved.",
+        oneOf: [
+          {
+            additionalProperties: false,
+            description: "By its CI, as two artifacts.",
+            properties: {
+              artifact: {
+                default: null,
+                description: "The artifact of each run's results; never blank.",
+                pattern: "\\S",
+                type: ["string", "null"],
+              },
+              from: { const: "ci", type: "string" },
+              history: {
+                default: null,
+                description: "The artifact of compact histories; never blank.",
+                pattern: "\\S",
+                type: ["string", "null"],
+              },
+            },
+            required: ["from"],
+            type: "object",
+          },
+          {
+            additionalProperties: false,
+            description: "In a folder on one host.",
+            properties: {
+              from: { const: "folder", type: "string" },
+              path: { description: "The folder; never empty.", minLength: 1, type: "string" },
+            },
+            required: ["from", "path"],
+            type: "object",
+          },
+        ],
+      },
+      ProgramCache: {
+        additionalProperties: false,
+        description: "`{command: [program, ...]}`.",
+        properties: { command: { $ref: "#/$defs/Command" } },
+        required: ["command"],
+        type: "object",
+      },
+      Repositories: {
+        description: "What `repositories` is read as.",
+        items: { $ref: "#/$defs/Repository" },
+        type: "array",
+      },
+      RepositoriesSetting: {
+        additionalProperties: false,
+        description:
+          "A resolved `repositories`, `provider` or `cache`: its value as a settings file states it,\nevery default written out, its layer, and what stated it.",
+        not: {
+          anyOf: [
+            {
+              properties: { layer: { const: "default" }, name: { type: "string" } },
+              required: ["layer", "name"],
+              type: "object",
+            },
+            {
+              not: {
+                properties: { name: { minLength: 1, type: "string" } },
+                required: ["name"],
+                type: "object",
+              },
+              properties: { layer: { not: { const: "default" } } },
+              required: ["layer"],
+              type: "object",
+            },
+          ],
+        },
+        properties: {
+          layer: { $ref: "#/$defs/Layer", description: "The layer it came from." },
+          name: {
+            default: null,
+            description:
+              "The flag's path, the variable or the file's name, never a directory; absent for a\ndefault.",
+            type: ["string", "null"],
+          },
+          value: {
+            $ref: "#/$defs/Repositories",
+            description:
+              "The value in force, as a settings file states it, every default written out.",
+          },
+        },
+        required: ["value", "layer"],
+        type: "object",
+      },
+      Repository: {
+        additionalProperties: false,
+        description:
+          "One repository whose history is read: `{repository, base_ref?, measurements?}`, no\nrepository named twice.",
+        properties: {
+          base_ref: {
+            default: null,
+            description: "The base branch its history follows; never blank, `main` when absent.",
+            pattern: "\\S",
+            type: ["string", "null"],
+          },
+          measurements: {
+            anyOf: [{ $ref: "#/$defs/Measurements" }, { type: "null" }],
+            description: "Where its measurements are saved; by CI when absent.",
+          },
+          repository: {
+            description: "The repository, as the provider names it; never blank.",
+            pattern: "\\S",
+            type: "string",
+          },
+        },
+        required: ["repository"],
+        type: "object",
       },
       Setting: {
         additionalProperties: false,
@@ -3769,6 +3986,22 @@ export const reportSchemas = {
     description: "Every setting in force, as `config show` prints it.",
     properties: {
       analysis: { $ref: "#/$defs/Analysis", description: "The numbers history is judged by." },
+      cache: {
+        $ref: "#/$defs/CacheSetting",
+        default: { layer: "default", value: { from: "host" } },
+        description: "The cache every program of a host shares.",
+      },
+      provider: {
+        $ref: "#/$defs/CommandSetting",
+        default: { layer: "default", value: ["onebudgetspec-provider"] },
+        description: "The program that answers version control and CI questions.",
+      },
+      repositories: {
+        $ref: "#/$defs/RepositoriesSetting",
+        default: { layer: "default", value: [] },
+        description:
+          "The repositories whose history is read; empty for the repository of the working\ndirectory alone.",
+      },
       schema_version: { const: 1, description: "Always `1`.", type: "integer" },
     },
     required: ["schema_version", "analysis"],

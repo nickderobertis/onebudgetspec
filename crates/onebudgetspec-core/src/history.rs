@@ -129,19 +129,38 @@
 //! saved reason is kept. Where finite values give a mean, deviation or difference past the
 //! largest finite number, no baseline or change is given and the reason says so.
 
+pub mod cache;
 mod carried;
 mod change;
+mod derived;
+mod folder;
 mod pack;
+pub mod provider;
 mod regressions;
 mod rows;
+pub(crate) mod setup;
 mod steps;
+mod store;
 
 pub use carried::EarlierLeftOut;
 pub use change::{ChangeQuery, ChangeState, HistoryChange, RemovedBudget, change};
 pub(crate) use change::{Judgement, judge_change};
+pub use derived::{Held, HeldBudget, Measurement};
+pub use folder::{
+    LOAD_FROM_ENV, LOAD_POLL, LoadLimit, QUIET_WAIT_DEFAULT, Quiet, folder_run, one_minute_load,
+    record, wait_until_quiet,
+};
 pub use pack::{
     CarriedCounts, Dropped, HistoryPack, LeftOut, NEWEST_LIMITS, NEWEST_STEPS, PACK_FILE,
     PACK_LIMIT_BYTES, PACK_RUNS, PackError, Packed, pack_append, pack_append_shrinking_toward,
+};
+pub use setup::{
+    CacheChoice, DEFAULT_BASE_REF, DEFAULT_HISTORY_ARTIFACT, DEFAULT_RESULTS_ARTIFACT,
+    HistorySetup, Measurements, Unit,
+};
+pub use store::{
+    HistoryError, KEY_LAYOUT, RENEW_EVERY, ROLLING_FILE, RUN_FILE, Refreshed, Store, change_result,
+    held, refresh,
 };
 
 pub use regressions::{
@@ -846,27 +865,78 @@ pub(crate) fn analyse_holding(
 ) -> History {
     let mut rejected = Vec::new();
     let held = window(base, saved, current, most, &mut rejected);
+    let positions: Vec<usize> = held.runs.iter().map(|(position, _)| *position).collect();
+    let newest_catalog = held.runs.last().map(|(_, run)| {
+        run.run
+            .catalog
+            .iter()
+            .map(|budget| (budget.file.as_str(), budget.id.as_str()))
+            .collect()
+    });
+    judge_held(
+        &Judged {
+            base,
+            settings,
+            reach: held.reach,
+            positions: &positions,
+            newest_catalog,
+            pack: held.pack.as_deref(),
+        },
+        readings(&held.runs),
+        rejected,
+        current,
+    )
+}
+
+/// What a held window of runs is judged with, however it was read: from the saved runs
+/// themselves, or from the derived file a cache keeps of them.
+pub(in crate::history) struct Judged<'a> {
+    pub base: &'a Base,
+    pub settings: &'a AnalysisSettings,
+    pub reach: Reach,
+    /// The base position of each run held, oldest first.
+    pub positions: &'a [usize],
+    /// The budgets the newest run held declares, when one is held.
+    pub newest_catalog: Option<std::collections::HashSet<(&'a str, &'a str)>>,
+    /// The compact history the window's analysis starts from.
+    pub pack: Option<&'a HistoryPack>,
+}
+
+/// Every budget's history from its `readings`, and, when `current` is given, how each of
+/// its results stands.
+pub(in crate::history) fn judge_held<'a>(
+    held: &Judged<'a>,
+    mut readings: BTreeMap<(&'a str, &'a str), Vec<Read<'a>>>,
+    rejected: Vec<Rejected>,
+    current: Option<&'a MeasuredRun>,
+) -> History {
+    let base = held.base;
     let carried = held
         .pack
-        .as_ref()
-        .map(|pack| pack.carried_budgets())
+        .map(HistoryPack::carried_budgets)
         .unwrap_or_default();
     let ctx = Context {
         base,
-        settings,
-        saved: held.pack.as_ref().map(|pack| pack.settings()),
+        settings: held.settings,
+        saved: held.pack.map(HistoryPack::settings),
     };
     let current_error = current.and_then(|current| comparison::validate_run(&current.run).err());
     let current = current
         .filter(|_| current_error.is_none())
         .map(|run| (run, Index::new(run)));
+    for budget in current.iter().flat_map(|(run, _)| &run.run.catalog) {
+        readings
+            .entry((budget.file.as_str(), budget.id.as_str()))
+            .or_default();
+    }
     let judging = Judging {
         ctx: &ctx,
-        window: &held.runs,
+        positions: held.positions,
+        newest_catalog: held.newest_catalog.as_ref(),
         current: current.as_ref(),
         current_error: current_error.as_deref(),
     };
-    let budgets = readings(&held.runs, current.as_ref().map(|(run, _)| *run))
+    let budgets = readings
         .into_iter()
         .map(|((file, id), reads)| {
             judging.budget(
@@ -880,22 +950,21 @@ pub(crate) fn analyse_holding(
     History {
         reach: held.reach,
         commits: held
-            .runs
+            .positions
             .iter()
-            .map(|(position, _)| base.commits[*position].clone())
+            .map(|position| base.commits[*position].clone())
             .collect(),
         budgets,
         rejected,
-        settings: *settings,
-        dropped: held.pack.as_ref().and_then(|pack| pack.dropped()),
+        settings: *held.settings,
+        dropped: held.pack.and_then(HistoryPack::dropped),
     }
 }
 
 /// Each budget's reading in every run of `window`, oldest first, each run read once
-/// whatever the number of budgets; a budget only `current` catalogs has none.
-fn readings<'a>(
+/// whatever the number of budgets.
+pub(in crate::history) fn readings<'a>(
     window: &[(usize, &'a MeasuredRun)],
-    current: Option<&'a MeasuredRun>,
 ) -> BTreeMap<(&'a str, &'a str), Vec<Read<'a>>> {
     let mut readings: BTreeMap<(&str, &str), Vec<Read<'_>>> = BTreeMap::new();
     for (position, run) in window {
@@ -915,18 +984,14 @@ fn readings<'a>(
                 });
         }
     }
-    for budget in current.iter().flat_map(|run| &run.run.catalog) {
-        readings
-            .entry((budget.file.as_str(), budget.id.as_str()))
-            .or_default();
-    }
     readings
 }
 
 /// What every budget's history is worked out and its current result judged with.
 struct Judging<'a> {
     ctx: &'a Context<'a>,
-    window: &'a [(usize, &'a MeasuredRun)],
+    positions: &'a [usize],
+    newest_catalog: Option<&'a std::collections::HashSet<(&'a str, &'a str)>>,
     current: Option<&'a (&'a MeasuredRun, Index<'a>)>,
     current_error: Option<&'a str>,
 }
@@ -973,11 +1038,12 @@ impl Judging<'_> {
                 }),
             (None, None) => None,
         };
-        let newest = self.window.last();
         BudgetHistory {
             file: file.to_owned(),
             id: id.to_owned(),
-            removed: last.and_then(|last| removed(base, self.window, newest, last, file, id)),
+            removed: last.and_then(|last| {
+                removed(base, self.positions, self.newest_catalog, last, file, id)
+            }),
             limit_known_from,
             stretches,
             current,
@@ -986,28 +1052,23 @@ impl Judging<'_> {
     }
 }
 
-/// Where the newest base run, `newest`, no longer declares budget `id` of `file`, last
-/// declared at base position `last`: the first analysed run after it, and the commits since.
+/// Where the newest base run, whose catalog is `newest`, no longer declares budget `id` of
+/// `file`, last declared at base position `last`: the first analysed run after it, and the
+/// commits since.
 fn removed(
     base: &Base,
-    window: &[(usize, &MeasuredRun)],
-    newest: Option<&(usize, &MeasuredRun)>,
+    positions: &[usize],
+    newest: Option<&std::collections::HashSet<(&str, &str)>>,
     last: usize,
     file: &str,
     id: &str,
 ) -> Option<Removed> {
-    let (_, run) = newest?;
-    if run
-        .run
-        .catalog
-        .iter()
-        .any(|budget| budget.file == file && budget.id == id)
-    {
+    if newest?.contains(&(file, id)) {
         return None;
     }
     // Positions count from the newest commit, so the first run after `last` is the first
     // with a smaller position.
-    let (first, _) = window.iter().find(|(position, _)| *position < last)?;
+    let first = positions.iter().find(|position| **position < last)?;
     Some(Removed {
         at: base.commits[*first].committed_at,
         commits: between(base, Some(last), *first),
@@ -1016,22 +1077,22 @@ fn removed(
 
 /// The runs a history analyses, by base position (newest first) and oldest first, whether
 /// they reach every run handed over, and the compact history their analysis starts from.
-struct Held<'a> {
-    reach: Reach,
-    runs: Vec<(usize, &'a MeasuredRun)>,
-    pack: Option<Cow<'a, HistoryPack>>,
+pub(in crate::history) struct Windowed<'a> {
+    pub reach: Reach,
+    pub runs: Vec<(usize, &'a MeasuredRun)>,
+    pub pack: Option<Cow<'a, HistoryPack>>,
 }
 
 /// The runs a history analyses, each one left out as invalid in `rejected`. Runs older than
 /// the newest compact history's oldest are already in its carried history; where more than
 /// `most` remain, the older ones are folded into it, as a folder's are.
-fn window<'a>(
+pub(in crate::history) fn window<'a>(
     base: &Base,
     saved: &'a SavedRuns,
     current: Option<&MeasuredRun>,
     most: usize,
     rejected: &mut Vec<Rejected>,
-) -> Held<'a> {
+) -> Windowed<'a> {
     let positions: HashMap<&str, usize> = base
         .commits
         .iter()
@@ -1121,7 +1182,7 @@ fn window<'a>(
         }
         window.drain(..window.len() - most);
     }
-    Held {
+    Windowed {
         reach,
         runs: window,
         pack,
@@ -1198,7 +1259,7 @@ pub(in crate::history) struct Read<'a> {
     pub taken: Taken,
 }
 
-fn replays(before: &Taken, after: &Taken) -> bool {
+pub(in crate::history) fn replays(before: &Taken, after: &Taken) -> bool {
     match (before.measured_at, after.measured_at) {
         (Some(left), Some(right)) => left == right,
         _ => before.started_at == after.started_at && before.ended_at == after.ended_at,

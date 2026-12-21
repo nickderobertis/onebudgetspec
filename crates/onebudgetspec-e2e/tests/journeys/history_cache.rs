@@ -1,0 +1,1032 @@
+//! What the cache holds, and what filling it costs a host. `history refresh` on an empty
+//! cache lists the compact histories once and downloads the newest once, asking for no
+//! commits; a look when nothing is new hands back the revision, is answered unchanged and
+//! fetches nothing; one after a new base commit lists once and downloads one entry. Reading
+//! what is held, from the binary's process or another, and after the host has expired every
+//! entry, asks the provider nothing and gives what the entries themselves give. The derived
+//! file, missing, damaged or behind, is rebuilt with no request into the same answer, carried
+//! steps and counts of what was left out among it, and a directory the `testing` writer
+//! filled gives what one filled through the provider gives. A change asked about before its
+//! result was saved has it after the next refresh, which looks for it in one conditional
+//! listing. A configured program cache is used in place of the host directory, and a run on
+//! an empty disk beside a filled program cache downloads no entry. A repository that saves
+//! only results costs four requests to load; a provider that cannot be started is named, and a
+//! host cache that cannot be written is named by its directory. A
+//! refresh of two repositories holds each one's own history and prints each one's cost.
+
+use std::fs;
+use std::path::Path;
+
+use onebudgetspec_core::config;
+use onebudgetspec_core::history::{
+    self, AnalysisSettings, Base, HistoryPack, HistorySetup, PACK_FILE, ROLLING_FILE, RUN_FILE,
+    SavedRuns, Unit,
+};
+use onebudgetspec_core::testing::{BudgetScenario, Generated, Scenario};
+use onebudgetspec_e2e::history::{
+    CacheKind, HISTORY, Host, REPOSITORY, RESULTS, Setup, generated, pack_at, pack_lacking,
+    save_history, saved_at, unit,
+};
+use serde_json::{Value, json};
+
+use crate::common::{Run, run_in};
+
+fn refresh(setup: &Setup, args: &[&str]) -> Run {
+    let environment = setup.environment();
+    let environment: Vec<(&str, &str)> = environment
+        .iter()
+        .map(|(name, value)| (name.as_str(), value.as_str()))
+        .collect();
+    let mut all = vec!["history", "refresh"];
+    all.extend(args);
+    run_in(setup.path(), all, &environment)
+}
+
+/// What analysing the compact history saved at commit `at` itself gives.
+fn expected(history: &Generated, at: usize) -> history::History {
+    let bytes = pack_at(history, at);
+    let pack: HistoryPack = serde_json::from_slice(&bytes).expect("the pack reads");
+    let mut commits = pack.earlier();
+    commits.extend(pack.commits());
+    commits.reverse();
+    let mut saved = SavedRuns::new();
+    saved.read(format!("h{at:04}/{PACK_FILE}"), &bytes);
+    history::analyse(
+        &Base::new(pack.repository(), pack.base_ref(), commits),
+        &saved,
+        None,
+        &AnalysisSettings::default(),
+    )
+}
+
+fn requests_since(host: &Host, from: usize) -> Vec<Value> {
+    host.requests().into_iter().skip(from).collect()
+}
+
+fn ops(requests: &[Value]) -> Vec<String> {
+    requests
+        .iter()
+        .map(|request| request["op"].as_str().unwrap_or_default().to_owned())
+        .collect()
+}
+
+#[test]
+fn each_look_costs_what_the_contract_says_and_a_filled_cache_asks_nothing() {
+    let host = Host::new();
+    let history = generated(11, 40);
+    for at in 0..39 {
+        save_history(&host, &history, at);
+    }
+    let setup = Setup::new(&host, CacheKind::Host, "");
+
+    // The first load: one listing and one download, which holds every commit's details.
+    let first = refresh(&setup, &["--unit", REPOSITORY]);
+    first.expect_status(0);
+    assert!(
+        first.stdout.contains(&format!(
+            "{REPOSITORY}: 39 base run(s) held; 2 request(s), 2 charged"
+        )),
+        "{}",
+        first.stdout
+    );
+    let requests = host.requests();
+    assert_eq!(ops(&requests), ["entries", "entry"], "{requests:#?}");
+    assert_eq!(requests[0]["artifact"], HISTORY);
+    assert_eq!(requests[1]["key"], "h0038");
+    let revision = requests[0].get("revision").cloned();
+    assert!(revision.is_none(), "a first look hands back no revision");
+
+    // Nothing new: one listing, handed the revision, answered unchanged at no charge.
+    let quiet = refresh(&setup, &["--unit", REPOSITORY]);
+    quiet.expect_status(0);
+    assert!(
+        quiet.stdout.contains("1 request(s), 0 charged"),
+        "{}",
+        quiet.stdout
+    );
+    let look = requests_since(&host, 2);
+    assert_eq!(ops(&look), ["entries"]);
+    assert_eq!(look[0]["revision"], "h0038:39");
+    assert_eq!(look[0]["after"], "h0038");
+    let answered = host.log();
+    assert!(answered.iter().any(|line| line["answered"] == "entries"));
+
+    // One new base commit: one listing and one download, and no commits asked for.
+    save_history(&host, &history, 39);
+    let after_new = refresh(&setup, &["--unit", REPOSITORY]);
+    after_new.expect_status(0);
+    let since = requests_since(&host, 3);
+    assert_eq!(ops(&since), ["entries", "entry"], "{since:#?}");
+    assert_eq!(since[0]["after"], "h0038");
+    assert_eq!(since[1]["key"], "h0039");
+    assert!(
+        after_new
+            .stdout
+            .contains("40 base run(s) held; 2 request(s), 2 charged")
+    );
+    assert_eq!(
+        host.count("commits"),
+        0,
+        "a compact history holds its commits"
+    );
+
+    // A filled cache answers every query with no request, from this process and another,
+    // also once the host has expired every entry.
+    let asked = host.requests().len();
+    host.expire_everything();
+    let held = history::held(&setup.store(&host), &unit()).expect("held");
+    let again = history::held(&setup.store(&host), &unit()).expect("held again");
+    assert_eq!(
+        host.requests().len(),
+        asked,
+        "{:#?}",
+        requests_since(&host, asked)
+    );
+    assert_eq!(held, again);
+    let settings = AnalysisSettings::default();
+    assert_eq!(held.analyse(None, &settings), expected(&history, 39));
+    let shas: Vec<&str> = held
+        .commits()
+        .iter()
+        .map(|commit| commit.sha.as_str())
+        .collect();
+    let measured: Vec<&str> = history
+        .measured
+        .iter()
+        .map(|at| history.commit(*at).sha.as_str())
+        .collect();
+    assert_eq!(shas, measured);
+    let shifting = held
+        .budget("budgets.yaml", "build-seconds")
+        .expect("a budget held");
+    let measurements = held.measurements(shifting);
+    assert_eq!(measurements.len(), 40);
+    assert!(
+        measurements
+            .iter()
+            .all(|measurement| measurement.samples.is_some())
+    );
+}
+
+/// A second repository, its history answered from its own host's state.
+const GADGETS: &str = "example.test/owner/gadgets";
+
+#[test]
+fn a_refresh_of_several_repositories_holds_and_prints_each_one_s_own_history_and_cost() {
+    let host = Host::new();
+    let widgets = generated(13, 12);
+    save_history(&host, &widgets, 11);
+    let other = Host::new();
+    let mut scenario = Scenario::new(17, 5);
+    scenario.repository = GADGETS.into();
+    scenario
+        .budgets
+        .push(BudgetScenario::new("startup-ms", 30.0, 1.0));
+    let gadgets = scenario.generate();
+    save_history(&other, &gadgets, 4);
+    host.serve(GADGETS, &other);
+    let setup = Setup::new(&host, CacheKind::Host, "");
+
+    let both = refresh(&setup, &["--unit", REPOSITORY, "--unit", GADGETS]);
+    both.expect_status(0);
+    assert_eq!(
+        both.stdout,
+        format!(
+            "{REPOSITORY}: 12 base run(s) held; 2 request(s), 2 charged\n\
+             {GADGETS}: 5 base run(s) held; 2 request(s), 2 charged\n"
+        )
+    );
+    let requests = host.requests();
+    let asked: Vec<(&str, &str)> = requests
+        .iter()
+        .map(|request| {
+            (
+                request["repository"].as_str().unwrap_or_default(),
+                request["op"].as_str().unwrap_or_default(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        asked,
+        [
+            (REPOSITORY, "entries"),
+            (REPOSITORY, "entry"),
+            (GADGETS, "entries"),
+            (GADGETS, "entry"),
+        ]
+    );
+
+    // Each repository holds its own history, read with no further request.
+    let store = setup.store(&host);
+    let settings = AnalysisSettings::default();
+    for (repository, saved, at) in [(REPOSITORY, &widgets, 11), (GADGETS, &gadgets, 4)] {
+        let held = history::held(&store, &Unit::new(repository)).expect("held");
+        assert_eq!(held.commits().len(), at + 1, "{repository}");
+        assert_eq!(
+            held.analyse(None, &settings),
+            expected(saved, at),
+            "{repository}"
+        );
+    }
+    assert_ne!(
+        expected(&widgets, 11),
+        expected(&gadgets, 4),
+        "the two histories differ"
+    );
+    assert_eq!(
+        host.requests().len(),
+        4,
+        "reading what is held asks nothing"
+    );
+}
+
+/// The cache key of the derived file, as the host directory names its file.
+fn derived_file(setup: &Setup) -> std::path::PathBuf {
+    let values = setup.host_cache().join("layout-1").join("values");
+    fs::read_dir(&values)
+        .expect("the cache holds values")
+        .flatten()
+        .map(|entry| entry.path())
+        .find(|path| path.to_string_lossy().contains("derived"))
+        .expect("a derived file")
+}
+
+/// The bits of a NaN, as the derived file writes a figure.
+const NAN_BITS: u64 = 0x7ff8_0000_0000_0000;
+
+/// The derived file `current`, each time changed in one way that leaves it JSON of the
+/// right shape but not one this cache could have written: another layout, runs or budgets
+/// out of order, a run beyond the commits, a reading out of order, a limit that is not a
+/// number, a declaration of another budget, a budget with nothing declared or read, a
+/// declaration no reading uses, a reading of a declaration there is not, that
+/// ended before it started or is not a number, samples out of order, empty or not numbers,
+/// and a compact history of another repository or branch.
+fn semantic_damages(current: &Value) -> Vec<Value> {
+    let changed = |change: &dyn Fn(&mut Value)| {
+        let mut damaged = current.clone();
+        change(&mut damaged);
+        assert_ne!(&damaged, current, "the damage changes the file");
+        damaged
+    };
+    let reversed = |value: &mut Value| {
+        value.as_array_mut().expect("an array").reverse();
+    };
+    let commits = current["commits"].as_array().expect("commits").len();
+    vec![
+        changed(&|file| file["layout"] = json!(2)),
+        changed(&|file| reversed(&mut file["positions"])),
+        changed(&|file| file["positions"][0] = json!(commits)),
+        changed(&|file| reversed(&mut file["budgets"])),
+        changed(&|file| reversed(&mut file["budgets"][0]["reads"])),
+        changed(&|file| {
+            file["budgets"][0]["versions"][0]["threshold"] = json!(NAN_BITS);
+        }),
+        changed(&|file| file["budgets"][0]["versions"][0]["listed"]["id"] = json!("another")),
+        // A reading of a declaration the budget does not have.
+        changed(&|file| {
+            let versions = file["budgets"][0]["versions"]
+                .as_array()
+                .expect("versions")
+                .len();
+            file["budgets"][0]["reads"][0]["version"] = json!(versions);
+        }),
+        // A budget with no declaration and no reading, held last in file and id order: a
+        // phantom no run measured.
+        changed(&|file| {
+            file["budgets"]
+                .as_array_mut()
+                .expect("budgets")
+                .push(json!({
+                    "file": "~phantom.yaml",
+                    "id": "phantom",
+                    "versions": [],
+                    "reads": [],
+                }));
+        }),
+        // A budget's declaration no reading uses.
+        changed(&|file| {
+            let versions = file["budgets"][0]["versions"]
+                .as_array_mut()
+                .expect("versions");
+            let unused = versions[0].clone();
+            versions.push(unused);
+        }),
+        // A reading that ended before it started.
+        changed(&|file| {
+            let read = &mut file["budgets"][0]["reads"][0];
+            read["started_at"] = json!("2026-01-02T00:00:00Z");
+            read["ended_at"] = json!("2026-01-01T00:00:00Z");
+        }),
+        // A reading that is not a number.
+        changed(&|file| {
+            file["budgets"][0]["reads"][0]["reading"] = json!({"value": NAN_BITS});
+        }),
+        // Samples whose lowest is above their highest, none at all, and not a number.
+        changed(&|file| {
+            file["budgets"][0]["reads"][0]["samples"] =
+                json!([3, 2.0_f64.to_bits(), 1.0_f64.to_bits()]);
+        }),
+        changed(&|file| {
+            file["budgets"][0]["reads"][0]["samples"] =
+                json!([0, 1.0_f64.to_bits(), 2.0_f64.to_bits()]);
+        }),
+        changed(&|file| {
+            file["budgets"][0]["reads"][0]["samples"] = json!([3, 1.0_f64.to_bits(), NAN_BITS]);
+        }),
+        // The compact history it carries is of another repository, then another branch.
+        changed(&|file| {
+            assert!(file["pack"].is_object(), "it carries a compact history");
+            file["repository"] = json!("another/repository");
+        }),
+        changed(&|file| file["base_ref"] = json!("another-branch")),
+    ]
+}
+
+#[test]
+fn a_derived_file_missing_damaged_or_behind_is_rebuilt_into_the_same_answer() {
+    // 420 commits of a budget that steps every 10: its compact history carries its older
+    // steps and counts the ones it left out.
+    let host = Host::new();
+    let history = generated(5, 420);
+    save_history(&host, &history, 400);
+    let setup = Setup::new(&host, CacheKind::Host, "");
+    refresh(&setup, &["--unit", REPOSITORY]).expect_status(0);
+    let behind = fs::read(derived_file(&setup)).expect("the derived file");
+    save_history(&host, &history, 419);
+    refresh(&setup, &["--unit", REPOSITORY]).expect_status(0);
+    let store = setup.store(&host);
+    let held = history::held(&store, &unit()).expect("held");
+    let stepping = held.budget("budgets.yaml", "bundle-kib").expect("held");
+    let carried = stepping.carried.expect("its older steps are carried");
+    assert!(
+        carried.steps > 0 && !carried.left_out.is_empty(),
+        "{carried:?}"
+    );
+    let answer = held.analyse(None, &AnalysisSettings::default());
+    assert_eq!(answer, expected(&history, 419));
+
+    let asked = host.requests().len();
+    let path = derived_file(&setup);
+    let current: Value = serde_json::from_slice(&fs::read(&path).expect("read")).expect("JSON");
+    let mut damages = vec![
+        None,
+        Some(b"{\"layout\": 1, \"built".to_vec()),
+        Some(behind),
+    ];
+    // Whole JSON whose parts disagree, each read as no derived file at all.
+    for damage in semantic_damages(&current) {
+        damages.push(Some(serde_json::to_vec(&damage).expect("JSON")));
+    }
+    for damage in damages {
+        match damage {
+            None => fs::remove_file(&path).expect("removed"),
+            Some(bytes) => fs::write(&path, bytes).expect("written"),
+        }
+        let rebuilt = history::held(&store, &unit()).expect("rebuilt");
+        assert_eq!(rebuilt, held);
+        assert_eq!(rebuilt.analyse(None, &AnalysisSettings::default()), answer);
+    }
+    assert_eq!(
+        host.requests().len(),
+        asked,
+        "a rebuild asks the provider nothing"
+    );
+}
+
+#[test]
+fn a_compact_history_naming_another_branch_is_left_out_though_listed_under_the_base() {
+    let host = Host::new();
+    let history = generated(37, 12);
+    save_history(&host, &history, 10);
+    // A newer entry the host lists under the base branch, whose compact history is of
+    // another branch with commits of its own.
+    let other = generated(38, 12);
+    let mut stray: Value = serde_json::from_slice(&pack_at(&other, 11)).expect("JSON");
+    assert_eq!(stray["base_ref"], json!(history.base.base_ref));
+    stray["base_ref"] = json!("release");
+    host.save(
+        HISTORY,
+        "h0011",
+        &history.base.base_ref,
+        &other.commit(11).sha,
+        saved_at(&history, 11),
+        &[(PACK_FILE, serde_json::to_vec(&stray).expect("JSON"))],
+    );
+    let setup = Setup::new(&host, CacheKind::Host, "");
+    refresh(&setup, &["--unit", REPOSITORY]).expect_status(0);
+    let held = history::held(&setup.store(&host), &unit()).expect("held");
+    assert_eq!(held.base.base_ref, history.base.base_ref);
+    assert_eq!(held.base.commits.len(), 11, "the base branch's own commits");
+    assert_eq!(
+        held.analyse(None, &AnalysisSettings::default()),
+        expected(&history, 10)
+    );
+}
+
+#[test]
+fn a_compact_history_of_another_branch_sharing_the_base_s_commits_hides_no_base_entry() {
+    let host = Host::new();
+    let history = generated(39, 12);
+    save_history(&host, &history, 10);
+    // A newer entry listed under the base branch whose compact history names another branch
+    // yet holds the base's own commits and runs, the base entry's among them.
+    let mut stray: Value = serde_json::from_slice(&pack_at(&history, 11)).expect("JSON");
+    stray["base_ref"] = json!("release");
+    host.save(
+        HISTORY,
+        "h0011",
+        &history.base.base_ref,
+        &history.commit(11).sha,
+        saved_at(&history, 11),
+        &[(PACK_FILE, serde_json::to_vec(&stray).expect("JSON"))],
+    );
+    let setup = Setup::new(&host, CacheKind::Host, "");
+    refresh(&setup, &["--unit", REPOSITORY]).expect_status(0);
+    let held = history::held(&setup.store(&host), &unit()).expect("held");
+    assert_eq!(held.base.base_ref, history.base.base_ref);
+    assert_eq!(held.base.commits.len(), 11, "the base entry is read");
+    assert_eq!(
+        held.analyse(None, &AnalysisSettings::default()),
+        expected(&history, 10)
+    );
+}
+
+#[test]
+fn a_cache_the_testing_writer_filled_gives_what_one_the_provider_filled_gives() {
+    let history = generated(23, 90);
+    let host = Host::new();
+    host.save(
+        HISTORY,
+        "newest",
+        "main",
+        &history.commit(89).sha,
+        saved_at(&history, 89),
+        &[(PACK_FILE, history.pack().expect("packed"))],
+    );
+    let through_provider = Setup::new(&host, CacheKind::Host, "");
+    refresh(&through_provider, &["--unit", REPOSITORY]).expect_status(0);
+    let written = Setup::new(&host, CacheKind::Host, "");
+    history.write_cache(&written.host_cache()).expect("written");
+
+    let asked = host.requests().len();
+    let from_writer = history::held(&written.store(&host), &unit()).expect("held");
+    assert_eq!(
+        host.requests().len(),
+        asked,
+        "a written cache is already filled"
+    );
+    let from_provider = history::held(&through_provider.store(&host), &unit()).expect("held");
+    assert_eq!(from_writer, from_provider);
+    assert_eq!(from_writer.commits().len(), 90);
+}
+
+#[test]
+fn a_change_asked_about_before_its_result_is_found_by_a_later_refresh() {
+    let host = Host::new();
+    let history = generated(31, 12);
+    for at in 0..12 {
+        save_history(&host, &history, at);
+    }
+    let setup = Setup::new(
+        &host,
+        CacheKind::Host,
+        &format!("  - repository: {REPOSITORY}\n"),
+    );
+    refresh(&setup, &[]).expect_status(0);
+    let store = setup.store(&host);
+    let change = "c0ffee0000000000000000000000000000000001";
+
+    // Asked before CI saved it: one look at the results, and no answer kept.
+    let asked = host.requests().len();
+    let none = history::change_result(&store, &unit(), change).expect("asked");
+    assert!(none.is_none());
+    assert_eq!(ops(&requests_since(&host, asked)), ["entries"]);
+
+    // A refresh that saves nothing new still looks once more for the change.
+    let asked = host.requests().len();
+    let waiting = refresh(&setup, &[]);
+    waiting.expect_status(0);
+    assert!(
+        waiting
+            .stdout
+            .contains(&format!("still waiting for {change}")),
+        "{}",
+        waiting.stdout
+    );
+    let looks = requests_since(&host, asked);
+    assert_eq!(ops(&looks), ["entries", "entries"], "{looks:#?}");
+    assert_eq!(looks[1]["artifact"], RESULTS);
+    assert!(
+        looks[1]["revision"].is_string(),
+        "the look is conditional: {looks:#?}"
+    );
+
+    // CI saves the change's result; the next refresh, naming nothing but the repository's
+    // settings, finds it with one listing of results and one download.
+    let mut run = history.runs[11].clone();
+    run.run.head_sha = change.into();
+    run.run.base_ref = "feature".into();
+    host.save(
+        RESULTS,
+        "r-change",
+        "feature",
+        change,
+        saved_at(&history, 11),
+        &[(RUN_FILE, serde_json::to_vec(&run).expect("a run"))],
+    );
+    let asked = host.requests().len();
+    let found = refresh(&setup, &[]);
+    found.expect_status(0);
+    assert!(
+        found.stdout.contains(&format!("found results of {change}")),
+        "{}",
+        found.stdout
+    );
+    let looks = requests_since(&host, asked);
+    assert_eq!(ops(&looks), ["entries", "entries", "entry"], "{looks:#?}");
+    assert_eq!(looks[2]["key"], "r-change");
+
+    let asked = host.requests().len();
+    let result = history::change_result(&store, &unit(), change)
+        .expect("read")
+        .expect("the change's result");
+    assert_eq!(result, run);
+    assert_eq!(host.requests().len(), asked, "it is held now");
+    let quiet = refresh(&setup, &[]);
+    assert!(
+        quiet.stdout.contains("1 request(s), 0 charged"),
+        "{}",
+        quiet.stdout
+    );
+
+    // A damaged list of waiting changes, naming a blank commit or one commit twice, is read
+    // as none: no refresh waits on it or looks for one change twice.
+    let pending = pending_file(&setup);
+    for damaged in [
+        json!({"changes": ["", "  "]}),
+        json!({"changes": [change, change]}),
+    ] {
+        fs::write(&pending, damaged.to_string()).expect("written");
+        let asked = host.requests().len();
+        let quiet = refresh(&setup, &[]);
+        quiet.expect_status(0);
+        assert!(
+            !quiet.stdout.contains("waiting for") && !quiet.stdout.contains("found results"),
+            "{damaged}: {}",
+            quiet.stdout
+        );
+        assert_eq!(ops(&requests_since(&host, asked)), ["entries"], "{damaged}");
+    }
+}
+
+/// The host directory's file of the changes asked about that have no result yet.
+fn pending_file(setup: &Setup) -> std::path::PathBuf {
+    let values = setup.host_cache().join("layout-1").join("values");
+    fs::read_dir(&values)
+        .expect("the cache holds values")
+        .flatten()
+        .map(|entry| entry.path())
+        .find(|path| path.to_string_lossy().contains("pending"))
+        .expect("a list of waiting changes")
+}
+
+#[test]
+fn a_program_cache_replaces_the_host_directory_and_spares_an_empty_disk_every_download() {
+    let host = Host::new();
+    let history = generated(41, 20);
+    for at in 0..20 {
+        save_history(&host, &history, at);
+    }
+    let first = Setup::new(&host, CacheKind::Program, "");
+    refresh(&first, &["--unit", REPOSITORY]).expect_status(0);
+    assert!(
+        !first.host_cache().exists(),
+        "the host directory is not used"
+    );
+    assert!(
+        fs::read_dir(first.program_cache())
+            .expect("the program cache")
+            .count()
+            > 0,
+        "the program cache holds what was fetched"
+    );
+
+    // Another working directory on an empty disk, sharing only the program cache.
+    let second = Setup::new(&host, CacheKind::Program, "");
+    fs::remove_dir_all(second.program_cache()).ok();
+    copy(&first.program_cache(), &second.program_cache());
+    let asked = host.requests().len();
+    refresh(&second, &["--unit", REPOSITORY]).expect_status(0);
+    let looks = requests_since(&host, asked);
+    assert_eq!(ops(&looks), ["entries"], "{looks:#?}");
+    let held = history::held(&second.store(&host), &unit()).expect("held");
+    assert_eq!(held.commits().len(), 20);
+}
+
+fn copy(from: &Path, to: &Path) {
+    fs::create_dir_all(to).expect("a directory");
+    for entry in fs::read_dir(from).expect("readable").flatten() {
+        fs::copy(entry.path(), to.join(entry.file_name())).expect("copied");
+    }
+}
+
+#[test]
+fn a_repository_saving_only_results_loads_with_four_requests() {
+    let host = Host::new();
+    let history = generated(53, 25);
+    let runs: Vec<Value> = history.runs[5..]
+        .iter()
+        .map(|run| serde_json::to_value(run).expect("a run"))
+        .collect();
+    let rolling =
+        json!({"schema_version": 1, "repository": REPOSITORY, "base_ref": "main", "runs": runs});
+    host.save(
+        RESULTS,
+        "r-newest",
+        "main",
+        &history.commit(24).sha,
+        saved_at(&history, 24),
+        &[
+            (ROLLING_FILE, serde_json::to_vec(&rolling).expect("rolling")),
+            (
+                RUN_FILE,
+                serde_json::to_vec(&history.runs[24]).expect("a run"),
+            ),
+        ],
+    );
+    let mut commits = history.base.commits.clone();
+    commits.truncate(25);
+    host.set_commits(&commits);
+    let setup = Setup::new(&host, CacheKind::Host, "");
+    let loaded = refresh(&setup, &["--unit", REPOSITORY]);
+    loaded.expect_status(0);
+    let requests = host.requests();
+    assert_eq!(
+        ops(&requests),
+        ["entries", "entries", "entry", "commits"],
+        "{requests:#?}"
+    );
+    assert_eq!(requests[0]["artifact"], HISTORY);
+    assert_eq!(requests[1]["artifact"], RESULTS);
+    assert!(
+        loaded
+            .stdout
+            .contains("20 base run(s) held; 4 request(s), 4 charged"),
+        "{}",
+        loaded.stdout
+    );
+    let store = setup.store(&host);
+    let held = history::held(&store, &unit()).expect("held");
+    assert_eq!(held.reach, history::Reach::Limited);
+    assert_eq!(host.requests().len(), 4);
+
+    // Its derived file carries no compact history, and still names its repository and
+    // branch: one naming neither, or another branch, is rebuilt with no request. The file
+    // compared against is this process's own build, whose figures parse to the same bits.
+    let path = derived_file(&setup);
+    fs::remove_file(&path).expect("removed");
+    let held = history::held(&store, &unit()).expect("rebuilt");
+    let current: Value = serde_json::from_slice(&fs::read(&path).expect("read")).expect("JSON");
+    assert!(current["pack"].is_null(), "it carries no compact history");
+    for (field, value) in [
+        ("repository", ""),
+        ("repository", " "),
+        ("base_ref", ""),
+        ("base_ref", "another-branch"),
+    ] {
+        let mut damaged = current.clone();
+        damaged[field] = json!(value);
+        fs::write(&path, serde_json::to_vec(&damaged).expect("JSON")).expect("written");
+        let rebuilt = history::held(&store, &unit()).expect("rebuilt");
+        assert_eq!(rebuilt, held, "{field} {value:?}");
+        let written: Value = serde_json::from_slice(&fs::read(&path).expect("read")).expect("JSON");
+        assert_eq!(written, current, "{field} {value:?} is written again");
+    }
+    assert_eq!(
+        host.requests().len(),
+        4,
+        "a rebuild asks the provider nothing"
+    );
+}
+
+#[test]
+fn a_provider_that_cannot_be_started_is_named_with_its_setting() {
+    let host = Host::new();
+    let setup = Setup::new(&host, CacheKind::Host, "");
+    fs::write(
+        setup.path().join("onebudgetspec.yaml"),
+        "provider: [onebudgetspec-provider-that-is-not-installed]\n",
+    )
+    .expect("written");
+    let failed = refresh(&setup, &["--unit", REPOSITORY]);
+    failed.expect_status(3);
+    assert!(
+        failed
+            .stderr
+            .contains("onebudgetspec-provider-that-is-not-installed"),
+        "{}",
+        failed.stderr
+    );
+    assert!(failed.stderr.contains("`provider`"), "{}", failed.stderr);
+
+    let refused = run_in(setup.path(), ["history", "refresh", "--json"], &[]);
+    refused.expect_status(2);
+    assert!(
+        refused.stderr.contains("prints text only"),
+        "{}",
+        refused.stderr
+    );
+
+    // With no directory for the host cache in the environment, it is refused before asking.
+    let mut command = std::process::Command::new(crate::common::binary());
+    command
+        .args(["history", "refresh", "--unit", REPOSITORY])
+        .current_dir(setup.path());
+    for name in [
+        "ONEBUDGETSPEC_CACHE_DIR",
+        "XDG_CACHE_HOME",
+        "HOME",
+        "LOCALAPPDATA",
+    ] {
+        command.env_remove(name);
+    }
+    let homeless = Run::from(crate::common::output(&mut command));
+    homeless.expect_status(2);
+    let blank = refresh(&setup, &["--unit", " "]);
+    blank.expect_status(2);
+    assert!(
+        blank
+            .stderr
+            .contains("--unit: a unit names an empty repository"),
+        "{}",
+        blank.stderr
+    );
+    unreadable_cache_directory(&setup);
+    assert!(
+        homeless.stderr.contains("the host cache has no directory"),
+        "{}",
+        homeless.stderr
+    );
+}
+
+#[test]
+fn where_two_base_pushes_overlapped_one_more_download_fills_the_newest_file() {
+    let host = Host::new();
+    let history = generated(37, 20);
+    for at in 0..18 {
+        save_history(&host, &history, at);
+    }
+    let setup = Setup::new(&host, CacheKind::Host, "");
+    refresh(&setup, &["--unit", REPOSITORY]).expect_status(0);
+
+    // Commits 18 and 19 were pushed together: 19's run saved first, before 18's finished,
+    // and 18's saved last, knowing nothing of 19. The newest file lacks 19's result.
+    host.save(
+        HISTORY,
+        "h0019",
+        "main",
+        &history.commit(19).sha,
+        saved_at(&history, 19),
+        &[(PACK_FILE, pack_lacking(&history, 19, &[18]))],
+    );
+    host.save(
+        HISTORY,
+        "h0018",
+        "main",
+        &history.commit(18).sha,
+        saved_at(&history, 19),
+        &[(PACK_FILE, pack_at(&history, 18))],
+    );
+    let asked = host.requests().len();
+    let filled = refresh(&setup, &["--unit", REPOSITORY]);
+    filled.expect_status(0);
+    let since = requests_since(&host, asked);
+    assert_eq!(ops(&since), ["entries", "entry", "entry"], "{since:#?}");
+    assert_eq!(
+        (since[1]["key"].as_str(), since[2]["key"].as_str()),
+        (Some("h0018"), Some("h0019"))
+    );
+
+    let held = history::held(&setup.store(&host), &unit()).expect("held");
+    let shas: Vec<&str> = held
+        .commits()
+        .iter()
+        .map(|commit| commit.sha.as_str())
+        .collect();
+    let every: Vec<&str> = (0..20).map(|at| history.commit(at).sha.as_str()).collect();
+    assert_eq!(
+        shas, every,
+        "both commits' results are held, in branch order"
+    );
+    assert_eq!(held.base.commits[0].sha, history.commit(19).sha);
+}
+
+#[test]
+fn the_readme_s_history_settings_state_the_defaults_they_say_they_do() {
+    let readme = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../README.md"))
+        .expect("the README");
+    let section = readme
+        .split("\n## History\n")
+        .nth(1)
+        .expect("a History section");
+    let example = section
+        .split("```yaml title=\"onebudgetspec.yaml\"\n")
+        .nth(1)
+        .and_then(|rest| rest.split("\n```").next())
+        .expect("its settings example");
+    let dir = tempfile::tempdir().expect("a directory");
+    fs::write(dir.path().join("onebudgetspec.yaml"), example).expect("written");
+    let resolved = config::resolve(&config::Sources::new(dir.path())).expect("it resolves");
+    let setup = resolved.history();
+    let defaults = HistorySetup::default();
+    assert_eq!(setup.repositories, [Unit::new("github.com/owner/name")]);
+    assert_eq!(setup.provider, defaults.provider);
+    assert_eq!(setup.cache, defaults.cache);
+    assert!(
+        defaults.repositories.is_empty(),
+        "by default, the working directory's repository"
+    );
+}
+
+#[test]
+fn a_cached_entry_that_cannot_be_read_is_fetched_again_never_an_error() {
+    let host = Host::new();
+    let history = generated(43, 8);
+    for at in 0..8 {
+        save_history(&host, &history, at);
+    }
+    let setup = Setup::new(&host, CacheKind::Host, "");
+    refresh(&setup, &["--unit", REPOSITORY]).expect_status(0);
+    let store = setup.store(&host);
+    let held = history::held(&store, &unit()).expect("held");
+    let values = setup.host_cache().join("layout-1").join("values");
+    let entry = fs::read_dir(&values)
+        .expect("the cache holds values")
+        .flatten()
+        .map(|found| found.path())
+        .find(|path| path.to_string_lossy().contains("entry"))
+        .expect("an entry");
+
+    // A damaged entry is read again from the provider, once, and gives the same history:
+    // a length cut short, another magic, a file name that is not UTF-8, a file name cut
+    // short, a file's content cut short, a file no entry holds and a file named twice.
+    let whole = fs::read(&entry).expect("the entry");
+    let magic = b"onebudgetspec-entry-1\n";
+    assert!(whole.starts_with(magic), "an entry opens with its magic");
+    let length = |count: u64| count.to_le_bytes().to_vec();
+    let mut other_magic = whole.clone();
+    other_magic[0] = b'O';
+    let damages = [
+        ("a length cut short", [&magic[..], b"\x07\x00"].concat()),
+        ("another magic", other_magic),
+        (
+            "a name not UTF-8",
+            [&magic[..], &length(1), b"\xff", &length(0)].concat(),
+        ),
+        (
+            "a name cut short",
+            [&magic[..], &length(10), b"ab"].concat(),
+        ),
+        (
+            "content cut short",
+            [&magic[..], &length(1), b"a", &length(10), b"xy"].concat(),
+        ),
+        (
+            "a file no entry holds",
+            [&magic[..], &length(1), b"a", &length(0)].concat(),
+        ),
+        (
+            "a file named twice",
+            [&whole[..], &whole[magic.len()..]].concat(),
+        ),
+    ];
+    for (what, damage) in damages {
+        fs::write(&entry, &damage).expect("damaged");
+        let asked = host.count("entry");
+        assert_eq!(
+            history::held(&store, &unit()).expect("held"),
+            held,
+            "{what}"
+        );
+        assert_eq!(host.count("entry"), asked + 1, "{what}");
+        assert_eq!(history::held(&store, &unit()).expect("held"), held);
+        assert_eq!(host.count("entry"), asked + 1, "and is held again");
+    }
+}
+
+#[test]
+fn the_readme_states_the_wait_and_claim_this_library_keeps() {
+    let readme = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../README.md"))
+        .expect("the README");
+    let wait = format!(
+        "for at most {} seconds by default",
+        history::QUIET_WAIT_DEFAULT.as_secs()
+    );
+    let claim = format!("A claim lasts {} seconds", history::cache::CLAIM_SECONDS);
+    assert!(readme.contains(&wait), "the README says {wait:?}");
+    assert!(readme.contains(&claim), "the README says {claim:?}");
+}
+
+/// A cache directory named in text that is not UTF-8 is refused by name, not passed over.
+#[cfg(unix)]
+fn unreadable_cache_directory(setup: &Setup) {
+    use std::os::unix::ffi::OsStringExt as _;
+
+    let mut command = std::process::Command::new(crate::common::binary());
+    command
+        .args(["history", "refresh", "--unit", REPOSITORY])
+        .current_dir(setup.path())
+        .env(
+            "ONEBUDGETSPEC_CACHE_DIR",
+            std::ffi::OsString::from_vec(vec![b'/', 0xff, b'x']),
+        );
+    let refused = Run::from(crate::common::output(&mut command));
+    refused.expect_status(2);
+    assert!(
+        refused
+            .stderr
+            .contains("ONEBUDGETSPEC_CACHE_DIR holds text that is not UTF-8"),
+        "{}",
+        refused.stderr
+    );
+}
+
+// Windows keeps its environment as UTF-16, where no such value can be set to test with.
+#[cfg(not(unix))]
+fn unreadable_cache_directory(_: &Setup) {}
+
+/// Asserts `run` failed naming the host cache's directory as one that cannot be written,
+/// having stored nothing of what it asked for.
+fn names_the_unwritable_cache(setup: &Setup, run: &Run) {
+    run.expect_status(3);
+    let named = format!(
+        "the cache directory {} cannot be written",
+        setup.host_cache().display()
+    );
+    assert!(run.stderr.contains(&named), "{}", run.stderr);
+}
+
+#[test]
+fn a_host_cache_that_cannot_be_written_is_named_by_its_directory() {
+    let host = Host::new();
+    let history = generated(23, 6);
+    for at in 0..5 {
+        save_history(&host, &history, at);
+    }
+
+    // A directory where a claim's stamp should be: the claim cannot be recorded, and a
+    // cache that fails when asked for a claim is used without one, every answer kept.
+    let setup = Setup::new(&host, CacheKind::Host, "");
+    refresh(&setup, &["--unit", REPOSITORY]).expect_status(0);
+    let layout = fs::read_dir(setup.host_cache())
+        .expect("the host cache")
+        .next()
+        .expect("its layout's directory")
+        .expect("an entry")
+        .file_name();
+    let claims = setup.host_cache().join(&layout).join("claims");
+    let mut blocked = 0;
+    for lock in fs::read_dir(&claims).expect("the claims directory") {
+        let lock = lock.expect("an entry").path();
+        if lock
+            .extension()
+            .is_some_and(|extension| extension == "lock")
+        {
+            fs::create_dir(lock.with_extension("claim")).expect("created");
+            blocked += 1;
+        }
+    }
+    assert!(blocked > 0, "a refresh leaves its claims' lock files");
+    save_history(&host, &history, 5);
+    let before = host.requests().len();
+    let unclaimed = refresh(&setup, &["--unit", REPOSITORY]);
+    unclaimed.expect_status(0);
+    assert!(
+        unclaimed
+            .stdout
+            .contains(&format!("{REPOSITORY}: 6 base run(s) held")),
+        "{}",
+        unclaimed.stdout
+    );
+    assert_eq!(ops(&requests_since(&host, before)), ["entries", "entry"]);
+
+    // A file where the values should be: the claim is made, the answer cannot be kept.
+    let setup = Setup::new(&host, CacheKind::Host, "");
+    fs::create_dir_all(setup.host_cache().join(&layout)).expect("created");
+    fs::write(setup.host_cache().join(&layout).join("values"), "").expect("written");
+    let before = host.requests().len();
+    names_the_unwritable_cache(&setup, &refresh(&setup, &["--unit", REPOSITORY]));
+    assert_eq!(
+        ops(&requests_since(&host, before)),
+        ["entries"],
+        "it stops at the first answer it cannot keep"
+    );
+
+    // A file where the directory should be: no claim can be made in it, so the listing is
+    // asked for without one, and then cannot be kept.
+    let setup = Setup::new(&host, CacheKind::Host, "");
+    fs::write(setup.host_cache(), "not a directory").expect("written");
+    let before = host.requests().len();
+    names_the_unwritable_cache(&setup, &refresh(&setup, &["--unit", REPOSITORY]));
+    assert_eq!(ops(&requests_since(&host, before)), ["entries"]);
+}

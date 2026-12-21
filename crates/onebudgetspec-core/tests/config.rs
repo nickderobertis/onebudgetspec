@@ -326,3 +326,149 @@ fn a_shown_configuration_reads_back_only_with_agreeing_sources_and_values_in_ran
     assert!(validator.is_valid(&stated), "{stated}");
     assert!(serde_json::from_value::<config::Configuration>(stated).is_ok());
 }
+
+/// Each shown history setting the reader refuses, and why: every one the schema refuses but
+/// the last three, which no schema can state.
+fn refused_history_settings() -> Vec<(&'static str, serde_json::Value, &'static str)> {
+    vec![
+        (
+            "repositories",
+            serde_json::json!({"value": "example.test/owner/quiet", "layer": "flag", "name": "repositories"}),
+            "repositories is not a list",
+        ),
+        (
+            "repositories",
+            serde_json::json!({"value": [{"repository": " "}], "layer": "project", "name": "onebudgetspec.yaml"}),
+            "repositories names a repository that is empty",
+        ),
+        (
+            "provider",
+            serde_json::json!({"value": [], "layer": "flag", "name": "provider"}),
+            "provider names no program",
+        ),
+        (
+            "cache",
+            serde_json::json!({"value": {"from": "elsewhere"}, "layer": "user", "name": "config.yaml"}),
+            "cache is neither",
+        ),
+        (
+            "cache",
+            serde_json::json!({"value": {"from": "host"}, "layer": "flag"}),
+            "from the flag layer must name",
+        ),
+        (
+            "repositories",
+            serde_json::json!({"value": [{"repository": "example.test/owner/a", "base_ref": " "}], "layer": "flag", "name": "repositories"}),
+            "names an empty base_ref",
+        ),
+        (
+            "repositories",
+            serde_json::json!({"value": [{"repository": "example.test/owner/a", "measurements": {"from": "ci", "artifact": ""}}], "layer": "flag", "name": "repositories"}),
+            "names an empty artifact",
+        ),
+        (
+            "repositories",
+            serde_json::json!({"value": [{"repository": "example.test/owner/a", "measurements": {"from": "folder", "path": ""}}], "layer": "flag", "name": "repositories"}),
+            "names an empty folder",
+        ),
+        (
+            "repositories",
+            serde_json::json!({"value": [{"repository": "example.test/owner/a", "extra": 1}], "layer": "flag", "name": "repositories"}),
+            "repositories is not a list",
+        ),
+        (
+            "provider",
+            serde_json::json!({"value": [" ", "--flag"], "layer": "flag", "name": "provider"}),
+            "provider names no program",
+        ),
+        (
+            "cache",
+            serde_json::json!({"value": {"command": []}, "layer": "flag", "name": "cache"}),
+            "cache names no program",
+        ),
+        (
+            "cache",
+            serde_json::json!({"value": {"from": "host", "command": ["x"]}, "layer": "flag", "name": "cache"}),
+            "cache is neither",
+        ),
+        (
+            "provider",
+            serde_json::json!({"value": ["another-provider"], "layer": "default"}),
+            "provider is shown as the default but is not the default",
+        ),
+        (
+            "repositories",
+            serde_json::json!({"value": [{"repository": "example.test/owner/widgets"}], "layer": "default"}),
+            "repositories is shown as the default but is not the default",
+        ),
+        (
+            "repositories",
+            serde_json::json!({"value": [{"repository": "example.test/owner/a"}, {"repository": "example.test/owner/a"}], "layer": "flag", "name": "repositories"}),
+            "names example.test/owner/a twice",
+        ),
+    ]
+}
+
+#[test]
+fn a_shown_configuration_reads_back_where_history_comes_from_and_refuses_what_no_layer_states() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(
+        dir.path().join("onebudgetspec.yaml"),
+        "repositories:\n  - repository: example.test/owner/quiet\n    measurements: {from: folder, path: results}\ncache: {command: [my-cache, --flag]}\n",
+    )
+    .unwrap();
+    let mut sources = sources(dir.path(), &[]);
+    sources.sets = vec!["provider=[my-provider]".to_owned()];
+    let resolved = config::resolve(&sources).unwrap();
+    let shown = serde_json::to_value(&resolved).unwrap();
+    // The `config-show` schema the SDKs validate with states what the reader holds each
+    // history setting to: it accepts what is shown and refuses what is refused below.
+    let schema = serde_json::to_value(schemars::schema_for!(config::Configuration)).unwrap();
+    let validator = jsonschema::validator_for(&schema).unwrap();
+    assert!(validator.is_valid(&shown), "{shown}");
+    let read = serde_json::from_value::<config::Configuration>(shown.clone()).unwrap();
+    assert_eq!(read, resolved);
+    assert_eq!(read.history(), resolved.history());
+    assert_eq!(read.history().repositories.len(), 1);
+
+    // A document an earlier release wrote shows none of the three: each reads as its
+    // default, and is shown so again.
+    let mut earlier = shown.clone();
+    for key in ["repositories", "provider", "cache"] {
+        earlier.as_object_mut().unwrap().remove(key);
+    }
+    assert!(validator.is_valid(&earlier), "{earlier}");
+    let read = serde_json::from_value::<config::Configuration>(earlier).unwrap();
+    assert_eq!(read.history(), &history::HistorySetup::default());
+    let again = serde_json::to_value(&read).unwrap();
+    assert!(validator.is_valid(&again), "{again}");
+    assert_eq!(
+        again["repositories"],
+        serde_json::json!({"value": [], "layer": "default"})
+    );
+    assert_eq!(
+        again["provider"],
+        serde_json::json!({"value": ["onebudgetspec-provider"], "layer": "default"})
+    );
+    assert_eq!(
+        again["cache"],
+        serde_json::json!({"value": {"from": "host"}, "layer": "default"})
+    );
+
+    // Each is read as a settings file's would be, and a default holds the default value. The
+    // schema refuses every case but the last three: a default that is not the default and a
+    // repository named twice, which no schema can state.
+    let cases = refused_history_settings();
+    let beyond_the_schema = cases.len() - 3;
+    for (index, (key, setting, reason)) in cases.into_iter().enumerate() {
+        let mut stated = shown.clone();
+        stated[key] = setting;
+        assert_eq!(
+            validator.is_valid(&stated),
+            index >= beyond_the_schema,
+            "the schema and the reader disagree on {stated}"
+        );
+        let error = serde_json::from_value::<config::Configuration>(stated).unwrap_err();
+        assert!(error.to_string().contains(reason), "{key}: {error}");
+    }
+}

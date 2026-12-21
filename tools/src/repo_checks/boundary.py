@@ -3,8 +3,10 @@
 What the repository ships and documents for its users (both crates, the wheel, the npm
 launcher and carriers, both SDKs, the README, and the schema bundle the binary emits)
 names none of the stack's libraries, depends on none of them directly or transitively,
-and mentions no plans, design documents or approvals. Development tooling (this package,
-the judged lint's configuration and CI job, AGENTS.md) is outside that boundary.
+and mentions no plans, design documents or approvals. Its sources start no version control
+or host tool, `git` or `gh`, and nothing it ships names a host's API address: every such
+question goes to the configured provider program. Development tooling (this package, the
+judged lint's configuration and CI job, AGENTS.md) is outside that boundary.
 """
 
 import json
@@ -75,6 +77,29 @@ _COMMENT_DIRECTIVES = {
 }
 
 
+#: `git` or `gh` named as a program, by the suffix of a shipped source file: a string that is
+#: the name alone, or the name and its arguments, quoted as that language quotes a string
+#: (JavaScript and TypeScript also with a template literal's backticks, which elsewhere
+#: mark code in a comment).
+_QUOTED = r"""(["'])(git|gh)(?:\.exe)?(?:\1|\s)"""
+_TEMPLATED = r"""(["'`])(git|gh)(?:\.exe)?(?:\1|\s)"""
+_TOOLS = {
+    suffix: re.compile(pattern)
+    for suffixes, pattern in (
+        ((".rs", ".py", ".pyi", ".sh"), _QUOTED),
+        ((".ts", ".js", ".mjs", ".cjs"), _TEMPLATED),
+    )
+    for suffix in suffixes
+}
+#: A host's API address: GitHub's (and its Enterprise `/api/v3`), GitLab's, Bitbucket's
+#: and Azure DevOps'.
+_APIS = re.compile(
+    r"api\.github\.com|uploads\.github\.com|gitlab\.[a-z.]+/api\b|/api/v[34]\b"
+    r"|api\.bitbucket\.org|dev\.azure\.com",
+    re.IGNORECASE,
+)
+
+
 def files(root: Path = ROOT) -> Iterator[Path]:
     """Every shipped file under ``root``."""
     for entry in SHIPPED:
@@ -104,6 +129,29 @@ def scan_text(where: str, text: str) -> list[str]:
                 continue
             findings.append(f"{where}:{number}: names {match.group(0)}")
         findings.extend(f"{where}:{number}: mentions {m.group(0)}" for m in _TOPICS.finditer(line))
+    return findings
+
+
+def scan_hosts(where: str, text: str) -> list[str]:
+    """One finding per line that quotes a version control or host tool, or names an API.
+
+    A source file is scanned for `git` or `gh` quoted as a program name, wherever it stands:
+    starting either needs that string, so the scan refuses the string itself rather than
+    telling a start from a comment or data. Anything shipped is scanned for a host's API
+    address. ``where`` is the file's path; its suffix decides whether it is source.
+    """
+    tools = _TOOLS.get(Path(where).suffix)
+    findings = []
+    for number, line in enumerate(text.splitlines(), 1):
+        if tools:
+            findings.extend(
+                f"{where}:{number}: quotes the program name {match.group(2)}"
+                for match in tools.finditer(line)
+            )
+        findings.extend(
+            f"{where}:{number}: names the host API address {match.group(0)}"
+            for match in _APIS.finditer(line)
+        )
     return findings
 
 
@@ -169,7 +217,9 @@ def scan(root: Path = ROOT, schema: str | None = None) -> list[str]:
             text = path.read_text()
         except UnicodeDecodeError:
             continue
-        findings.extend(scan_text(path.relative_to(root).as_posix(), text))
+        where = path.relative_to(root).as_posix()
+        findings.extend(scan_text(where, text))
+        findings.extend(scan_hosts(where, text))
     if schema is not None:
         findings.extend(scan_text("onebudgetspec schema", schema))
     for lockfile, names in (
