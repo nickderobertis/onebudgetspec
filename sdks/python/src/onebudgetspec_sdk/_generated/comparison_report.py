@@ -11,6 +11,7 @@ from typing_extensions import TypeAliasType
 
 from .budget_run import BudgetRun
 from .check_report import Direction, Verdict
+from .config_show import Analysis
 
 
 class Commit(BaseModel):
@@ -41,12 +42,6 @@ class Commit(BaseModel):
     """
     Where its host shows it, when it has one.
     """
-
-
-Layer = TypeAliasType("Layer", Literal["flag", "environment", "project", "user", "default"])
-"""
-Where a setting's value came from.
-"""
 
 
 class Level(BaseModel):
@@ -125,30 +120,6 @@ Remeasure = TypeAliasType("Remeasure", Literal["unit", "direction", "measure", "
 """
 What a change of what is measured changed.
 """
-
-
-class Setting(BaseModel):
-    """
-    A resolved number: its value, its layer, and the flag's path, the variable or the file's
-    name that stated it.
-    """
-
-    model_config = ConfigDict(
-        extra="forbid",
-    )
-    layer: Layer
-    """
-    The layer it came from.
-    """
-    name: str | None = None
-    """
-    The flag's path, the variable or the file's name, never a directory; absent for a
-    default.
-    """
-    value: float
-    """
-    The value in force.
-    """
 
 
 class Span(BaseModel):
@@ -308,29 +279,6 @@ class ComparisonRow(BaseModel):
     """
 
 
-class CountSetting(BaseModel):
-    """
-    A resolved count: its value, its layer, and what stated it, as a `Setting` holds them.
-    """
-
-    model_config = ConfigDict(
-        extra="forbid",
-    )
-    layer: Layer
-    """
-    The layer it came from.
-    """
-    name: str | None = None
-    """
-    The flag's path, the variable or the file's name, never a directory; absent for a
-    default.
-    """
-    value: int = Field(..., ge=0)
-    """
-    The value in force.
-    """
-
-
 class Regression(BaseModel):
     """
     A regression: a time its budget was worse than its normal level by a substantial
@@ -455,41 +403,6 @@ class RemovedBudget(BaseModel):
     regression: Regression
     """
     The regression open on the base.
-    """
-
-
-class Analysis(BaseModel):
-    """
-    The `analysis` section, resolved: the numbers history is judged by. Read back only with
-    every value in its key's range.
-    """
-
-    model_config = ConfigDict(
-        extra="forbid",
-    )
-    confidence: Setting
-    """
-    The confidence of the expected range; between 0 and 1. Moves no rank.
-    """
-    min_measurements: CountSetting
-    """
-    Distinct measurements before a budget has a baseline; at least 2. Can move a rank,
-    by where a step is found.
-    """
-    min_measurements_after: CountSetting
-    """
-    Distinct measurements on the new side of a shift; at least 2. Can move a rank, by
-    where a step is found.
-    """
-    min_noise_ratio: Setting
-    """
-    The smallest shift, in multiples of noise; above 0. Can move a rank, by where a step
-    is found.
-    """
-    noise_floor_percent: Setting
-    """
-    The least noise, as a percentage of the mean; above 0. Can move a rank: it divides
-    the change of a budget at the floor.
     """
 
 

@@ -23,6 +23,13 @@ from onebudgetspec_sdk import (
     check_subjects,
     compare,
     config_show,
+    history_budget,
+    history_change,
+    history_export,
+    history_list,
+    history_refresh,
+    history_shifts,
+    history_tree,
     list_budgets,
     record,
     render_markdown,
@@ -332,6 +339,30 @@ def test_every_call_passes_its_config_and_set_to_the_binary(work: Path, built_bi
         ),
         "render_markdown": lambda config, set: render_markdown(
             "saved.json", cwd=work, config=config, set=set, binary=built_binary
+        ),
+        "config_show(unit)": lambda config, set: config_show(
+            cwd=work, unit="example.test/o/r", config=config, set=set, binary=built_binary
+        ),
+        "history_list": lambda config, set: history_list(
+            work, config=config, set=set, binary=built_binary
+        ),
+        "history_tree": lambda config, set: history_tree(
+            work, unit="example.test/o/r", config=config, set=set, binary=built_binary
+        ),
+        "history_budget": lambda config, set: history_budget(
+            "b", work, unit="example.test/o/r", config=config, set=set, binary=built_binary
+        ),
+        "history_shifts": lambda config, set: history_shifts(
+            work, config=config, set=set, binary=built_binary
+        ),
+        "history_change": lambda config, set: history_change(
+            "pull/1", work, unit="example.test/o/r", config=config, set=set, binary=built_binary
+        ),
+        "history_refresh": lambda config, set: history_refresh(
+            work, config=config, set=set, binary=built_binary
+        ),
+        "history_export": lambda config, set: history_export(
+            "out", work, config=config, set=set, binary=built_binary
         ),
     }
     for name, call in calls.items():
