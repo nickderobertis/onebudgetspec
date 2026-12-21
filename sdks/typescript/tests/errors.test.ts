@@ -205,10 +205,14 @@ test.each<[string, Record<string, string>, Record<string, string>, string]>([
  * written raw as `step`. */
 function budgetWithStep(step: string): string {
   const path = join(ROOT, "conformance", "history", "answers", "budget.json");
-  const answer = JSON.parse(readFileSync(path, "utf8")) as { points: { step: unknown }[] };
-  const [first] = answer.points;
-  if (first === undefined) throw new Error("the shared budget answer has no point");
-  first.step = "STEP";
+  const answer: unknown = JSON.parse(readFileSync(path, "utf8"));
+  const points =
+    typeof answer === "object" && answer !== null && "points" in answer ? answer.points : undefined;
+  const first: unknown = Array.isArray(points) ? points[0] : undefined;
+  if (typeof first !== "object" || first === null || Array.isArray(first)) {
+    throw new Error("the shared budget answer holds no point to write a step into");
+  }
+  (first as Record<string, unknown>).step = "STEP";
   return `${JSON.stringify(answer).replace('"STEP"', step)}\n`;
 }
 

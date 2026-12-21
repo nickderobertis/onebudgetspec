@@ -95,31 +95,68 @@ const TYPED: Record<string, Record<string, true>> = {
   record,
   configShow,
 };
-const history = { cwd: true, binary: true, config: true, set: true, refresh: true } as const;
-const window = { since: true, until: true } as const;
-const page = { states: true, sort: true, limit: true, cursor: true } as const;
+// Written out key by key: a spread's extra keys would escape the excess-property check.
 const historyList: Keys<HistoryListOptions> = {
-  ...history,
-  ...window,
-  ...page,
+  cwd: true,
+  binary: true,
+  config: true,
+  set: true,
+  refresh: true,
+  since: true,
+  until: true,
+  states: true,
+  sort: true,
+  limit: true,
+  cursor: true,
   units: true,
   path: true,
   labels: true,
   search: true,
 };
 const historyTree: Keys<HistoryTreeOptions> = {
-  ...history,
-  ...window,
+  cwd: true,
+  binary: true,
+  config: true,
+  set: true,
+  refresh: true,
+  since: true,
+  until: true,
   unit: true,
   path: true,
   labels: true,
   search: true,
 };
-const historyBudget: Keys<HistoryBudgetOptions> = { ...history, ...window, unit: true, file: true };
-const historyShifts: Keys<HistoryShiftsOptions> = { ...history, ...window, units: true };
+const historyBudget: Keys<HistoryBudgetOptions> = {
+  cwd: true,
+  binary: true,
+  config: true,
+  set: true,
+  refresh: true,
+  since: true,
+  until: true,
+  unit: true,
+  file: true,
+};
+const historyShifts: Keys<HistoryShiftsOptions> = {
+  cwd: true,
+  binary: true,
+  config: true,
+  set: true,
+  refresh: true,
+  since: true,
+  until: true,
+  units: true,
+};
 const historyChange: Keys<HistoryChangeOptions> = {
-  ...history,
-  ...page,
+  cwd: true,
+  binary: true,
+  config: true,
+  set: true,
+  refresh: true,
+  states: true,
+  sort: true,
+  limit: true,
+  cursor: true,
   unit: true,
   head: true,
   commit: true,
@@ -133,7 +170,11 @@ const historyRefresh: Keys<HistoryRefreshOptions> = {
   units: true,
 };
 const historyExport: Keys<HistoryExportOptions> = {
-  ...history,
+  cwd: true,
+  binary: true,
+  config: true,
+  set: true,
+  refresh: true,
   out: true,
   units: true,
   changes: true,
@@ -147,21 +188,36 @@ const HISTORY: Record<string, Record<string, true>> = {
   historyRefresh,
   historyExport,
 };
-const STATED_ONCE = ["binary", "config", "set"];
-const STATED_BESIDE: Record<string, string[]> = { check: ["saveResults"] };
+
+/** The first groups `pattern` captures in `text`, failing the test when the prose is gone. */
+function stated(text: string, pattern: RegExp): string[] {
+  const found = pattern.exec(text);
+  expect(found, `the README states ${pattern}`).not.toBeNull();
+  return (found ?? []).slice(1).map((group) => group ?? "");
+}
 
 test("every TypeScript call the README lists names its options type's every key", () => {
   const row = readFileSync(join(ROOT, "README.md"), "utf8")
     .split("\n")
     .find((line) => line.startsWith("| Calls |"));
   const typescript = row?.split(" | ")[3] ?? "";
+  const [config, set, beside, besideKey] = stated(
+    typescript,
+    /each also taking `(\w+)` and `(\w+)`, and `(\w+)` `(\w+)`/,
+  );
+  const binaryRow = readFileSync(join(ROOT, "README.md"), "utf8")
+    .split("\n")
+    .find((line) => line.startsWith("| Binary |"));
+  const [binary] = stated(binaryRow?.split(" | ")[3] ?? "", /^the `(\w+)` option/);
+  const statedOnce = [binary, config, set];
+  const statedBeside: Record<string, string[]> = { [beside ?? ""]: [besideKey ?? ""] };
   const listed = [...typescript.matchAll(/`(\w+)\(\{([^})]*)\}\)`/g)].map(
     ([, name, keys]) => [name ?? "", (keys ?? "").split(",").map((key) => key.trim())] as const,
   );
   expect(listed.map(([name]) => name).toSorted()).toEqual(Object.keys(TYPED).toSorted());
   for (const [name, keys] of listed) {
-    const stated = [...keys, ...STATED_ONCE, ...(STATED_BESIDE[name] ?? [])].toSorted();
-    expect({ name, keys: stated }).toEqual({
+    const all = [...keys, ...statedOnce, ...(statedBeside[name] ?? [])].toSorted();
+    expect({ name, keys: all }).toEqual({
       name,
       keys: Object.keys(TYPED[name] ?? {}).toSorted(),
     });
@@ -175,16 +231,20 @@ test("every call this SDK's README lists names its options type's every key", ()
   );
   const typed = { ...TYPED, ...HISTORY };
   expect(listed.map(([name]) => name).toSorted()).toEqual(Object.keys(typed).toSorted());
+  const [config, set] = stated(readme, /Every call above also takes `(\w+)` \([^)]*\) and `(\w+)`/);
+  const [binary] = stated(readme, /the `(\w+)` option every call takes/);
   // The one history call the README says takes no `refresh`, which its type lacks too.
-  const without = /takes `cwd` and `refresh` \(look for newer results\s+first; not `(\w+)`/.exec(
+  const [cwd, refresh, without] = stated(
     readme,
-  )?.[1];
+    /Each also takes `(\w+)` and `(\w+)` \(look for newer results\s+first; not `(\w+)`/,
+  );
   expect(without).toBe("historyRefresh");
-  expect(Object.keys(historyRefresh)).not.toContain("refresh");
+  expect(Object.keys(historyRefresh)).not.toContain(refresh);
   for (const [name, keys] of listed) {
-    const asked = name.startsWith("history") ? ["cwd"] : [];
-    const refresh = name.startsWith("history") && name !== without ? ["refresh"] : [];
-    expect({ name, keys: [...keys, ...STATED_ONCE, ...asked, ...refresh].toSorted() }).toEqual({
+    const history = name.startsWith("history") ? [cwd ?? ""] : [];
+    const refreshed = name.startsWith("history") && name !== without ? [refresh ?? ""] : [];
+    const all = [...keys, binary ?? "", config ?? "", set ?? "", ...history, ...refreshed];
+    expect({ name, keys: all.toSorted() }).toEqual({
       name,
       keys: Object.keys(typed[name] ?? {}).toSorted(),
     });
