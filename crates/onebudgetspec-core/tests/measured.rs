@@ -8,7 +8,7 @@ use onebudgetspec_core::measured::{
     BudgetExtras, Extras, Figure, FiguresDocument, Link, MeasuredList, MeasuredReport, MeasuredRun,
     SavedAnalysis, read_figures,
 };
-use onebudgetspec_core::{CheckReport, ListReport, load};
+use onebudgetspec_core::{Budget, BudgetsFile, CheckReport, ListReport, load};
 use serde_json::{Value, json};
 
 #[test]
@@ -360,6 +360,54 @@ fn recording_refuses_an_unknown_budget_and_a_non_finite_sample() {
     assert!(error.reason.contains("no selected budget"), "{error}");
     let report = selected.record_measured(&[]).unwrap();
     assert!(report.report.results.is_empty());
+}
+
+/// Today's `Budget` and `BudgetsFile`, deserialized directly rather than through `load`,
+/// read a budget carrying `commit_related` and `link` as the budget without them, and still
+/// refuse any other unknown member and an addition of the wrong shape.
+#[test]
+fn today_s_budget_and_budgets_file_read_the_additions_and_leave_them_out() {
+    let plain = json!({
+        "id": "p95", "measure": "reported", "command": ["node", "p95.js"], "unit": "ms",
+        "direction": "max", "threshold": 15.0,
+    });
+    let mut added = plain.clone();
+    added["commit_related"] = json!(false);
+    added["link"] = json!({"url": "https://dash.example.test/p95", "label": "Dashboard"});
+    let budget: Budget = serde_json::from_value(plain.clone()).unwrap();
+    assert_eq!(
+        serde_json::from_value::<Budget>(added.clone()).unwrap(),
+        budget
+    );
+    let file = |budget: &Value| json!({"schema_version": 1, "budgets": [budget]});
+    let today: BudgetsFile = serde_json::from_value(file(&plain)).unwrap();
+    assert_eq!(today.budgets, vec![budget]);
+    assert_eq!(
+        serde_json::from_value::<BudgetsFile>(file(&added)).unwrap(),
+        today
+    );
+    // The same as YAML, the form a budgets file is written in.
+    let yaml = "schema_version: 1\nbudgets:\n  - id: p95\n    measure: reported\n    \
+        command: [node, p95.js]\n    unit: ms\n    direction: max\n    threshold: 15\n    \
+        commit_related: false\n    link: {url: \"https://dash.example.test/p95\", label: Dashboard}\n";
+    assert_eq!(serde_saphyr::from_str::<BudgetsFile>(yaml).unwrap(), today);
+    for (key, value) in [
+        ("owner", json!("me")),
+        ("commit_related", json!("no")),
+        ("link", json!("https://dash.example.test/p95")),
+        (
+            "link",
+            json!({"url": "https://dash.example.test/p95", "label": "D", "extra": 1}),
+        ),
+    ] {
+        let mut refused = plain.clone();
+        refused[key] = value;
+        let error = serde_json::from_value::<Budget>(refused.clone()).unwrap_err();
+        if key == "owner" {
+            assert!(error.to_string().contains("owner"), "{error}");
+        }
+        assert!(serde_json::from_value::<BudgetsFile>(file(&refused)).is_err());
+    }
 }
 
 /// The generated Python model dumps an absent addition as `null`; reading it back is reading
