@@ -981,10 +981,10 @@ struct ModelRun {
 #[derive(Debug, Clone)]
 struct ModelResult {
     budget: usize,
-    value: Option<f64>,
+    /// Its value, or why it gave none where it said.
+    reading: Result<f64, Option<String>>,
     start: i64,
     length: i64,
-    error: Option<String>,
     samples: Vec<f64>,
     measured_at: Option<DateTime<Utc>>,
     link: Option<Link>,
@@ -1103,10 +1103,11 @@ impl Model {
                     let extra = result.extra.clone().unwrap_or_default();
                     ModelResult {
                         budget: result.budget,
-                        value: result.value,
+                        reading: result
+                            .value
+                            .ok_or_else(|| extra.error.map(|reason| wire.reasons[reason].clone())),
                         start: result.start,
                         length: result.length,
-                        error: extra.error.map(|reason| wire.reasons[reason].clone()),
                         samples: extra.samples,
                         measured_at: extra.measured_at,
                         link: extra.link.map(|link| wire.links[link].clone()),
@@ -1346,12 +1347,10 @@ impl Model {
         let reading = match (gap, result) {
             (Some(gap), _) => Err(run.unavailable[gap].1.clone()),
             (None, None) => Err("measurement absent or incomplete".to_owned()),
-            (None, Some(result)) => result.value.ok_or_else(|| {
-                result
-                    .error
-                    .clone()
-                    .unwrap_or_else(|| "measurement error".to_owned())
-            }),
+            (None, Some(result)) => result
+                .reading
+                .clone()
+                .map_err(|reason| reason.unwrap_or_else(|| "measurement error".to_owned())),
         };
         // A held result's times are in range: a file's were checked as it was read, and a
         // run's were taken from its own times.
@@ -1530,8 +1529,10 @@ impl Model {
                     };
                     let extra = ExtraWire {
                         error: result
-                            .error
-                            .as_deref()
+                            .reading
+                            .as_ref()
+                            .err()
+                            .and_then(Option::as_deref)
                             .map(|text| reason(text, &mut reasons)),
                         samples: result.samples.clone(),
                         measured_at: result.measured_at,
@@ -1539,7 +1540,7 @@ impl Model {
                     };
                     ResultWire {
                         budget: result.budget,
-                        value: result.value,
+                        value: result.reading.as_ref().ok().copied(),
                         start: result.start,
                         length: result.length,
                         extra: (!extra.is_empty()).then_some(extra),
@@ -1675,14 +1676,9 @@ fn model_results(
                 .flatten();
             Ok(ModelResult {
                 budget: place[&(result.file.as_str(), result.id.as_str())],
-                value,
+                reading: value.ok_or_else(|| result.error.clone()),
                 start: nanoseconds(result.started_at, done)?,
                 length: nanoseconds(result.started_at, result.ended_at)?,
-                error: if value.is_none() {
-                    result.error.clone()
-                } else {
-                    None
-                },
                 samples: extras.samples,
                 measured_at: extras.measured_at,
                 link: extras.link,
