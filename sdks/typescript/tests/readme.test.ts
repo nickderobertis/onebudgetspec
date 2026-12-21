@@ -189,7 +189,8 @@ const HISTORY: Record<string, Record<string, true>> = {
   historyExport,
 };
 
-/** The first groups `pattern` captures in `text`, failing the test when the prose is gone. */
+/** What the README's prose says, so an exception the checks below allow is one the README
+ * documents, and dropping that sentence fails them. */
 function stated(text: string, pattern: RegExp): string[] {
   const found = pattern.exec(text);
   expect(found, `the README states ${pattern}`).not.toBeNull();

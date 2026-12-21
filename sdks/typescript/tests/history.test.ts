@@ -9,6 +9,7 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  renameSync,
   rmSync,
   statSync,
   writeFileSync,
@@ -541,6 +542,27 @@ test("arguments the binary could not read as given are refused before it runs", 
       /changes\[0\]/,
     ],
     [
+      () => historyExport({ ...options, out: "o", changes: loose([WIDGETS]) }),
+      TypeError,
+      /changes\[0\]/,
+    ],
+    [
+      () => historyExport({ ...options, out: "o", changes: loose([[WIDGETS, 7]]) }),
+      TypeError,
+      /changes\[0\]/,
+    ],
+    // A hole in either list is read as `undefined`, never skipped.
+    [
+      () => historyExport({ ...options, out: "o", changes: loose([, [WIDGETS, "pull/7"]]) }),
+      TypeError,
+      /changes\[0\]/,
+    ],
+    [
+      () => historyExport({ ...options, out: "o", changes: loose([[WIDGETS, , "abc"]]) }),
+      TypeError,
+      /changes\[0\]/,
+    ],
+    [
       () => historyExport({ ...options, out: "o", changes: [[WIDGETS, "a:b"]] }),
       TypeError,
       /without a colon/,
@@ -562,6 +584,25 @@ test("arguments the binary could not read as given are refused before it runs", 
     expect(thrown).toBeInstanceOf(kind);
     expect(String(thrown)).toMatch(message);
   }
+});
+
+test("a history question and a refresh read the settings file and settings they are given", async () => {
+  const reader = fixtureReader();
+  const named = join(reader.cwd, "named.yaml");
+  renameSync(join(reader.cwd, "onebudgetspec.yaml"), named);
+  const listed = await historyList({ ...reader.options, ...WINDOW, config: named });
+  expect(listed.units.map(({ unit }) => unit).toSorted()).toEqual([GADGETS, WIDGETS]);
+  const refreshed = await historyRefresh({ ...reader.options, config: named, units: [WIDGETS] });
+  expect(refreshed).toContain(WIDGETS);
+  const missing = join(reader.cwd, "no-such-provider.mjs");
+  await expect(
+    historyRefresh({
+      ...reader.options,
+      config: named,
+      set: { provider: ["node", missing] },
+      units: [WIDGETS],
+    }),
+  ).rejects.toThrow(/provider/);
 });
 
 test("a run report gave, recorded in a folder, is read back with its value, time, link and samples", async () => {

@@ -931,7 +931,6 @@ function pageFlags(options: HistoryPageOptions): string[] {
   ];
 }
 
-/** `value`, which must be a non-empty string: a repository, a budget's id or a reference. */
 function requiredString(name: string, value: string): string {
   if (typeof value !== "string" || value === "") {
     throw new TypeError(`${name} must be a non-empty string, not ${JSON.stringify(value)}`);

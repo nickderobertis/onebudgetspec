@@ -185,10 +185,17 @@ fn answer(mut stream: TcpStream, root: &Path) {
         .nth(1)
         .unwrap_or("/")
         .trim_start_matches('/');
-    // Only a file under the root is served: a path leaving it is not found.
-    let inside = path
-        .split('/')
-        .all(|part| !part.is_empty() && part != "." && part != ".." && !part.contains('\\'));
+    // Only a file under the root is served: a path leaving it is not found. A drive prefix
+    // such as `C:` would make Windows' `join` discard the root, so no part may hold a colon.
+    let inside = path.split('/').all(|part| {
+        !part.is_empty()
+            && part != "."
+            && part != ".."
+            && !part.contains('\\')
+            && !part.contains(':')
+    }) && Path::new(path)
+        .components()
+        .all(|part| matches!(part, std::path::Component::Normal(_)));
     let read = if inside {
         std::fs::read(root.join(path))
     } else {
@@ -209,16 +216,48 @@ fn answer(mut stream: TcpStream, root: &Path) {
     let _ = stream.write_all(&reply);
 }
 
-/// A plain GET of `path` from `address`: its body, as JSON.
-fn get(address: &str, path: &str) -> Value {
+/// A plain GET of `path` from `address`: its head and its body.
+fn fetch(address: &str, path: &str) -> (String, String) {
     let mut stream = TcpStream::connect(address).expect("connected");
     write!(stream, "GET /{path} HTTP/1.0\r\nHost: {address}\r\n\r\n").expect("asked");
     let mut response = Vec::new();
     stream.read_to_end(&mut response).expect("answered");
     let text = String::from_utf8(response).expect("UTF-8");
     let (head, body) = text.split_once("\r\n\r\n").expect("a head and a body");
+    (head.to_owned(), body.to_owned())
+}
+
+/// A plain GET of `path` from `address`: its body, as JSON.
+fn get(address: &str, path: &str) -> Value {
+    let (head, body) = fetch(address, path);
     assert!(head.starts_with("HTTP/1.0 200"), "{path}: {head}");
-    serde_json::from_str(body).expect("JSON")
+    serde_json::from_str(&body).expect("JSON")
+}
+
+/// The files are read over the server only under the directory it serves, so a page the
+/// export did not write is never answered from elsewhere on the host.
+#[test]
+fn the_server_answers_nothing_outside_the_export() {
+    let dir = tempfile::tempdir().expect("a directory");
+    let out = dir.path().join("out");
+    std::fs::create_dir_all(&out).expect("a directory");
+    std::fs::write(out.join("index.json"), "{}").expect("written");
+    std::fs::write(dir.path().join("outside.json"), "{}").expect("written");
+    let address = serve(out);
+    assert_eq!(get(&address, "index.json"), json!({}));
+    let outside = dir.path().join("outside.json");
+    let outside = outside.to_string_lossy().replace('\\', "/");
+    for path in [
+        "../outside.json",
+        "./index.json",
+        "a//index.json",
+        "..\\outside.json",
+        "C:/Windows/win.ini",
+        outside.trim_start_matches('/'),
+    ] {
+        let (head, _) = fetch(&address, path);
+        assert!(head.starts_with("HTTP/1.0 404"), "{path}: {head}");
+    }
 }
 
 fn steady(value: Value) -> Value {
