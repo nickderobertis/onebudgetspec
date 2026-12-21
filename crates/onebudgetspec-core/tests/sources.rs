@@ -1558,13 +1558,25 @@ fn a_stored_listing_summary_or_derived_file_that_reads_but_does_not_hold_togethe
         derived["run_urls"][0] = serde_json::json!(" ");
     });
     assert_eq!(history::held(&store, &unit).unwrap(), held);
-    assert_eq!(memory.value(derived_key), derived, "a blank address rebuilt");
+    assert_eq!(
+        memory.value(derived_key),
+        derived,
+        "a blank address rebuilt"
+    );
     memory.alter_derived(derived_key, |derived| {
         derived["newest"]["run_id"] = serde_json::json!("");
     });
     assert_eq!(history::held(&store, &unit).unwrap(), held);
-    assert_eq!(memory.value(derived_key), derived, "a blank newest id rebuilt");
-    assert_eq!(store.spent().since(spent).requests(), 1, "the refresh alone");
+    assert_eq!(
+        memory.value(derived_key),
+        derived,
+        "a blank newest id rebuilt"
+    );
+    assert_eq!(
+        store.spent().since(spent).requests(),
+        1,
+        "the refresh alone"
+    );
 
     // A listing naming an entry with no key is listed again, whole, and the entry held is not
     // downloaded again.

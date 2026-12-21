@@ -1267,41 +1267,21 @@ fn a_pending_or_unmeasured_change_has_its_result_after_a_refresh_that_follows_it
         .json()
     };
     assert_eq!(ask_change()["state"], "pending");
-    let saved: Value = serde_json::from_slice(
-        &fs::read(
-            fixture
-                .host()
-                .join("widgets/files/results-pull-7")
-                .join(RUN_FILE),
-        )
-        .expect("the pull request's result"),
-    )
-    .expect("JSON");
     // Its first result measured nothing.
-    let mut failed = saved.clone();
-    failed["head_sha"] = json!(head);
-    failed["run_id"] = json!("pull-5-first");
-    failed["attempt"] = json!(1);
-    for result in failed["results"]["results"]
-        .as_array_mut()
-        .expect("results")
-    {
-        result["actual"] = Value::Null;
-        result["headroom"] = Value::Null;
-        result["headroom_percent"] = Value::Null;
-        result["verdict"] = json!("error");
-        result["error"] = json!("the runner was lost");
-    }
-    save_result(&fixture, "results-pull-5-first", &failed);
+    save_result(
+        &fixture,
+        "results-pull-5-first",
+        &pull_result(&fixture, head, "pull-5-first", false),
+    );
     assert_eq!(ask_change()["state"], "pending", "not before a refresh");
     ask_fixture(&fixture, &["history", "refresh"]);
     assert_eq!(ask_change()["state"], "unmeasured");
     // A second attempt measured it.
-    let mut measured = saved;
-    measured["head_sha"] = json!(head);
-    measured["run_id"] = json!("pull-5-second");
-    measured["attempt"] = json!(2);
-    save_result(&fixture, "results-pull-5-second", &measured);
+    save_result(
+        &fixture,
+        "results-pull-5-second",
+        &pull_result(&fixture, head, "pull-5-second", true),
+    );
     assert_eq!(ask_change()["state"], "unmeasured", "not before a refresh");
     ask_fixture(&fixture, &["history", "refresh"]);
     let answered = ask_change();
@@ -1317,4 +1297,70 @@ fn a_pending_or_unmeasured_change_has_its_result_after_a_refresh_that_follows_it
         answered["rows"], pulled["rows"],
         "the same result judged alike"
     );
+}
+
+/// A change whose first result, already saved when it is first asked about on an empty
+/// cache, measured nothing is looked for again by the refresh after its retry, with no
+/// question asked between them.
+#[test]
+fn a_change_first_asked_about_once_its_unmeasured_result_is_saved_has_its_retry_after_a_refresh() {
+    use onebudgetspec_e2e::history::{FixtureReader, WIDGETS};
+    let fixture = FixtureReader::new();
+    let head = "9999999999999999999999999999999999999999";
+    save_result(
+        &fixture,
+        "results-pull-9-first",
+        &pull_result(&fixture, head, "pull-9-first", false),
+    );
+    let ask_change = || {
+        ask_fixture(
+            &fixture,
+            &[
+                "history", "change", "pull/9", "--unit", WIDGETS, "--head", head, "--json",
+            ],
+        )
+        .json()
+    };
+    assert_eq!(ask_change()["state"], "unmeasured");
+    save_result(
+        &fixture,
+        "results-pull-9-second",
+        &pull_result(&fixture, head, "pull-9-second", true),
+    );
+    ask_fixture(&fixture, &["history", "refresh"]);
+    let answered = ask_change();
+    assert_eq!(answered["state"], "measured", "{answered}");
+}
+
+/// The fixture's saved pull request result, as the result of a run `run_id` at `head`,
+/// measuring each budget as it did when `measured`, else losing its runner before any.
+fn pull_result(
+    fixture: &onebudgetspec_e2e::history::FixtureReader,
+    head: &str,
+    run_id: &str,
+    measured: bool,
+) -> Value {
+    let mut run: Value = serde_json::from_slice(
+        &fs::read(
+            fixture
+                .host()
+                .join("widgets/files/results-pull-7")
+                .join(RUN_FILE),
+        )
+        .expect("the pull request's result"),
+    )
+    .expect("JSON");
+    run["head_sha"] = json!(head);
+    run["run_id"] = json!(run_id);
+    run["attempt"] = json!(if measured { 2 } else { 1 });
+    if !measured {
+        for result in run["results"]["results"].as_array_mut().expect("results") {
+            result["actual"] = Value::Null;
+            result["headroom"] = Value::Null;
+            result["headroom_percent"] = Value::Null;
+            result["verdict"] = json!("error");
+            result["error"] = json!("the runner was lost");
+        }
+    }
+    run
 }

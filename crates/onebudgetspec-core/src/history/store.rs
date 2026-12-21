@@ -335,16 +335,15 @@ pub fn held_change_result(
         if let Some(entry) = run_entry(&listing, head_sha) {
             let bundle = reader.whole(&entry.key, reader.entry(&entry.key)?)?;
             let run = reader.run_of(&entry.key, head_sha, &bundle)?;
-            if !measured_anything(&run) {
-                // A later attempt may measure it: the next refresh looks again.
-                reader.remember(head_sha)?;
-            }
-            return Ok(Some(run));
+            return reader.awaiting_unmeasured(head_sha, run).map(Some);
         }
         reader.remember(head_sha)?;
         return Ok(None);
     }
-    change_result(store, unit, head_sha)
+    match change_result(store, unit, head_sha)? {
+        Some(run) => reader.awaiting_unmeasured(head_sha, run).map(Some),
+        None => Ok(None),
+    }
 }
 
 /// The head of the newest result saved by a run of branch `reference`, which names a change
@@ -851,6 +850,19 @@ impl Reader<'_> {
             .get(&self.key(KeyKind::Pending, "changes"))?
             .and_then(|bytes| Pending::read(&bytes))
             .unwrap_or_default())
+    }
+
+    /// `run`, the result of the change at `head_sha`, remembering the change for the next
+    /// [`refresh`] when it measured nothing, as a later attempt may.
+    fn awaiting_unmeasured(
+        &self,
+        head_sha: &str,
+        run: MeasuredRun,
+    ) -> Result<MeasuredRun, HistoryError> {
+        if !measured_anything(&run) {
+            self.remember(head_sha)?;
+        }
+        Ok(run)
     }
 
     fn remember(&self, head_sha: &str) -> Result<(), HistoryError> {
