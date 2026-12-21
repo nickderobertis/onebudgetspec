@@ -10,7 +10,8 @@
 //! result was saved has it after the next refresh, which looks for it in one conditional
 //! listing. A configured program cache is used in place of the host directory, and a run on
 //! an empty disk beside a filled program cache downloads no entry. A repository that saves
-//! only results costs four requests to load; a provider that cannot be started is named. A
+//! only results costs four requests to load; a provider that cannot be started is named, and a
+//! host cache that cannot be written is named by its directory. A
 //! refresh of two repositories holds each one's own history and prints each one's cost.
 
 use std::fs;
@@ -953,3 +954,79 @@ fn unreadable_cache_directory(setup: &Setup) {
 // Windows keeps its environment as UTF-16, where no such value can be set to test with.
 #[cfg(not(unix))]
 fn unreadable_cache_directory(_: &Setup) {}
+
+/// Asserts `run` failed naming the host cache's directory as one that cannot be written,
+/// having stored nothing of what it asked for.
+fn names_the_unwritable_cache(setup: &Setup, run: &Run) {
+    run.expect_status(3);
+    let named = format!(
+        "the cache directory {} cannot be written",
+        setup.host_cache().display()
+    );
+    assert!(run.stderr.contains(&named), "{}", run.stderr);
+}
+
+#[test]
+fn a_host_cache_that_cannot_be_written_is_named_by_its_directory() {
+    let host = Host::new();
+    let history = generated(23, 6);
+    for at in 0..5 {
+        save_history(&host, &history, at);
+    }
+
+    // A directory where a claim's stamp should be: the claim cannot be recorded, and a
+    // cache that fails when asked for a claim is used without one, every answer kept.
+    let setup = Setup::new(&host, CacheKind::Host, "");
+    refresh(&setup, &["--unit", REPOSITORY]).expect_status(0);
+    let layout = fs::read_dir(setup.host_cache())
+        .expect("the host cache")
+        .next()
+        .expect("its layout's directory")
+        .expect("an entry")
+        .file_name();
+    let claims = setup.host_cache().join(&layout).join("claims");
+    let mut blocked = 0;
+    for lock in fs::read_dir(&claims).expect("the claims directory") {
+        let lock = lock.expect("an entry").path();
+        if lock
+            .extension()
+            .is_some_and(|extension| extension == "lock")
+        {
+            fs::create_dir(lock.with_extension("claim")).expect("created");
+            blocked += 1;
+        }
+    }
+    assert!(blocked > 0, "a refresh leaves its claims' lock files");
+    save_history(&host, &history, 5);
+    let before = host.requests().len();
+    let unclaimed = refresh(&setup, &["--unit", REPOSITORY]);
+    unclaimed.expect_status(0);
+    assert!(
+        unclaimed
+            .stdout
+            .contains(&format!("{REPOSITORY}: 6 base run(s) held")),
+        "{}",
+        unclaimed.stdout
+    );
+    assert_eq!(ops(&requests_since(&host, before)), ["entries", "entry"]);
+
+    // A file where the values should be: the claim is made, the answer cannot be kept.
+    let setup = Setup::new(&host, CacheKind::Host, "");
+    fs::create_dir_all(setup.host_cache().join(&layout)).expect("created");
+    fs::write(setup.host_cache().join(&layout).join("values"), "").expect("written");
+    let before = host.requests().len();
+    names_the_unwritable_cache(&setup, &refresh(&setup, &["--unit", REPOSITORY]));
+    assert_eq!(
+        ops(&requests_since(&host, before)),
+        ["entries"],
+        "it stops at the first answer it cannot keep"
+    );
+
+    // A file where the directory should be: no claim can be made in it, so the listing is
+    // asked for without one, and then cannot be kept.
+    let setup = Setup::new(&host, CacheKind::Host, "");
+    fs::write(setup.host_cache(), "not a directory").expect("written");
+    let before = host.requests().len();
+    names_the_unwritable_cache(&setup, &refresh(&setup, &["--unit", REPOSITORY]));
+    assert_eq!(ops(&requests_since(&host, before)), ["entries"]);
+}
