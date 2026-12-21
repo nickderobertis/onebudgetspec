@@ -167,6 +167,30 @@ fn a_change_loosening_its_limit_enough_is_accepted_and_over_it_still_worse() {
 }
 
 #[test]
+fn a_change_lowering_a_minimums_limit_enough_is_accepted_and_under_it_still_worse() {
+    let mut floor = budget("build", vec![]);
+    floor.direction = onebudgetspec_core::Direction::Min;
+    floor.threshold = 60.0;
+    let generated = generate(7, 60, vec![floor]);
+    let loosened = pull_request(&generated, 59, "pr", &[("build", 50.0)], &[("build", 40.0)]);
+    let saved = with(&generated, &loosened);
+    let document = asked(&saved, &generated, &ChangeQuery::new("pr/4").head("pr"));
+    let accepted = row(&document, "build");
+    assert_eq!(accepted.state, BudgetState::Accepted);
+    let regression = accepted.regression.as_ref().unwrap();
+    assert_eq!(regression.state, RegressionState::Accepted);
+    let limit = regression.limit.unwrap();
+    assert_eq!((limit.from, limit.to), (60.0, 40.0));
+    assert_eq!(document.totals.worse, 0);
+
+    let short = pull_request(&generated, 59, "pr", &[("build", 50.0)], &[("build", 55.0)]);
+    let saved = with(&generated, &short);
+    let document = asked(&saved, &generated, &ChangeQuery::new("pr/4").head("pr"));
+    assert_eq!(row(&document, "build").state, BudgetState::Worse);
+    assert_eq!(document.totals.worse, 1);
+}
+
+#[test]
 fn a_change_of_unit_reads_learning_and_closes_the_open_regression() {
     let generated = generate(
         9,

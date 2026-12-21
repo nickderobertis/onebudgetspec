@@ -521,6 +521,10 @@ pub fn read_input(bytes: &[u8]) -> Result<(MeasuredInput, Vec<String>), String> 
         })
         .transpose()?;
     comparison::validate_run(&saved.current.run)?;
+    if let Some(written) = &written {
+        validate_saved(&written.read, &saved.current)
+            .map_err(|error| format!("analysis: {error}"))?;
+    }
     let mut diagnostics = Vec::new();
     let baseline = saved
         .baseline
@@ -546,6 +550,61 @@ pub fn read_input(bytes: &[u8]) -> Result<(MeasuredInput, Vec<String>), String> 
         },
         diagnostics,
     ))
+}
+
+/// Refuse a saved judgement no judging could have written, without judging again: each
+/// budget judged once and declared by the change's run, each removed one once and not
+/// declared, every expected range finite and ordered from at least one commit, and every
+/// accepted pair of limits finite.
+fn validate_saved(analysis: &ComparisonAnalysis, current: &MeasuredRun) -> Result<(), String> {
+    let declared = |file: &str, id: &str| {
+        current
+            .run
+            .catalog
+            .iter()
+            .any(|budget| budget.file == file && budget.id == id)
+    };
+    let mut seen = std::collections::BTreeSet::new();
+    for judged in &analysis.budgets {
+        let name = format!("{}#{}", judged.file, judged.id);
+        if !seen.insert((judged.file.as_str(), judged.id.as_str())) {
+            return Err(format!("{name} is judged more than once"));
+        }
+        if !declared(&judged.file, &judged.id) {
+            return Err(format!(
+                "{name} is judged but the change's run does not declare it"
+            ));
+        }
+        if let Some(step) = &judged.baseline {
+            let finite = [step.mean, step.low, step.high, step.sd]
+                .iter()
+                .all(|figure| figure.is_finite());
+            if !finite || step.low > step.high || step.sd < 0.0 || step.measurements == 0 {
+                return Err(format!(
+                    "{name}'s expected range must be finite, its low no higher than its high, \
+                     its deviation not negative and its commits at least one"
+                ));
+            }
+        }
+        if let Some((from, to)) = judged.accepted
+            && !(from.is_finite() && to.is_finite())
+        {
+            return Err(format!("{name}'s accepted limits must be finite"));
+        }
+    }
+    let mut removed = std::collections::BTreeSet::new();
+    for gone in &analysis.removed {
+        let name = format!("{}#{}", gone.file, gone.id);
+        if !removed.insert((gone.file.as_str(), gone.id.as_str())) {
+            return Err(format!("{name} is removed more than once"));
+        }
+        if declared(&gone.file, &gone.id) {
+            return Err(format!(
+                "{name} is removed but the change's run declares it"
+            ));
+        }
+    }
+    Ok(())
 }
 
 // The one shape a measured input is written and read as: today's members, then `analysis`.

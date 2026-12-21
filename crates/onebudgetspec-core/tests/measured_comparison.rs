@@ -6,8 +6,8 @@
 use onebudgetspec_core::config::{self, Analysis, Layer, Sources};
 use onebudgetspec_core::history::{BaseHistory, ChangeQuery, ChangeState, SavedRuns, change};
 use onebudgetspec_core::measured::{
-    ComparisonAnalysis, MeasuredComparison, MeasuredInput, MeasuredRun, SavedAnalysis, compare,
-    read_input, render_markdown, render_text, result_name,
+    ComparisonAnalysis, Extras, Link, MeasuredComparison, MeasuredInput, MeasuredRun,
+    SavedAnalysis, compare, read_input, render_markdown, render_text, result_name,
 };
 use onebudgetspec_core::testing::{BudgetScenario, Event, Generated, Scenario};
 use onebudgetspec_core::{Verdict, judge};
@@ -295,4 +295,259 @@ fn a_judged_report_names_each_kind_of_regression_and_change_of_measurement() {
             "{rendered}"
         );
     }
+}
+
+/// A saved baseline step of `mean` with the expected range `low` to `high`.
+fn step(mean: f64, low: f64, high: f64, sd: f64, measurements: u32) -> Value {
+    json!({
+        "from": "2026-01-01T00:00:00Z", "to": "2026-01-02T00:00:00Z", "mean": mean,
+        "low": low, "high": high, "sd": sd, "noise": if sd > 0.0 { "measured" } else { "zero" },
+        "measurements": measurements,
+    })
+}
+
+/// A saved judgement under the defaults of `budgets`, with `removed`.
+fn saved_analysis(budgets: Value, removed: Value) -> Value {
+    let mut analysis = json!({
+        "settings": serde_json::to_value(Analysis::default()).unwrap(),
+        "regressions_saved": true,
+    });
+    analysis["budgets"] = budgets;
+    analysis["removed"] = removed;
+    analysis
+}
+
+#[test]
+fn a_saved_judgement_no_judging_could_write_is_refused_naming_what_is_wrong() {
+    let generated = generated();
+    let input = MeasuredInput::new(onebudgetspec_core::comparison::ComparisonInput {
+        schema_version: 1,
+        current: pull_request(&generated, 120.0).run,
+        baseline: Vec::new(),
+    });
+    let regression = json!({
+        "state": "open", "opened_at": "2026-01-01T00:00:00Z", "gradual": false,
+        "normal": {"mean": 100.0, "noise": 2.0, "measurements": 10},
+        "noise_ratio": 4.0, "amount": 8.0,
+    });
+    let judged =
+        |baseline: Value| json!({"file": "budgets.yaml", "id": "build", "baseline": baseline});
+    let read = |analysis: Value| {
+        let mut written = serde_json::to_value(&input).unwrap();
+        written["analysis"] = analysis;
+        read_input(written.to_string().as_bytes()).map(|_| ())
+    };
+    assert_eq!(
+        read(saved_analysis(
+            json!([judged(step(100.0, 95.0, 105.0, 2.0, 10))]),
+            json!([])
+        )),
+        Ok(())
+    );
+    for (analysis, refused) in [
+        (
+            saved_analysis(
+                json!([judged(step(100.0, 105.0, 95.0, 2.0, 10))]),
+                json!([]),
+            ),
+            "budgets.yaml#build's expected range must be finite",
+        ),
+        (
+            saved_analysis(
+                json!([judged(step(100.0, 95.0, 105.0, -2.0, 10))]),
+                json!([]),
+            ),
+            "budgets.yaml#build's expected range must be finite",
+        ),
+        (
+            saved_analysis(json!([judged(step(100.0, 95.0, 105.0, 2.0, 0))]), json!([])),
+            "budgets.yaml#build's expected range must be finite",
+        ),
+        (
+            saved_analysis(
+                json!([{"file": "budgets.yaml", "id": "build"}, {"file": "budgets.yaml", "id": "build"}]),
+                json!([]),
+            ),
+            "budgets.yaml#build is judged more than once",
+        ),
+        (
+            saved_analysis(json!([{"file": "budgets.yaml", "id": "gone"}]), json!([])),
+            "budgets.yaml#gone is judged but the change's run does not declare it",
+        ),
+        (
+            saved_analysis(
+                json!([]),
+                json!([{"file": "budgets.yaml", "id": "build", "measure_unit": "s", "direction": "max", "regression": regression}]),
+            ),
+            "budgets.yaml#build is removed but the change's run declares it",
+        ),
+        (
+            saved_analysis(
+                json!([]),
+                json!([
+                    {"file": "budgets.yaml", "id": "gone", "measure_unit": "s", "direction": "max", "regression": regression},
+                    {"file": "budgets.yaml", "id": "gone", "measure_unit": "s", "direction": "max", "regression": regression},
+                ]),
+            ),
+            "budgets.yaml#gone is removed more than once",
+        ),
+    ] {
+        let error = read(analysis).unwrap_err();
+        assert!(
+            error.starts_with("analysis: ") && error.contains(refused),
+            "{refused}: {error}"
+        );
+    }
+}
+
+/// `pr` with its one budget a minimum, limited at `limit`.
+fn minimum(mut pr: MeasuredRun, limit: f64) -> MeasuredRun {
+    pr.run.catalog[0].direction = onebudgetspec_core::Direction::Min;
+    pr.run.catalog[0].threshold = limit;
+    let result = &mut pr.run.results.results[0];
+    result.direction = onebudgetspec_core::Direction::Min;
+    result.threshold = limit;
+    let value = result.actual.unwrap();
+    let (verdict, headroom, percent) = judge(result.direction, limit, value);
+    result.verdict = verdict;
+    result.headroom = Some(headroom);
+    result.headroom_percent = percent;
+    pr
+}
+
+#[test]
+fn a_minimum_is_flagged_below_its_range_and_its_changes_round_to_an_unsigned_zero() {
+    let generated = generated();
+    let input = |value: f64| {
+        MeasuredInput::new(onebudgetspec_core::comparison::ComparisonInput {
+            schema_version: 1,
+            current: minimum(pull_request(&generated, value), 50.0).run,
+            baseline: Vec::new(),
+        })
+    };
+    let budget = |baseline: Value| {
+        saved_analysis(
+            json!([{"file": "budgets.yaml", "id": "build", "baseline": baseline}]),
+            json!([]),
+        )
+    };
+    // Below the range of a minimum is worse: flagged, its fall stated.
+    let fell = judged_as(&input(80.0), budget(step(100.0, 95.0, 105.0, 2.0, 10)));
+    assert!(fell.report.rows[0].flag);
+    for rendered in [render_markdown(&fell), render_text(&fell)] {
+        assert!(
+            rendered.contains("expected 95 to 105 s, from 10 commits · -20 s (-20%), 10.0σ"),
+            "{rendered}"
+        );
+    }
+    // Above it is better: never flagged.
+    let rose = judged_as(&input(120.0), budget(step(100.0, 95.0, 105.0, 2.0, 10)));
+    assert!(!rose.report.rows[0].flag);
+    // A fall and a rise too small to show a percent read as an unsigned 0.0%.
+    let tiny_fall = judged_as(
+        &input(99.96),
+        budget(step(100.0, 99.999, 100.001, 0.001, 10)),
+    );
+    assert!(tiny_fall.report.rows[0].flag);
+    let tiny_rise = MeasuredInput::new(onebudgetspec_core::comparison::ComparisonInput {
+        schema_version: 1,
+        current: pull_request(&generated, 100.04).run,
+        baseline: Vec::new(),
+    });
+    let tiny_rise = judged_as(&tiny_rise, budget(step(100.0, 99.999, 100.001, 0.001, 10)));
+    assert!(tiny_rise.report.rows[0].flag);
+    for compared in [&tiny_fall, &tiny_rise] {
+        for rendered in [render_markdown(compared), render_text(compared)] {
+            assert!(rendered.contains("(0.0%), 40.0σ"), "{rendered}");
+            assert!(
+                !rendered.contains("-0.0%") && !rendered.contains("+0.0%"),
+                "{rendered}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_flag_from_a_level_that_never_varied_says_so_and_states_no_percent_of_zero() {
+    let generated = generated();
+    let input = MeasuredInput::new(onebudgetspec_core::comparison::ComparisonInput {
+        schema_version: 1,
+        current: pull_request(&generated, 120.0).run,
+        baseline: Vec::new(),
+    });
+    let compared = judged_as(
+        &input,
+        saved_analysis(
+            json!([{"file": "budgets.yaml", "id": "build", "baseline": step(0.0, 0.0, 0.0, 0.0, 5)}]),
+            json!([]),
+        ),
+    );
+    assert!(compared.report.rows[0].flag);
+    for rendered in [render_markdown(&compared), render_text(&compared)] {
+        assert!(
+            rendered.contains(
+                "expected 0 to 0 s, from 5 commits · +120 s, from a level that never varied"
+            ),
+            "{rendered}"
+        );
+        assert!(
+            !rendered.contains('σ') && !rendered.contains("+120 s ("),
+            "{rendered}"
+        );
+    }
+}
+
+#[test]
+fn regressions_of_one_id_in_two_files_are_told_apart_and_a_link_keeps_its_brackets() {
+    let generated = generated();
+    let mut pr = pull_request(&generated, 120.0);
+    let mut other = pr.run.catalog[0].clone();
+    "nested/budgets.yaml".clone_into(&mut other.file);
+    pr.run.catalog.push(other);
+    let mut result = pr.run.results.results[0].clone();
+    "nested/budgets.yaml".clone_into(&mut result.file);
+    pr.run.results.results.push(result);
+    let mut extras = Extras::default();
+    extras.link = Some(Link::new("https://traces.example.test/run_(1)", "Trace [main]").unwrap());
+    pr.set_extras("budgets.yaml", "build", extras);
+    let mut input = MeasuredInput::new(onebudgetspec_core::comparison::ComparisonInput {
+        schema_version: 1,
+        current: pr.run.clone(),
+        baseline: Vec::new(),
+    });
+    // The result's own link is an addition today's input does not carry.
+    input.current = pr;
+    let open = json!({
+        "state": "open", "opened_at": "2026-01-01T00:00:00Z", "gradual": false,
+        "normal": {"mean": 100.0, "noise": 2.0, "measurements": 10},
+        "noise_ratio": 4.0, "amount": 8.0, "percent": 8.0,
+    });
+    let compared = judged_as(
+        &input,
+        saved_analysis(
+            json!([
+                {"file": "budgets.yaml", "id": "build", "regression": open},
+                {"file": "nested/budgets.yaml", "id": "build", "regression": open},
+            ]),
+            json!([]),
+        ),
+    );
+    let markdown = render_markdown(&compared);
+    assert!(
+        markdown.contains("- **build** (budgets.yaml): worse since"),
+        "{markdown}"
+    );
+    assert!(
+        markdown.contains("- **build** (nested/budgets.yaml): worse since"),
+        "{markdown}"
+    );
+    assert!(
+        markdown.contains("[Trace \\[main\\]](https://traces.example.test/run_%281%29)"),
+        "{markdown}"
+    );
+    let text = render_text(&compared);
+    assert!(
+        text.contains("Trace [main] <https://traces.example.test/run_(1)>"),
+        "{text}"
+    );
 }
