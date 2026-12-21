@@ -1,0 +1,587 @@
+//! The cache every program of a host shares: [`Cache`], what a cache must do, the host
+//! directory ([`HostCache`]) that is the default, and a program speaking the same thing
+//! ([`ProgramCache`]).
+//!
+//! Keys and values mean nothing to a cache. A *claim* on a key says that one program is
+//! fetching what belongs under it, so that every other one waits for it rather than asking
+//! again; it lasts [`CLAIM_SECONDS`] unless its holder renews it. A cache that offers no
+//! claims is used without them: every answer stays right, and two programs may fetch the
+//! same thing twice.
+
+use std::collections::HashMap;
+use std::fmt::{self, Write as _};
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Write as _};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, PoisonError};
+
+use chrono::{DateTime, Duration, Utc};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+/// How long a claim lasts unless its holder renews it.
+pub const CLAIM_SECONDS: u64 = 15;
+/// The variable naming the host cache's directory in place of the default.
+pub const CACHE_DIR_ENV: &str = "ONEBUDGETSPEC_CACHE_DIR";
+/// The version of the host directory's own layout, the name of its one subdirectory.
+pub const HOST_LAYOUT: &str = "layout-1";
+
+/// What a request for a claim was answered.
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ClaimState {
+    /// The claim is the asker's, by this mark, which renews and releases it.
+    Granted {
+        /// The mark of the claim.
+        claim: String,
+    },
+    /// Another holds it.
+    Held,
+    /// The cache offers no claims.
+    Unsupported,
+}
+
+/// Why a cache could not answer.
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CacheError {
+    /// What went wrong, naming the cache.
+    pub reason: String,
+}
+
+impl CacheError {
+    /// An error saying `reason`.
+    #[must_use]
+    pub fn new(reason: impl Into<String>) -> Self {
+        Self {
+            reason: reason.into(),
+        }
+    }
+}
+
+impl fmt::Display for CacheError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(&self.reason)
+    }
+}
+
+impl std::error::Error for CacheError {}
+
+/// A store of values by key, shared by the programs of a host.
+///
+/// Only [`Cache::get`] and [`Cache::put`] are required; [`Cache::claim`] and
+/// [`Cache::release`] answer [`ClaimState::Unsupported`] unless a cache offers claims.
+pub trait Cache: Send + Sync {
+    /// The value held under `key`, or `None` when it holds none.
+    ///
+    /// # Errors
+    /// When the cache cannot be asked.
+    fn get(&self, key: &str) -> Result<Option<Vec<u8>>, CacheError>;
+
+    /// Hold `value` under `key`, in place of any value before.
+    ///
+    /// # Errors
+    /// When the cache cannot be asked or cannot keep it.
+    fn put(&self, key: &str, value: &[u8]) -> Result<(), CacheError>;
+
+    /// Claim `key` for `seconds`; given the mark of a claim the asker holds, keep it for
+    /// `seconds` more.
+    ///
+    /// # Errors
+    /// When the cache cannot be asked; the claim is then gone without.
+    fn claim(
+        &self,
+        key: &str,
+        seconds: u64,
+        claim: Option<&str>,
+    ) -> Result<ClaimState, CacheError> {
+        let _ = (key, seconds, claim);
+        Ok(ClaimState::Unsupported)
+    }
+
+    /// Give up the claim `claim` on `key`.
+    ///
+    /// # Errors
+    /// When the cache cannot be asked; the claim then runs out on its own.
+    fn release(&self, key: &str, claim: &str) -> Result<(), CacheError> {
+        let _ = (key, claim);
+        Ok(())
+    }
+}
+
+/// The default cache: one directory per host and user, shared by every program that uses
+/// the library, its writes atomic. A claim is an operating system lock on a file beside the
+/// value, so it ends the moment its holder ends, however it ends; a stamp beside the lock
+/// says until when it holds, and a holder that stops renewing it loses it once that has
+/// passed.
+#[derive(Debug)]
+pub struct HostCache {
+    directory: PathBuf,
+    locks: Mutex<HashMap<String, File>>,
+}
+
+/// The stamp beside a host claim's lock.
+#[derive(Serialize, Deserialize)]
+struct Stamp {
+    claim: String,
+    expires_at: DateTime<Utc>,
+}
+
+impl HostCache {
+    /// The cache kept in `directory`, created when first written.
+    #[must_use]
+    pub fn new(directory: impl Into<PathBuf>) -> Self {
+        Self {
+            directory: directory.into(),
+            locks: Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// Its directory.
+    #[must_use]
+    pub fn directory(&self) -> &Path {
+        &self.directory
+    }
+
+    /// The default directory under `environment`: [`CACHE_DIR_ENV`] when set, else
+    /// `onebudgetspec` in the user's cache directory (`XDG_CACHE_HOME` when it is an
+    /// absolute path; else `%LOCALAPPDATA%` on Windows, `$HOME/Library/Caches` on macOS and
+    /// `$HOME/.cache` elsewhere). `None` when the environment names none of them.
+    #[must_use]
+    pub fn default_directory(environment: &[(String, String)]) -> Option<PathBuf> {
+        let variable = |name: &str| {
+            environment
+                .iter()
+                .rev()
+                .find(|(key, _)| key == name)
+                .map(|(_, value)| value.as_str())
+                .filter(|value| !value.is_empty())
+        };
+        if let Some(directory) = variable(CACHE_DIR_ENV) {
+            return Some(PathBuf::from(directory));
+        }
+        let user = if let Some(xdg) = variable("XDG_CACHE_HOME").map(PathBuf::from)
+            && xdg.is_absolute()
+        {
+            xdg
+        } else if cfg!(windows) {
+            PathBuf::from(variable("LOCALAPPDATA")?)
+        } else if cfg!(target_os = "macos") {
+            PathBuf::from(variable("HOME")?)
+                .join("Library")
+                .join("Caches")
+        } else {
+            PathBuf::from(variable("HOME")?).join(".cache")
+        };
+        Some(user.join("onebudgetspec"))
+    }
+
+    fn value_path(&self, key: &str) -> PathBuf {
+        self.directory
+            .join(HOST_LAYOUT)
+            .join("values")
+            .join(file_name(key))
+    }
+
+    fn claim_paths(&self, key: &str) -> (PathBuf, PathBuf) {
+        let claims = self.directory.join(HOST_LAYOUT).join("claims");
+        let name = file_name(key);
+        (
+            claims.join(format!("{name}.lock")),
+            claims.join(format!("{name}.claim")),
+        )
+    }
+
+    fn held(&self) -> std::sync::MutexGuard<'_, HashMap<String, File>> {
+        self.locks.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn stamp(path: &Path) -> Option<Stamp> {
+        serde_json::from_slice(&fs::read(path).ok()?).ok()
+    }
+
+    fn write_stamp(&self, path: &Path, claim: &str, seconds: u64) -> Result<(), CacheError> {
+        let stamp = Stamp {
+            claim: claim.to_owned(),
+            expires_at: Utc::now() + Duration::seconds(i64::try_from(seconds).unwrap_or(i64::MAX)),
+        };
+        let bytes = serde_json::to_vec(&stamp).map_err(|error| self.failed(&error))?;
+        write_atomically(path, &bytes).map_err(|error| self.failed(&error))
+    }
+
+    fn failed(&self, error: &dyn fmt::Display) -> CacheError {
+        CacheError::new(format!(
+            "the cache directory {} cannot be written: {error}",
+            self.directory.display()
+        ))
+    }
+}
+
+impl Cache for HostCache {
+    fn get(&self, key: &str) -> Result<Option<Vec<u8>>, CacheError> {
+        // A file that cannot be read is fetched again, never an error.
+        Ok(fs::read(self.value_path(key)).ok())
+    }
+
+    fn put(&self, key: &str, value: &[u8]) -> Result<(), CacheError> {
+        write_atomically(&self.value_path(key), value).map_err(|error| self.failed(&error))
+    }
+
+    fn claim(
+        &self,
+        key: &str,
+        seconds: u64,
+        claim: Option<&str>,
+    ) -> Result<ClaimState, CacheError> {
+        let (lock_path, stamp_path) = self.claim_paths(key);
+        if let Some(claim) = claim {
+            // A renewal: kept only while the stamp is still this holder's.
+            let ours = Self::stamp(&stamp_path).is_some_and(|stamp| stamp.claim == claim);
+            if !ours {
+                return Ok(ClaimState::Held);
+            }
+            self.write_stamp(&stamp_path, claim, seconds)?;
+            return Ok(ClaimState::Granted {
+                claim: claim.to_owned(),
+            });
+        }
+        if let Some(parent) = lock_path.parent() {
+            fs::create_dir_all(parent).map_err(|error| self.failed(&error))?;
+        }
+        let file = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(&lock_path)
+            .map_err(|error| self.failed(&error))?;
+        let taken = match file.try_lock() {
+            Ok(()) => true,
+            Err(fs::TryLockError::WouldBlock) => false,
+            Err(fs::TryLockError::Error(error)) => return Err(self.failed(&error)),
+        };
+        if !taken {
+            // Its holder is alive; it keeps the claim while it renews the stamp. One that
+            // stopped renewing, hung, loses it once the stamp has run out. A missing stamp
+            // is a holder that has only just taken the lock.
+            let lapsed =
+                Self::stamp(&stamp_path).is_some_and(|stamp| stamp.expires_at < Utc::now());
+            if !lapsed {
+                return Ok(ClaimState::Held);
+            }
+        }
+        let claim = new_mark();
+        self.write_stamp(&stamp_path, &claim, seconds)?;
+        if taken {
+            self.held().insert(claim.clone(), file);
+        }
+        Ok(ClaimState::Granted { claim })
+    }
+
+    fn release(&self, key: &str, claim: &str) -> Result<(), CacheError> {
+        let (_, stamp_path) = self.claim_paths(key);
+        if Self::stamp(&stamp_path).is_some_and(|stamp| stamp.claim == claim) {
+            // Gone already is released all the same.
+            let _ = fs::remove_file(&stamp_path);
+        }
+        // Closing the file ends its lock.
+        self.held().remove(claim);
+        Ok(())
+    }
+}
+
+/// A unique mark for a claim: this process, the time and a count.
+fn new_mark() -> String {
+    static COUNT: AtomicU64 = AtomicU64::new(0);
+    format!(
+        "{}-{}-{}",
+        std::process::id(),
+        Utc::now().timestamp_nanos_opt().unwrap_or_default(),
+        COUNT.fetch_add(1, Ordering::Relaxed)
+    )
+}
+
+/// A key as one file name: letters, digits, `.`, `_` and `-` as they are, every other byte
+/// as `%` and its two hex digits; a name too long for a file system keeps its start and adds
+/// a hash of the whole key.
+fn file_name(key: &str) -> String {
+    let mut name = String::with_capacity(key.len());
+    for byte in key.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-') {
+            name.push(char::from(byte));
+        } else {
+            let _ = write!(name, "%{byte:02X}");
+        }
+    }
+    // A leading dot would hide the file, and `.` or `..` would name a directory.
+    if name.starts_with('.') {
+        name.replace_range(..1, "%2E");
+    }
+    if name.len() > 180 {
+        let hash = key.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
+            (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+        });
+        let mut cut = 150;
+        while !name.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        name = format!("{}~{hash:016x}", &name[..cut]);
+    }
+    name
+}
+
+/// Write `bytes` to `path` whole or not at all, creating its directory.
+pub(crate) fn write_atomically(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let directory = match path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent,
+        _ => Path::new("."),
+    };
+    fs::create_dir_all(directory)?;
+    let mut builder = tempfile::Builder::new();
+    builder.prefix(".onebudgetspec-");
+    #[cfg(unix)]
+    builder.permissions(std::os::unix::fs::PermissionsExt::from_mode(0o666));
+    let mut file = builder.tempfile_in(directory)?;
+    file.write_all(bytes)?;
+    file.persist(path).map_err(|error| error.error)?;
+    Ok(())
+}
+
+/// A cache that is a program: one JSON request on its stdin, one JSON answer on its stdout,
+/// values in base64.
+///
+/// ```text
+/// {"op":"get", "key"}                    -> {"value"?}
+/// {"op":"put", "key", "value"}           -> {}
+/// {"op":"claim", "key", "seconds", "claim"?} -> {"state":"granted","claim"} | {"state":"held"} | {"state":"unsupported"}
+/// {"op":"release", "key", "claim"}       -> {}
+/// ```
+#[derive(Debug, Clone)]
+pub struct ProgramCache {
+    command: Vec<String>,
+}
+
+#[derive(Deserialize)]
+struct GetAnswer {
+    #[serde(default)]
+    value: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+enum ClaimAnswer {
+    Granted { claim: String },
+    Held,
+    Unsupported,
+}
+
+impl ProgramCache {
+    /// The program `command`: its program and its arguments.
+    ///
+    /// # Errors
+    /// When `command` names no program.
+    pub fn new(command: Vec<String>) -> Result<Self, CacheError> {
+        if command.first().is_none_or(String::is_empty) {
+            return Err(CacheError::new(
+                "the cache command names no program; set cache: {command: [program, ...]}",
+            ));
+        }
+        Ok(Self { command })
+    }
+
+    /// The program and its arguments.
+    #[must_use]
+    pub fn command(&self) -> &[String] {
+        &self.command
+    }
+
+    fn ask(&self, request: &Value) -> Result<Value, CacheError> {
+        let program = &self.command[0];
+        let answer = run_program(&self.command, request).map_err(|reason| {
+            CacheError::new(format!(
+                "the cache program {program} {reason}; fix it or the `cache` setting"
+            ))
+        })?;
+        Ok(answer)
+    }
+}
+
+impl Cache for ProgramCache {
+    fn get(&self, key: &str) -> Result<Option<Vec<u8>>, CacheError> {
+        let answer = self.ask(&json!({"op": "get", "key": key}))?;
+        let answer: GetAnswer = serde_json::from_value(answer).map_err(|error| {
+            CacheError::new(format!(
+                "the cache program {} answered get with {error}",
+                self.command[0]
+            ))
+        })?;
+        answer
+            .value
+            .map(|text| {
+                base64_decode(&text).ok_or_else(|| {
+                    CacheError::new(format!(
+                        "the cache program {} answered get with a value that is not base64",
+                        self.command[0]
+                    ))
+                })
+            })
+            .transpose()
+    }
+
+    fn put(&self, key: &str, value: &[u8]) -> Result<(), CacheError> {
+        self.ask(&json!({"op": "put", "key": key, "value": base64_encode(value)}))
+            .map(|_| ())
+    }
+
+    fn claim(
+        &self,
+        key: &str,
+        seconds: u64,
+        claim: Option<&str>,
+    ) -> Result<ClaimState, CacheError> {
+        let mut request = json!({"op": "claim", "key": key, "seconds": seconds});
+        if let Some(claim) = claim {
+            request["claim"] = json!(claim);
+        }
+        let answer: ClaimAnswer = serde_json::from_value(self.ask(&request)?).map_err(|error| {
+            CacheError::new(format!(
+                "the cache program {} answered claim with {error}",
+                self.command[0]
+            ))
+        })?;
+        Ok(match answer {
+            ClaimAnswer::Granted { claim } if !claim.is_empty() => ClaimState::Granted { claim },
+            ClaimAnswer::Granted { .. } => {
+                return Err(CacheError::new(format!(
+                    "the cache program {} granted a claim with no mark",
+                    self.command[0]
+                )));
+            }
+            ClaimAnswer::Held => ClaimState::Held,
+            ClaimAnswer::Unsupported => ClaimState::Unsupported,
+        })
+    }
+
+    fn release(&self, key: &str, claim: &str) -> Result<(), CacheError> {
+        self.ask(&json!({"op": "release", "key": key, "claim": claim}))
+            .map(|_| ())
+    }
+}
+
+/// Run `command` with `request` on its stdin and read one JSON object from its stdout.
+/// The error says why, with the end of its stderr.
+pub(crate) fn run_program(command: &[String], request: &Value) -> Result<Value, String> {
+    let (program, arguments) = command
+        .split_first()
+        .ok_or_else(|| "names no program".to_owned())?;
+    let mut child = Command::new(program)
+        .args(arguments)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|error| format!("could not be started: {error}"))?;
+    let body = serde_json::to_vec(request).map_err(|error| error.to_string())?;
+    let mut stdin = child.stdin.take().ok_or("took no input")?;
+    // A program that answers without reading closes its input early; its answer still
+    // counts.
+    let written = stdin.write_all(&body);
+    drop(stdin);
+    let output = child
+        .wait_with_output()
+        .map_err(|error| format!("could not be waited for: {error}"))?;
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let tail: String = stderr
+        .trim_end()
+        .chars()
+        .rev()
+        .take(2000)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect();
+    if !output.status.success() {
+        return Err(format!("failed ({}): {tail}", output.status));
+    }
+    if let Err(error) = written
+        && error.kind() != io::ErrorKind::BrokenPipe
+    {
+        return Err(format!("could not be sent its request: {error}"));
+    }
+    match serde_json::from_slice::<Value>(&output.stdout) {
+        Ok(answer @ Value::Object(_)) => Ok(answer),
+        Ok(_) => Err("answered with something other than a JSON object".into()),
+        Err(error) => Err(format!("answered with text that is not JSON ({error})")),
+    }
+}
+
+const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+/// `bytes` in standard base64, padded.
+pub(crate) fn base64_encode(bytes: &[u8]) -> String {
+    let mut text = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let triple = chunk.iter().enumerate().fold(0u32, |sum, (at, byte)| {
+            sum | u32::from(*byte) << (16 - 8 * at)
+        });
+        for at in 0..4 {
+            if at <= chunk.len() {
+                text.push(char::from(
+                    ALPHABET[(triple >> (18 - 6 * at) & 63) as usize],
+                ));
+            } else {
+                text.push('=');
+            }
+        }
+    }
+    text
+}
+
+/// Standard base64, padded or not, as bytes; `None` when it is not base64.
+pub(crate) fn base64_decode(text: &str) -> Option<Vec<u8>> {
+    let digits = text.trim_end_matches('=').as_bytes();
+    let mut bytes = Vec::with_capacity(digits.len() * 3 / 4);
+    for chunk in digits.chunks(4) {
+        if chunk.len() == 1 {
+            return None;
+        }
+        let mut quad = 0u32;
+        for (at, digit) in chunk.iter().enumerate() {
+            let value = ALPHABET.iter().position(|letter| letter == digit)?;
+            quad |= u32::try_from(value).ok()? << (18 - 6 * at);
+        }
+        for at in 0..chunk.len() - 1 {
+            bytes.push(u8::try_from(quad >> (16 - 8 * at) & 0xFF).ok()?);
+        }
+    }
+    Some(bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{base64_decode, base64_encode, file_name};
+
+    #[test]
+    fn base64_round_trips_every_length() {
+        for length in 0..10 {
+            let bytes: Vec<u8> = (0..length).map(|at: u8| at.wrapping_mul(37).wrapping_add(250)).collect();
+            assert_eq!(base64_decode(&base64_encode(&bytes)), Some(bytes));
+        }
+        assert_eq!(base64_encode(b"Man"), "TWFu");
+        assert_eq!(base64_encode(b"Ma"), "TWE=");
+        assert_eq!(base64_decode("TWE"), Some(b"Ma".to_vec()));
+        assert_eq!(base64_decode("T"), None);
+        assert_eq!(base64_decode("T*=="), None);
+    }
+
+    #[test]
+    fn a_key_is_one_safe_file_name() {
+        assert_eq!(file_name("v1/entry/a b"), "v1%2Fentry%2Fa%20b");
+        assert_eq!(file_name(".."), "%2E.");
+        let long = file_name(&"x/".repeat(200));
+        assert!(long.len() < 200 && long.contains('~'), "{long}");
+        assert_ne!(long, file_name(&"x/".repeat(201)));
+    }
+}

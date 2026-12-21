@@ -8,6 +8,10 @@
 //! 4. The user file: `onebudgetspec/config.yaml` in the user's configuration directory.
 //! 5. The default, declared in [`crate::history`].
 //!
+//! Beside `analysis`, the keys `repositories`, `provider` and `cache` say where history comes
+//! from ([`crate::history::HistorySetup`]); each is replaced whole by the highest layer that
+//! states it, and none is kept with a saved run.
+//!
 //! Mappings merge key by key; a list or single value is replaced whole. A flag's or
 //! variable's value is read as YAML. `--config FILE`, else `ONEBUDGETSPEC_CONFIG`, names one
 //! file read in place of both files, as the project layer. An unknown key, a wrong type or a
@@ -20,7 +24,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::history;
+use crate::history::{self, HistorySetup, setup};
 use crate::measured::SavedAnalysis;
 use crate::model::SCHEMA_VERSION;
 
@@ -269,6 +273,8 @@ pub struct Configuration {
     pub analysis: Analysis,
     #[serde(skip)]
     saved: SavedAnalysis,
+    #[serde(skip)]
+    history: HistorySetup,
 }
 
 /// A `schema_version` this release writes, refusing any other.
@@ -292,6 +298,12 @@ impl Configuration {
     #[must_use]
     pub fn saved_analysis(&self) -> Option<SavedAnalysis> {
         (!self.saved.is_empty()).then(|| self.saved.clone())
+    }
+
+    /// Where history comes from: the `repositories`, `provider` and `cache` keys.
+    #[must_use]
+    pub fn history(&self) -> &HistorySetup {
+        &self.history
     }
 
     /// One line per key: its path, its value, and the layer and name that stated it.
@@ -559,11 +571,11 @@ enum Stated {
 /// read.
 pub fn resolve(sources: &Sources) -> Result<Configuration, ConfigError> {
     // Highest layer first, so the first to state a key wins.
-    let mut stated = Vec::new();
+    let mut stated = StatedKeys::default();
     stated_by_flags(sources, &mut stated)?;
     stated_by_environment(sources, &mut stated)?;
     let saved = stated_by_files(sources, &mut stated)?;
-    let pick = |key: Key| stated.iter().find(|(stated, _, _)| *stated == key);
+    let pick = |key: Key| stated.analysis.iter().find(|(stated, _, _)| *stated == key);
     let number = |key: Key, default: f64| match pick(key) {
         Some((_, Stated::Number(value), origin)) => setting(*value, origin),
         _ => Setting {
@@ -598,11 +610,17 @@ pub fn resolve(sources: &Sources) -> Result<Configuration, ConfigError> {
             noise_floor_percent: number(Key::NoiseFloorPercent, defaults.noise_floor_percent),
         },
         saved,
+        history: setup::setup(stated.sources.into_iter().map(|(_, value, _)| value)),
     })
 }
 
-/// What a layer stated: each key, its checked value, and where it came from.
-type StatedKeys = Vec<(Key, Stated, Origin)>;
+/// What the layers stated: each key, its checked value, and where it came from, the highest
+/// layer's first.
+#[derive(Default)]
+struct StatedKeys {
+    analysis: Vec<(Key, Stated, Origin)>,
+    sources: Vec<(String, setup::Stated, Origin)>,
+}
 
 fn stated_by_flags(sources: &Sources, stated: &mut StatedKeys) -> Result<(), ConfigError> {
     // The last --set of a path wins, so the flags are read from the last.
@@ -710,7 +728,7 @@ fn stated_by_files(
         };
         // Collected apart, so the project file's saved settings are all it states even
         // where a higher layer wins.
-        let mut own = Vec::new();
+        let mut own = StatedKeys::default();
         match value {
             Value::Null => {}
             Value::Object(_) => collect(&[], value, &origin, &mut own)?,
@@ -722,12 +740,17 @@ fn stated_by_files(
                 });
             }
         }
-        for (key, value, origin) in own {
+        for (key, value, origin) in own.analysis {
             if layer == Layer::Project {
                 save(&mut saved, key, value);
             }
-            if !stated.iter().any(|(stated, _, _)| *stated == key) {
-                stated.push((key, value, origin));
+            if !stated.analysis.iter().any(|(stated, _, _)| *stated == key) {
+                stated.analysis.push((key, value, origin));
+            }
+        }
+        for (key, value, origin) in own.sources {
+            if !stated.sources.iter().any(|(stated, _, _)| *stated == key) {
+                stated.sources.push((key, value, origin));
             }
         }
     }
@@ -785,7 +808,7 @@ fn configuration_path(name: &str) -> Option<String> {
         .map(str::to_lowercase)
         .collect::<Vec<_>>()
         .join(".");
-    (rest.contains("__") || path == SECTION).then_some(path)
+    (rest.contains("__") || path == SECTION || setup::KEYS.contains(&path.as_str())).then_some(path)
 }
 
 fn segments(path: &str, origin: &Origin) -> Result<Vec<String>, ConfigError> {
@@ -858,8 +881,15 @@ fn collect(
                 return Err(unknown(&shown, origin));
             };
             let checked = check(&value, key.kind()).map_err(refuse)?;
-            if !stated.iter().any(|(stated, _, _)| *stated == key) {
-                stated.push((key, checked, origin.clone()));
+            if !stated.analysis.iter().any(|(stated, _, _)| *stated == key) {
+                stated.analysis.push((key, checked, origin.clone()));
+            }
+            Ok(())
+        }
+        [key] if setup::KEYS.contains(&key.as_str()) => {
+            let checked = setup::check(key, value).map_err(refuse)?;
+            if !stated.sources.iter().any(|(stated, _, _)| stated == key) {
+                stated.sources.push((key.clone(), checked, origin.clone()));
             }
             Ok(())
         }
@@ -871,6 +901,7 @@ fn unknown(path: &str, origin: &Origin) -> ConfigError {
     let keys: Vec<String> = Key::ALL
         .iter()
         .map(|key| format!("{SECTION}.{}", key.name()))
+        .chain(setup::KEYS.iter().map(|key| (*key).to_owned()))
         .collect();
     ConfigError {
         key: path.to_owned(),

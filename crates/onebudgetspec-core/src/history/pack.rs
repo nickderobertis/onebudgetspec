@@ -212,14 +212,19 @@ impl HistoryPack {
                 .get(item.budget)
                 .is_some_and(|budget| budget.file == file && budget.id == id)
         })?;
-        Some(CarriedCounts {
-            steps: item.steps.len(),
-            limits: item.limits.len(),
-            accepted: item.steps.iter().filter(|s| s.accepted.is_some()).count(),
-            loosest: item.loosest.is_some(),
-            remeasured: item.remeasured.len(),
-            left_out: item.left_out.unwrap_or_default(),
-        })
+        Some(counts_of(item))
+    }
+
+    /// What the carried history of every budget it carries holds, by file and id.
+    pub(super) fn carried_counts(&self) -> HashMap<(String, String), CarriedCounts> {
+        self.wire
+            .carried
+            .iter()
+            .filter_map(|item| {
+                let budget = self.wire.budgets.get(item.budget)?;
+                Some(((budget.file.clone(), budget.id.clone()), counts_of(item)))
+            })
+            .collect()
     }
 
     /// What budget `id` of `file` no longer holds, when it counts anything.
@@ -235,6 +240,14 @@ impl HistoryPack {
         decode(&self.wire, &|index| index)
     }
 
+    /// The same file without its runs: what a reader needs once the runs are read apart,
+    /// its carried history, commits and settings.
+    pub(super) fn without_runs(&self) -> Self {
+        let mut wire = self.wire.clone();
+        wire.runs.clear();
+        Self { wire }
+    }
+
     /// The commit of the oldest run it holds.
     pub(super) fn oldest_sha(&self) -> Option<&str> {
         let run = self.wire.runs.first()?;
@@ -245,6 +258,17 @@ impl HistoryPack {
     pub(super) fn newest_sha(&self) -> Option<&str> {
         let run = self.wire.runs.last()?;
         self.wire.commits.get(run.commit).map(|c| c.sha.as_str())
+    }
+}
+
+fn counts_of(item: &CarriedWire) -> CarriedCounts {
+    CarriedCounts {
+        steps: item.steps.len(),
+        limits: item.limits.len(),
+        accepted: item.steps.iter().filter(|s| s.accepted.is_some()).count(),
+        loosest: item.loosest.is_some(),
+        remeasured: item.remeasured.len(),
+        left_out: item.left_out.unwrap_or_default(),
     }
 }
 

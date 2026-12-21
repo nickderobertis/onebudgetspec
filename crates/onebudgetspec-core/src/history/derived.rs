@@ -1,0 +1,546 @@
+//! What the cache holds of one repository, worked out once from its fetched entries: each
+//! budget's readings in every run held, what it measured at each, and what the compact file
+//! carried and counted as left out. [`Held`] is that, and the derived file a cache keeps per
+//! repository is it written down, so that a query reads one file instead of parsing every
+//! entry. It holds no analysis, so a changed setting needs no rebuild, and it never changes
+//! an answer: [`Held::analyse`] gives what [`analyse`](super::analyse) gives over the entries
+//! it was built from.
+
+use std::collections::{BTreeMap, HashSet};
+
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+
+use super::pack::Dropped;
+use super::{
+    AnalysisSettings, Base, CarriedCounts, Commit, HISTORY_COMMITS, History, HistoryPack, Judged,
+    Reach, Read, Reading, Rejected, SampleRange, SavedRuns, Taken, judge_held, readings, replays,
+    same_measurement, window,
+};
+use crate::ListedBudget;
+use crate::measured::{BudgetExtras, Link, ListedWire, MeasuredRun};
+
+/// The version of the derived file's layout; a file of another is rebuilt.
+pub(super) const LAYOUT: u32 = 1;
+
+/// What the cache holds of one repository's base branch.
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq)]
+pub struct Held {
+    /// The base branch, its commits newest first.
+    pub base: Base,
+    /// Whether every run could be analysed, or only the newest 20-commit file.
+    pub reach: Reach,
+    /// Every budget a held run catalogs, by file then id.
+    pub budgets: Vec<HeldBudget>,
+    /// The saved runs left out because they did not parse or were not valid.
+    pub rejected: Vec<Rejected>,
+    /// What the compact history left out for size, when it left out anything.
+    pub dropped: Option<Dropped>,
+    /// The base position of each run held, oldest first.
+    positions: Vec<usize>,
+    /// The compact history the analysis starts from, without its runs.
+    pack: Option<HistoryPack>,
+}
+
+/// One budget's readings in the runs held.
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq)]
+pub struct HeldBudget {
+    /// Its budgets file.
+    pub file: String,
+    /// Its id.
+    pub id: String,
+    /// What the compact history carried of it from before its runs, and counted as left
+    /// out; `None` when it carried nothing of it.
+    pub carried: Option<CarriedCounts>,
+    /// Each distinct declaration it was measured under, oldest first.
+    versions: Vec<(ListedBudget, BudgetExtras)>,
+    /// Its reading in every run held that catalogs it, oldest first.
+    reads: Vec<HeldRead>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct HeldRead {
+    position: usize,
+    version: usize,
+    reading: Result<f64, String>,
+    measured_at: Option<DateTime<Utc>>,
+    started_at: Option<DateTime<Utc>>,
+    ended_at: Option<DateTime<Utc>>,
+    link: Option<Link>,
+    samples: Option<SampleRange>,
+}
+
+impl HeldRead {
+    fn taken(&self) -> Taken {
+        Taken {
+            reading: self.reading.clone(),
+            measured_at: self.measured_at,
+            started_at: self.started_at,
+            ended_at: self.ended_at,
+            link: self.link.clone(),
+            samples: self.samples,
+        }
+    }
+}
+
+/// One distinct measurement of a budget, at the first commit that held it.
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq)]
+pub struct Measurement {
+    /// The commit whose run first held it.
+    pub commit: Commit,
+    /// The value and its time, or why there is none.
+    pub reading: Reading,
+    /// How many later commits replayed it from a build cache.
+    pub replays: u32,
+    /// The range of its samples, when it states any.
+    pub samples: Option<SampleRange>,
+    /// The budget's limit then.
+    pub limit: f64,
+    /// What it measured: the declaration it was taken under.
+    pub measured_as: ListedBudget,
+}
+
+impl HeldBudget {
+    /// Each distinct declaration it was measured under, oldest first.
+    #[must_use]
+    pub fn declarations(&self) -> Vec<&ListedBudget> {
+        self.versions.iter().map(|(budget, _)| budget).collect()
+    }
+}
+
+impl Held {
+    /// What `saved` holds of `base`, analysed as [`analyse`](super::analyse) would with no
+    /// current run.
+    #[must_use]
+    pub(super) fn from_runs(base: Base, saved: &SavedRuns) -> Self {
+        let mut rejected = Vec::new();
+        let windowed = window(&base, saved, None, HISTORY_COMMITS, &mut rejected);
+        let positions: Vec<usize> = windowed
+            .runs
+            .iter()
+            .map(|(position, _)| *position)
+            .collect();
+        let pack = windowed.pack.as_deref().map(HistoryPack::without_runs);
+        let mut carried = pack
+            .as_ref()
+            .map(HistoryPack::carried_counts)
+            .unwrap_or_default();
+        let budgets = readings(&windowed.runs)
+            .into_iter()
+            .map(|((file, id), reads)| {
+                let mut versions: Vec<(ListedBudget, BudgetExtras)> = Vec::new();
+                let reads = reads
+                    .into_iter()
+                    .map(|read| {
+                        let same = versions.last().is_some_and(|(budget, extras)| {
+                            budget == read.budget && *extras == read.extras
+                        });
+                        if !same {
+                            versions.push((read.budget.clone(), read.extras.clone()));
+                        }
+                        HeldRead {
+                            position: read.position,
+                            version: versions.len() - 1,
+                            reading: read.taken.reading,
+                            measured_at: read.taken.measured_at,
+                            started_at: read.taken.started_at,
+                            ended_at: read.taken.ended_at,
+                            link: read.taken.link,
+                            samples: read.taken.samples,
+                        }
+                    })
+                    .collect();
+                HeldBudget {
+                    file: file.to_owned(),
+                    id: id.to_owned(),
+                    carried: carried.remove(&(file.to_owned(), id.to_owned())),
+                    versions,
+                    reads,
+                }
+            })
+            .collect();
+        Self {
+            reach: windowed.reach,
+            dropped: pack.as_ref().and_then(HistoryPack::dropped),
+            base,
+            budgets,
+            rejected,
+            positions,
+            pack,
+        }
+    }
+
+    /// The commits of the runs held, oldest first.
+    #[must_use]
+    pub fn commits(&self) -> Vec<&Commit> {
+        self.positions
+            .iter()
+            .filter_map(|position| self.base.commits.get(*position))
+            .collect()
+    }
+
+    /// Budget `id` of `file`.
+    #[must_use]
+    pub fn budget(&self, file: &str, id: &str) -> Option<&HeldBudget> {
+        self.budgets
+            .iter()
+            .find(|budget| budget.file == file && budget.id == id)
+    }
+
+    /// `budget`'s distinct measurements, oldest first, each with how many later commits
+    /// replayed it; a failed or missing reading is one of its own.
+    #[must_use]
+    pub fn measurements(&self, budget: &HeldBudget) -> Vec<Measurement> {
+        let mut measurements: Vec<Measurement> = Vec::new();
+        let mut before: Option<Taken> = None;
+        for read in &budget.reads {
+            let Some(commit) = self.base.commits.get(read.position) else {
+                continue;
+            };
+            let taken = read.taken();
+            let (measured_as, _) = &budget.versions[read.version];
+            let replay = read.reading.is_ok()
+                && before
+                    .as_ref()
+                    .is_some_and(|before| before.reading.is_ok() && replays(before, &taken));
+            match (replay, measurements.last_mut()) {
+                (true, Some(last)) => last.replays += 1,
+                _ => measurements.push(Measurement {
+                    commit: commit.clone(),
+                    reading: match &read.reading {
+                        Ok(value) => Reading::Value {
+                            value: *value,
+                            at: read
+                                .measured_at
+                                .or(read.ended_at)
+                                .unwrap_or(commit.committed_at),
+                            replayed: false,
+                        },
+                        Err(reason) => Reading::Absent {
+                            reason: reason.clone(),
+                        },
+                    },
+                    replays: 0,
+                    samples: read.samples,
+                    limit: measured_as.threshold,
+                    measured_as: measured_as.clone(),
+                }),
+            }
+            before = Some(taken);
+        }
+        measurements
+    }
+
+    /// The commit of the first run of each of `budget`'s stretches held, oldest first: where
+    /// what it measures changed.
+    #[must_use]
+    pub fn stretch_starts(&self, budget: &HeldBudget) -> Vec<&Commit> {
+        let mut starts = Vec::new();
+        let mut before: Option<&ListedBudget> = None;
+        for read in &budget.reads {
+            let (declared, _) = &budget.versions[read.version];
+            if before.is_none_or(|before| !same_measurement(before, declared))
+                && let Some(commit) = self.base.commits.get(read.position)
+            {
+                starts.push(commit);
+            }
+            before = Some(declared);
+        }
+        starts
+    }
+
+    /// The history of what is held, and, when `current` is given, how each of its results
+    /// stands, as [`analyse`](super::analyse) gives it over the runs this was built from.
+    /// `current`'s commit is never part of the history it is judged by; where the runs held
+    /// were more than [`HISTORY_COMMITS`] and `current` is one of them, the older ones were
+    /// already folded with it among them.
+    #[must_use]
+    pub fn analyse(&self, current: Option<&MeasuredRun>, settings: &AnalysisSettings) -> History {
+        let own = current.and_then(|current| {
+            self.base
+                .commits
+                .iter()
+                .position(|commit| commit.sha == current.run.head_sha)
+        });
+        let positions: Vec<usize> = self
+            .positions
+            .iter()
+            .copied()
+            .filter(|position| Some(*position) != own)
+            .collect();
+        let mut reads: BTreeMap<(&str, &str), Vec<Read<'_>>> = BTreeMap::new();
+        let mut newest_catalog: HashSet<(&str, &str)> = HashSet::new();
+        let newest = positions.last().copied();
+        for budget in &self.budgets {
+            let kept: Vec<Read<'_>> = budget
+                .reads
+                .iter()
+                .filter(|read| Some(read.position) != own)
+                .map(|read| {
+                    let (declared, extras) = &budget.versions[read.version];
+                    Read {
+                        position: read.position,
+                        budget: declared,
+                        extras: extras.clone(),
+                        taken: read.taken(),
+                    }
+                })
+                .collect();
+            if kept.is_empty() {
+                continue;
+            }
+            if kept.last().map(|read| read.position) == newest {
+                newest_catalog.insert((&budget.file, &budget.id));
+            }
+            reads.insert((&budget.file, &budget.id), kept);
+        }
+        judge_held(
+            &Judged {
+                base: &self.base,
+                settings,
+                reach: self.reach,
+                positions: &positions,
+                newest_catalog: newest.map(|_| newest_catalog),
+                pack: self.pack.as_ref(),
+            },
+            reads,
+            self.rejected.clone(),
+            current,
+        )
+    }
+
+    /// The derived file: this, and the names of what it was built from.
+    pub(super) fn to_file(&self, built_from: &[String]) -> Vec<u8> {
+        let file = DerivedFile {
+            layout: LAYOUT,
+            built_from: built_from.to_vec(),
+            repository: self.base.repository.clone(),
+            base_ref: self.base.base_ref.clone(),
+            commits: self.base.commits.iter().map(CommitDoc::new).collect(),
+            limited: self.reach == Reach::Limited,
+            rejected: self
+                .rejected
+                .iter()
+                .map(|rejected| [rejected.name.clone(), rejected.reason.clone()])
+                .collect(),
+            positions: self.positions.clone(),
+            pack: self.pack.clone(),
+            budgets: self
+                .budgets
+                .iter()
+                .map(|budget| BudgetDoc {
+                    file: budget.file.clone(),
+                    id: budget.id.clone(),
+                    versions: budget
+                        .versions
+                        .iter()
+                        .map(|(declared, extras)| VersionDoc {
+                            threshold: declared.threshold.to_bits(),
+                            listed: ListedWire::new(declared, Some(extras)),
+                        })
+                        .collect(),
+                    reads: budget.reads.iter().map(ReadDoc::new).collect(),
+                })
+                .collect(),
+        };
+        serde_json::to_vec(&file).unwrap_or_default()
+    }
+
+    /// What a derived file holds, when it is of this layout and was built from exactly
+    /// `built_from`; `None` for one that is missing, unreadable, of another layout or
+    /// behind.
+    pub(super) fn from_file(bytes: &[u8], built_from: &[String]) -> Option<Self> {
+        let file: DerivedFile = serde_json::from_slice(bytes).ok()?;
+        if file.layout != LAYOUT || file.built_from != built_from {
+            return None;
+        }
+        let commits: Vec<Commit> = file.commits.into_iter().map(CommitDoc::commit).collect();
+        let count = commits.len();
+        let mut carried = file
+            .pack
+            .as_ref()
+            .map(HistoryPack::carried_counts)
+            .unwrap_or_default();
+        let budgets: Vec<HeldBudget> = file
+            .budgets
+            .into_iter()
+            .map(|doc| {
+                let versions: Vec<(ListedBudget, BudgetExtras)> = doc
+                    .versions
+                    .into_iter()
+                    .map(|version| {
+                        let (mut declared, extras) = version.listed.split();
+                        declared.threshold = f64::from_bits(version.threshold);
+                        (declared, extras)
+                    })
+                    .collect();
+                let reads: Option<Vec<HeldRead>> = doc
+                    .reads
+                    .into_iter()
+                    .map(|read| read.held(versions.len(), count))
+                    .collect();
+                let carried = carried.remove(&(doc.file.clone(), doc.id.clone()));
+                Some(HeldBudget {
+                    file: doc.file,
+                    id: doc.id,
+                    carried,
+                    versions,
+                    reads: reads?,
+                })
+            })
+            .collect::<Option<_>>()?;
+        if file.positions.iter().any(|position| *position >= count) {
+            return None;
+        }
+        Some(Self {
+            base: Base::new(file.repository, file.base_ref, commits),
+            reach: if file.limited {
+                Reach::Limited
+            } else {
+                Reach::Full
+            },
+            budgets,
+            rejected: file
+                .rejected
+                .into_iter()
+                .map(|[name, reason]| Rejected { name, reason })
+                .collect(),
+            dropped: file.pack.as_ref().and_then(HistoryPack::dropped),
+            positions: file.positions,
+            pack: file.pack,
+        })
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct DerivedFile {
+    layout: u32,
+    built_from: Vec<String>,
+    repository: String,
+    base_ref: String,
+    commits: Vec<CommitDoc>,
+    limited: bool,
+    rejected: Vec<[String; 2]>,
+    positions: Vec<usize>,
+    pack: Option<HistoryPack>,
+    budgets: Vec<BudgetDoc>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct CommitDoc {
+    sha: String,
+    summary: String,
+    author: String,
+    committed_at: DateTime<Utc>,
+    url: Option<String>,
+}
+
+impl CommitDoc {
+    fn new(commit: &Commit) -> Self {
+        Self {
+            sha: commit.sha.clone(),
+            summary: commit.summary.clone(),
+            author: commit.author.clone(),
+            committed_at: commit.committed_at,
+            url: commit.url.clone(),
+        }
+    }
+
+    fn commit(self) -> Commit {
+        Commit {
+            sha: self.sha,
+            summary: self.summary,
+            author: self.author,
+            committed_at: self.committed_at,
+            url: self.url,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct BudgetDoc {
+    file: String,
+    id: String,
+    versions: Vec<VersionDoc>,
+    reads: Vec<ReadDoc>,
+}
+
+/// A declaration, its limit kept as its bits so it reads back exactly.
+#[derive(Serialize, Deserialize)]
+struct VersionDoc {
+    threshold: u64,
+    listed: ListedWire,
+}
+
+/// A reading, every figure kept as its bits so it reads back exactly.
+#[derive(Serialize, Deserialize)]
+struct ReadDoc {
+    position: usize,
+    version: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    value: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    measured_at: Option<DateTime<Utc>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    started_at: Option<DateTime<Utc>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ended_at: Option<DateTime<Utc>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    link: Option<Link>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    samples: Option<(u32, u64, u64)>,
+}
+
+impl ReadDoc {
+    fn new(read: &HeldRead) -> Self {
+        let (value, reason) = match &read.reading {
+            Ok(value) => (Some(value.to_bits()), None),
+            Err(reason) => (None, Some(reason.clone())),
+        };
+        Self {
+            position: read.position,
+            version: read.version,
+            value,
+            reason,
+            measured_at: read.measured_at,
+            started_at: read.started_at,
+            ended_at: read.ended_at,
+            link: read.link.clone(),
+            samples: read
+                .samples
+                .map(|range| (range.count, range.low.to_bits(), range.high.to_bits())),
+        }
+    }
+
+    /// The reading, when it names a declaration and commit there are and holds exactly one
+    /// of a value and a reason.
+    fn held(self, versions: usize, commits: usize) -> Option<HeldRead> {
+        if self.version >= versions || self.position >= commits {
+            return None;
+        }
+        let reading = match (self.value, self.reason) {
+            (Some(bits), None) => Ok(f64::from_bits(bits)),
+            (None, Some(reason)) => Err(reason),
+            _ => return None,
+        };
+        Some(HeldRead {
+            position: self.position,
+            version: self.version,
+            reading,
+            measured_at: self.measured_at,
+            started_at: self.started_at,
+            ended_at: self.ended_at,
+            link: self.link,
+            samples: self.samples.map(|(count, low, high)| SampleRange {
+                count,
+                low: f64::from_bits(low),
+                high: f64::from_bits(high),
+            }),
+        })
+    }
+}
