@@ -426,6 +426,115 @@ fn a_saved_removed_budget_no_judging_could_write_is_refused_naming_what_is_wrong
     ]);
 }
 
+#[test]
+fn a_saved_regression_no_history_could_find_is_refused_wherever_it_is_held() {
+    let open = open_regression();
+    let mut closed_early = open.clone();
+    closed_early["state"] = json!("fixed");
+    closed_early["closed_at"] = json!("2025-12-31T00:00:00Z");
+    let mut open_closed = open.clone();
+    open_closed["closed_at"] = json!("2026-01-02T00:00:00Z");
+    let mut negative_noise = open.clone();
+    negative_noise["normal"]["noise"] = json!(-1.0);
+    let mut negative_ratio = open.clone();
+    negative_ratio["noise_ratio"] = json!(-4.0);
+    let mut no_measurements = open.clone();
+    no_measurements["normal"]["measurements"] = json!(0);
+    let held = |regression: &Value| {
+        let remeasured = json!({
+            "at": "2026-01-05T00:00:00Z", "changed": ["unit"],
+            "from": {"measure_unit": "ms", "direction": "max"}, "regression": regression,
+        });
+        [
+            saved_analysis(
+                json!([{"file": "budgets.yaml", "id": "build", "regression": regression}]),
+                json!([]),
+            ),
+            saved_analysis(
+                json!([{"file": "budgets.yaml", "id": "build", "remeasured": remeasured}]),
+                json!([]),
+            ),
+            saved_analysis(json!([]), json!([removed("gone", regression)])),
+        ]
+    };
+    for analysis in held(&open) {
+        assert_eq!(read_saved(analysis), Ok(()));
+    }
+    let figures = "'s regression must have finite figures";
+    let closing = "regression must be open with no closing, or closed no earlier";
+    for (regression, refused) in [
+        (&negative_noise, figures),
+        (&negative_ratio, figures),
+        (&no_measurements, figures),
+        (&open_closed, closing),
+        (&closed_early, closing),
+    ] {
+        for analysis in held(regression) {
+            let error = read_saved(analysis).unwrap_err();
+            assert!(error.contains(refused), "{refused}: {error}");
+        }
+    }
+    let nothing_changed = json!({
+        "at": "2026-01-05T00:00:00Z", "changed": [],
+        "from": {"measure_unit": "ms", "direction": "max"},
+    });
+    refused_as(vec![(
+        saved_analysis(
+            json!([{"file": "budgets.yaml", "id": "build", "remeasured": nothing_changed}]),
+            json!([]),
+        ),
+        "budgets.yaml#build is measured differently with nothing changed",
+    )]);
+}
+
+#[test]
+fn an_input_or_report_read_through_serde_is_refused_as_read_input_refuses_it() {
+    let generated = generated();
+    let input = MeasuredInput::from_history_with(
+        pull_request(&generated, 150.0),
+        &history(&generated),
+        &Analysis::default(),
+    );
+    let compared = compare(&input, &Analysis::default());
+    let written = serde_json::to_value(&input).unwrap();
+    let report = serde_json::to_value(&compared).unwrap();
+    assert!(serde_json::from_value::<MeasuredInput>(written.clone()).is_ok());
+    assert!(serde_json::from_value::<MeasuredComparison>(report.clone()).is_ok());
+    let twice =
+        json!([{"file": "budgets.yaml", "id": "build"}, {"file": "budgets.yaml", "id": "build"}]);
+    let refusals = |document: &Value, version: &str| {
+        let mut judged_twice = document.clone();
+        judged_twice["analysis"]["budgets"] = twice.clone();
+        let mut other_version = document.clone();
+        other_version["schema_version"] = json!(2);
+        let mut invalid_run = document.clone();
+        invalid_run["current"]["head_sha"] = json!(" ");
+        vec![
+            (
+                judged_twice,
+                "analysis: budgets.yaml#build is judged more than once".to_owned(),
+            ),
+            (
+                other_version,
+                format!("unsupported {version} schema_version"),
+            ),
+            (invalid_run, "head_sha".to_owned()),
+        ]
+    };
+    for (broken, refused) in refusals(&written, "comparison input") {
+        let error = serde_json::from_value::<MeasuredInput>(broken)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains(&refused), "{refused}: {error}");
+    }
+    for (broken, refused) in refusals(&report, "comparison report") {
+        let error = serde_json::from_value::<MeasuredComparison>(broken)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains(&refused), "{refused}: {error}");
+    }
+}
+
 /// `pr` with its one budget a minimum, limited at `limit`.
 fn minimum(mut pr: MeasuredRun, limit: f64) -> MeasuredRun {
     pr.run.catalog[0].direction = onebudgetspec_core::Direction::Min;

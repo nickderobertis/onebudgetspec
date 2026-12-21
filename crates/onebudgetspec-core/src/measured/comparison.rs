@@ -304,8 +304,8 @@ impl ComparisonAnalysis {
             .map(|judged| {
                 let row = &judged.row;
                 let mut budget = JudgedBudget::new(row.file.clone(), row.id.clone());
-                if judged.remeasured_here {
-                    budget.remeasured.clone_from(&row.remeasured);
+                if judged.remeasured_here.is_some() {
+                    budget.remeasured.clone_from(&judged.remeasured_here);
                 } else {
                     budget.baseline.clone_from(&row.baseline);
                     budget.regression.clone_from(&row.regression);
@@ -505,9 +505,7 @@ pub fn read_input(bytes: &[u8]) -> Result<(MeasuredInput, Vec<String>), String> 
         analysis: Option<&'a RawValue>,
     }
     let saved: SavedInput<'_> = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
-    if saved.schema_version != 1 {
-        return Err("unsupported comparison input schema_version".into());
-    }
+    check_version(saved.schema_version, "comparison input")?;
     let written = saved
         .analysis
         .filter(|text| text.get() != "null")
@@ -520,11 +518,10 @@ pub fn read_input(bytes: &[u8]) -> Result<(MeasuredInput, Vec<String>), String> 
                 .map_err(|error| format!("analysis: {error}"))
         })
         .transpose()?;
-    comparison::validate_run(&saved.current.run)?;
-    if let Some(written) = &written {
-        validate_saved(&written.read, &saved.current)
-            .map_err(|error| format!("analysis: {error}"))?;
-    }
+    validate_judged(
+        &saved.current,
+        written.as_ref().map(|written| &written.read),
+    )?;
     let mut diagnostics = Vec::new();
     let baseline = saved
         .baseline
@@ -552,11 +549,65 @@ pub fn read_input(bytes: &[u8]) -> Result<(MeasuredInput, Vec<String>), String> 
     ))
 }
 
+/// Refuse a saved comparison `document` of another version.
+fn check_version(schema_version: u32, document: &str) -> Result<(), String> {
+    if schema_version == 1 {
+        Ok(())
+    } else {
+        Err(format!("unsupported {document} schema_version"))
+    }
+}
+
+/// Refuse an invalid change's run, and a saved judgement of it no judging could have
+/// written.
+fn validate_judged(
+    current: &MeasuredRun,
+    analysis: Option<&ComparisonAnalysis>,
+) -> Result<(), String> {
+    comparison::validate_run(&current.run)?;
+    analysis.map_or(Ok(()), |analysis| {
+        validate_saved(analysis, current).map_err(|error| format!("analysis: {error}"))
+    })
+}
+
+/// Refuse a saved regression no history could have found: a level, size or noise that is
+/// not finite or is negative where it cannot be, a level of no measurements, and an open
+/// one with a closing or a closed one without one, or closed before it opened.
+fn validate_regression(name: &str, regression: &Regression) -> Result<(), String> {
+    let normal = &regression.normal;
+    let sound = normal.mean.is_finite()
+        && normal.noise.is_finite()
+        && normal.noise >= 0.0
+        && normal.measurements > 0
+        && regression.noise_ratio.is_finite()
+        && regression.noise_ratio >= 0.0
+        && regression.amount.is_finite()
+        && regression.percent.is_none_or(f64::is_finite);
+    if !sound {
+        return Err(format!(
+            "{name}'s regression must have finite figures, no negative noise and a normal level \
+             of at least one measurement"
+        ));
+    }
+    let closing = match (regression.is_open(), regression.closed_at) {
+        (true, None) => true,
+        (false, Some(closed)) => closed >= regression.opened_at,
+        _ => false,
+    };
+    if !closing {
+        return Err(format!(
+            "{name}'s regression must be open with no closing, or closed no earlier than it opened"
+        ));
+    }
+    Ok(())
+}
+
 /// Refuse a saved judgement no judging could have written, without judging again: each
 /// budget judged once and declared by the change's run, each removed one once and not
 /// declared with an open regression, every expected range finite, holding its mean and from
 /// at least one commit, and every accepted pair of limits loosened to the result's own
-/// limit, which takes its value in.
+/// limit, which takes its value in; every regression as [`validate_regression`] reads it,
+/// and every change of measurement naming what changed.
 fn validate_saved(analysis: &ComparisonAnalysis, current: &MeasuredRun) -> Result<(), String> {
     let declared = |file: &str, id: &str| {
         current
@@ -586,6 +637,19 @@ fn validate_saved(analysis: &ComparisonAnalysis, current: &MeasuredRun) -> Resul
                     "{name}'s expected range must be finite and hold its mean, its deviation \
                      not negative and its commits at least one"
                 ));
+            }
+        }
+        if let Some(regression) = &judged.regression {
+            validate_regression(&name, regression)?;
+        }
+        if let Some(remeasured) = &judged.remeasured {
+            if remeasured.changed.is_empty() {
+                return Err(format!(
+                    "{name} is measured differently with nothing changed"
+                ));
+            }
+            if let Some(regression) = &remeasured.regression {
+                validate_regression(&name, regression)?;
             }
         }
         if let Some((from, to)) = judged.accepted {
@@ -626,6 +690,7 @@ fn validate_saved(analysis: &ComparisonAnalysis, current: &MeasuredRun) -> Resul
                 "{name} is removed but the change's run declares it"
             ));
         }
+        validate_regression(&name, &gone.regression)?;
         if !gone.regression.is_open() {
             return Err(format!(
                 "{name} is removed with a regression that is not open"
@@ -714,6 +779,9 @@ impl Serialize for MeasuredInput {
 impl<'de> Deserialize<'de> for MeasuredInput {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let wire = InputWire::deserialize(deserializer)?;
+        check_version(wire.schema_version, "comparison input")
+            .and_then(|()| validate_judged(&wire.current, wire.analysis.as_ref()))
+            .map_err(serde::de::Error::custom)?;
         Ok(Self {
             schema_version: wire.schema_version,
             current: wire.current,
@@ -752,6 +820,9 @@ impl Serialize for MeasuredComparison {
 impl<'de> Deserialize<'de> for MeasuredComparison {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let wire = ReportWire::deserialize(deserializer)?;
+        check_version(wire.schema_version, "comparison report")
+            .and_then(|()| validate_judged(&wire.current, wire.analysis.as_ref()))
+            .map_err(serde::de::Error::custom)?;
         Ok(Self {
             report: ComparisonReport {
                 schema_version: wire.schema_version,

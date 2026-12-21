@@ -197,8 +197,8 @@ pub(crate) struct Judged {
     pub row: BudgetRow,
     /// The limits from and to, where this change's own loosening accepted the row.
     pub accepted: Option<(f64, f64)>,
-    /// Whether this change measures the budget differently from the base.
-    pub remeasured_here: bool,
+    /// What this change measures differently from the base's newest stretch, where it does.
+    pub remeasured_here: Option<Remeasured>,
 }
 
 /// A change judged: the document, and how each row was judged.
@@ -463,7 +463,7 @@ impl BeforeLanding<'_> {
         let mut judged = Judged {
             row,
             accepted: None,
-            remeasured_here: false,
+            remeasured_here: None,
         };
         let newest = history.and_then(BudgetHistory::newest);
         let current = history.and_then(|history| history.current.as_ref());
@@ -485,7 +485,7 @@ impl BeforeLanding<'_> {
             Standing::Unjudged { reason } if reason == NOT_COMPARABLE => {
                 if let (Some(stretch), Some(history), Some(at)) = (newest, history, at) {
                     self.remeasure(row, history, stretch, budget, at);
-                    judged.remeasured_here = true;
+                    judged.remeasured_here.clone_from(&row.remeasured);
                 }
             }
             Standing::Unjudged { reason } => {
