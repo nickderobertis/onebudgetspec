@@ -655,17 +655,18 @@ fn attempt(setup: &Setup, args: &[&str]) -> Run {
     run_in(setup.path(), args, &environment)
 }
 
-/// The text of `tree`, `shifts`, `change` and `export` leads with its result and names each
-/// folder, shift, row, removed budget, next page and file count it answers with, every time
-/// dated.
+/// A line of text that dates what it says.
+fn dated(text: &str) {
+    assert!(text.contains(" UTC"), "{text}");
+}
+
+/// The text of `tree` and `shifts` leads with its totals and window and names each folder
+/// and shift, its size in σ and its date.
 #[test]
-fn the_tree_shifts_change_and_export_read_as_text() {
+fn the_tree_and_shifts_read_as_text() {
     let exported = Exported::new();
     let setup = &exported.setup;
     let window = exported.window();
-    let dated = |text: &str| {
-        assert!(text.contains(" UTC"), "{text}");
-    };
 
     let tree = ask(
         setup,
@@ -708,6 +709,14 @@ fn the_tree_shifts_change_and_export_read_as_text() {
         "{budget}"
     );
     assert!(!shifts.contains("× noise"), "{shifts}");
+}
+
+/// The text of `change` and `export` leads with its result and names each row, removed
+/// budget, next page and file count it answers with, every time dated.
+#[test]
+fn a_change_and_an_export_read_as_text() {
+    let exported = Exported::new();
+    let setup = &exported.setup;
 
     let change = ask(
         setup,
