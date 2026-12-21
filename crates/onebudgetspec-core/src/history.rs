@@ -1515,10 +1515,21 @@ pub(in crate::history) fn stretches(
     let carried_stretches: &[CarriedStretch] = carried.map_or(&[], |c| &c.stretches);
     let mut gathered: Vec<Gathering> = Vec::new();
     let mut previous: Option<usize> = None;
+    // Where the read before was taken under: a read pointing at the very same declaration
+    // and extras continues its stretch with nothing of either to compare or copy.
+    let mut previous_declared: Option<(*const ListedBudget, *const BudgetExtras)> = None;
     for read in reads {
-        let continues = gathered
-            .last()
-            .is_some_and(|stretch| same_measurement(&stretch.budget, read.budget));
+        let declared = match &read.extras {
+            Cow::Borrowed(extras) => {
+                Some((std::ptr::from_ref(read.budget), std::ptr::from_ref(*extras)))
+            }
+            Cow::Owned(_) => None,
+        };
+        let repeated = declared.is_some() && declared == previous_declared && !gathered.is_empty();
+        let continues = repeated
+            || gathered
+                .last()
+                .is_some_and(|stretch| same_measurement(&stretch.budget, read.budget));
         if !continues {
             let began = match previous {
                 Some(older) => Some(between(base, Some(older), read.position)),
@@ -1536,10 +1547,10 @@ pub(in crate::history) fn stretches(
         }
         if let Some(stretch) = gathered.last_mut() {
             // The newest declaration of the stretch; most reads repeat the one before.
-            if stretch.budget != *read.budget {
+            if !repeated && stretch.budget != *read.budget {
                 stretch.budget.clone_from(read.budget);
             }
-            if stretch.extras != *read.extras {
+            if !repeated && stretch.extras != *read.extras {
                 stretch.extras = read.extras.into_owned();
             }
             stretch
@@ -1547,6 +1558,7 @@ pub(in crate::history) fn stretches(
                 .push((read.position, read.taken, read.budget.threshold));
         }
         previous = Some(read.position);
+        previous_declared = declared;
     }
     let joined = match (carried_stretches.last(), gathered.first()) {
         (Some(last), Some(first)) => same_measurement(&last.budget, &first.first.0),
