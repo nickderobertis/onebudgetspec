@@ -150,3 +150,33 @@ def test_every_call_this_sdk_s_readme_lists_has_the_parameters_it_states(
         )
         >= 8
     )
+
+
+def _help_flags(binary: Path, *verb: str) -> set[str]:
+    """The long flags ``onebudgetspec <verb> --help`` lists."""
+    help_text = subprocess.run(
+        [binary, *verb, "--help"], capture_output=True, text=True, check=True
+    ).stdout
+    return {
+        found.group(1)
+        for line in help_text.splitlines()
+        if (found := re.match(r"\s+(?:-\w, )?--([\w-]+)", line))
+    }
+
+
+def test_each_history_call_s_parameters_are_its_question_s_flags(built_binary: Path) -> None:
+    """Less what every call takes for the SDK, and what every verb takes, they agree."""
+    own = {"cwd", "binary", "config", "set"}
+    every_verb = _help_flags(built_binary, "schema")
+    # A parameter listing several values is named by the flag it repeats; an operand is no flag.
+    repeated = {"units": "unit", "labels": "label", "states": "state", "changes": "change"}
+    operands = {"id", "reference"}
+    for name in (name for name in onebudgetspec_sdk.__all__ if name.startswith("history_")):
+        parameters = inspect.signature(getattr(onebudgetspec_sdk, name)).parameters
+        flags = {
+            repeated.get(parameter, parameter).replace("_", "-")
+            for parameter in parameters
+            if parameter not in own | operands
+        }
+        verb = name.removeprefix("history_")
+        assert flags == _help_flags(built_binary, "history", verb) - every_verb, name

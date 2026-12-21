@@ -270,3 +270,37 @@ test("there is one history call for each question the binary asks, and the READM
   expect(exported).toEqual(calls);
   expect(Object.keys(HISTORY).toSorted()).toEqual(calls);
 });
+
+/** The long flags `onebudgetspec <verb> --help` lists. */
+function helpFlags(verb: string[]): string[] {
+  const help = runCli([...verb, "--help"], ROOT);
+  expect(help.status).toBe(0);
+  return help.stdout
+    .split(/\r?\n/)
+    .map((line) => /^\s+(?:-\w, )?--([\w-]+)/.exec(line)?.[1])
+    .filter((flag): flag is string => flag !== undefined);
+}
+
+test("each history call's options are its question's flags", () => {
+  // What every call takes for the SDK itself, and what the binary takes of every verb.
+  const own = new Set(["cwd", "binary", "config", "set"]);
+  const everyVerb = new Set(helpFlags(["schema"]));
+  // An option listing several values is named by the flag it repeats.
+  const repeated: Record<string, string> = {
+    units: "unit",
+    labels: "label",
+    states: "state",
+    changes: "change",
+  };
+  for (const [call, keys] of Object.entries(HISTORY)) {
+    const verb = call.slice("history".length).toLowerCase();
+    const options = Object.keys(keys)
+      .filter((key) => !own.has(key))
+      .map((key) => repeated[key] ?? key)
+      .toSorted();
+    const flags = helpFlags(["history", verb])
+      .filter((flag) => !everyVerb.has(flag))
+      .toSorted();
+    expect({ call, options }).toEqual({ call, options: flags });
+  }
+});
