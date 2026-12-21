@@ -678,6 +678,9 @@ pub fn compare_json(bytes: &[u8]) -> Result<ComparisonReport, String> {
         schema_version: u32,
         current: BudgetRun,
         baseline: Vec<serde_json::Value>,
+        // The judgement this release saves beside it, which this comparison leaves out.
+        #[serde(default, rename = "analysis")]
+        _analysis: Option<serde::de::IgnoredAny>,
     }
     let saved: SavedInput = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
     if saved.schema_version != 1 {
