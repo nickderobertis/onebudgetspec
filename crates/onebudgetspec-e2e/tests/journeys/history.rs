@@ -191,6 +191,16 @@ fn exported(out: &Path) -> Value {
     json!(files)
 }
 
+/// The page size `question` asks for, if any.
+fn limit(question: &Value) -> Option<std::num::NonZeroU32> {
+    question["limit"].as_u64().map(|limit| {
+        u32::try_from(limit)
+            .ok()
+            .and_then(std::num::NonZeroU32::new)
+            .expect("a page of 1 or more rows")
+    })
+}
+
 /// What the Rust library answers `question` with, through a reader of `fixture`.
 fn library(fixture: &FixtureReader, question: &Value, out: &Path) -> Value {
     let mut sources = Sources::new(fixture.path());
@@ -219,9 +229,7 @@ fn library(fixture: &FixtureReader, question: &Value, out: &Path) -> Value {
             query.sort = sort(question);
             query.since = time(question, "since");
             query.until = time(question, "until");
-            query.limit = question["limit"]
-                .as_u64()
-                .map(|limit| u32::try_from(limit).expect("small"));
+            query.limit = limit(question);
             query.cursor = text(question, "cursor").map(|cursor| cursor.parse().expect("a cursor"));
             serde_json::to_value(history::list(&reader, &query).expect("answered"))
         }
@@ -259,9 +267,7 @@ fn library(fixture: &FixtureReader, question: &Value, out: &Path) -> Value {
                 .map(|name| state(name))
                 .collect();
             query.sort = sort(question);
-            query.limit = question["limit"]
-                .as_u64()
-                .map(|limit| u32::try_from(limit).expect("small"));
+            query.limit = limit(question);
             query.cursor = text(question, "cursor").map(|cursor| cursor.parse().expect("a cursor"));
             serde_json::to_value(history::query::change(&reader, &query).expect("answered"))
         }

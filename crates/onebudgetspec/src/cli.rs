@@ -233,8 +233,8 @@ pub struct RowsArgs {
     #[arg(long, value_enum, default_value_t = SortArg::Change)]
     pub sort: SortArg,
     /// The rows a page holds.
-    #[arg(long, value_name = "N", default_value_t = 50, value_parser = clap::value_parser!(u32).range(1..))]
-    pub limit: u32,
+    #[arg(long, value_name = "N", default_value_t = onebudgetspec_core::history::PAGE_ROWS)]
+    pub limit: std::num::NonZeroU32,
     /// Where the page starts: the `next_cursor` of the page before.
     #[arg(long, value_name = "CURSOR")]
     pub cursor: Option<onebudgetspec_core::history::Cursor>,

@@ -23,6 +23,7 @@
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::{self, Write as _};
+use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Utc};
@@ -47,7 +48,7 @@ use crate::measured::{MeasuredRun, result_name};
 use crate::model::SCHEMA_VERSION;
 
 /// How many rows a page holds when no limit is given.
-pub const PAGE_ROWS: u32 = 50;
+pub const PAGE_ROWS: NonZeroU32 = NonZeroU32::MIN.saturating_add(49);
 
 /// Why a query could not be answered.
 #[non_exhaustive]
@@ -298,7 +299,7 @@ pub struct ListQuery {
     /// The window's end; now by default.
     pub until: Option<DateTime<Utc>>,
     /// The rows a page holds; [`PAGE_ROWS`] by default.
-    pub limit: Option<u32>,
+    pub limit: Option<NonZeroU32>,
     /// Where the page starts: a `next_cursor` an earlier answer gave.
     pub cursor: Option<Cursor>,
     /// Look for newer results first.
@@ -412,8 +413,8 @@ pub struct ChangeRowsQuery {
     pub states: Vec<BudgetState>,
     /// The order.
     pub sort: Sort,
-    /// The rows a page holds; [`PAGE_ROWS`] by default, every row for `Some(u32::MAX)`.
-    pub limit: Option<u32>,
+    /// The rows a page holds; [`PAGE_ROWS`] by default, every row for `Some(NonZeroU32::MAX)`.
+    pub limit: Option<NonZeroU32>,
     /// Where the page starts: a `next_cursor` an earlier answer gave.
     pub cursor: Option<Cursor>,
     /// Look for newer results first.
@@ -617,15 +618,10 @@ impl fmt::Display for Cursor {
 /// The page of `rows` `cursor` starts and `limit` holds, and the next page's cursor.
 fn page<T>(
     mut rows: Vec<T>,
-    limit: Option<u32>,
+    limit: Option<NonZeroU32>,
     cursor: Option<Cursor>,
 ) -> Result<(Vec<T>, Option<String>), QueryError> {
-    let limit = limit.unwrap_or(PAGE_ROWS);
-    if limit == 0 {
-        return Err(QueryError::Invalid(
-            "a page holds at least 1 row; give a limit of 1 or more".into(),
-        ));
-    }
+    let limit = limit.unwrap_or(PAGE_ROWS).get();
     let start = match cursor {
         None => 0,
         Some(Cursor(start)) if start <= rows.len() => start,

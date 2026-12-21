@@ -179,7 +179,16 @@ fn answer(mut stream: TcpStream, root: &Path) {
         .nth(1)
         .unwrap_or("/")
         .trim_start_matches('/');
-    let reply = match std::fs::read(root.join(path)) {
+    // Only a file under the root is served: a path leaving it is not found.
+    let inside = path
+        .split('/')
+        .all(|part| !part.is_empty() && part != "." && part != ".." && !part.contains('\\'));
+    let read = if inside {
+        std::fs::read(root.join(path))
+    } else {
+        Err(std::io::ErrorKind::NotFound.into())
+    };
+    let reply = match read {
         Ok(body) => [
             format!(
                 "HTTP/1.0 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
@@ -858,7 +867,7 @@ fn a_page_no_question_gives_is_refused() {
         ],
     ] {
         for (extra, says) in [
-            (["--limit", "0"], "0 is not in 1.."),
+            (["--limit", "0"], "invalid value '0' for '--limit"),
             (
                 ["--cursor", "next"],
                 "\"next\" is not a cursor this question gave",
