@@ -644,3 +644,228 @@ fn each_change_it_holds_is_the_change_s_own_answer_with_every_row() {
         0
     );
 }
+
+/// Run `args` in the export's directory, whatever its status.
+fn attempt(setup: &Setup, args: &[&str]) -> Run {
+    let environment = setup.environment();
+    let environment: Vec<(&str, &str)> = environment
+        .iter()
+        .map(|(name, value)| (name.as_str(), value.as_str()))
+        .collect();
+    run_in(setup.path(), args, &environment)
+}
+
+/// The text of `tree`, `shifts`, `change` and `export` leads with its result and names each
+/// folder, shift, row, removed budget, next page and file count it answers with, every time
+/// dated.
+#[test]
+fn the_tree_shifts_change_and_export_read_as_text() {
+    let exported = Exported::new();
+    let setup = &exported.setup;
+    let window = exported.window();
+    let dated = |text: &str| {
+        assert!(text.contains(" UTC"), "{text}");
+    };
+
+    let tree = ask(
+        setup,
+        &[&["history", "tree", "--unit", MANY][..], &window].concat(),
+    )
+    .stdout;
+    let first = tree.lines().next().expect("a line");
+    assert!(first.starts_with(&format!("{MANY} /: ")), "{tree}");
+    assert!(
+        first.contains(" worse") && first.contains(" budgets"),
+        "{tree}"
+    );
+    dated(first);
+    for folder in ["area-0/", "area-1/", "area-2/", "area-3/", "area-moved/"] {
+        assert!(
+            tree.lines()
+                .any(|line| line.trim_start().starts_with(folder)),
+            "{folder}: {tree}"
+        );
+    }
+
+    let shifts = ask(
+        setup,
+        &[&["history", "shifts", "--unit", MANY][..], &window].concat(),
+    )
+    .stdout;
+    let first = shifts.lines().next().expect("a line");
+    assert!(first.starts_with("shifts: "), "{shifts}");
+    dated(first);
+    let budget = shifts
+        .lines()
+        .find(|line| line.contains("budget-05 ("))
+        .unwrap_or_else(|| panic!("budget-05 shifted: {shifts}"));
+    assert!(
+        budget.contains(&format!("({MANY}, area-1/budgets.yaml)")),
+        "{budget}"
+    );
+    assert!(
+        budget.contains("σ shift at ") && budget.contains(" UTC"),
+        "{budget}"
+    );
+    assert!(!shifts.contains("× noise"), "{shifts}");
+
+    let change = ask(
+        setup,
+        &[
+            "history", "change", "pull/7", "--unit", MANY, "--head", DROPPING, "--limit", "2",
+        ],
+    )
+    .stdout;
+    let first = change.lines().next().expect("a line");
+    assert!(
+        first.starts_with(&format!("change pull/7 of {MANY}: measured; 1 worse")),
+        "{change}"
+    );
+    assert!(
+        change.contains("budget-04"),
+        "the worse row first: {change}"
+    );
+    assert!(
+        change.contains("\nremoved  budget-00 (area-0/budgets.yaml): "),
+        "{change}"
+    );
+    assert!(
+        change.trim_end().ends_with("more rows: --cursor 2"),
+        "{change}"
+    );
+    let pending = ask(
+        setup,
+        &["history", "change", "feature/none", "--unit", MANY],
+    )
+    .stdout;
+    assert!(
+        pending.starts_with(&format!("change feature/none of {MANY}: pending"))
+            && pending.contains("  no result of branch feature/none yet"),
+        "{pending}"
+    );
+
+    let out = setup.path().join("text-export");
+    let out_text = out.to_string_lossy().into_owned();
+    let change_text = format!("{MANY}:pull/7:{DROPPING}");
+    let written = ask(
+        setup,
+        &[
+            "history",
+            "export",
+            "--out",
+            &out_text,
+            "--change",
+            &change_text,
+        ],
+    )
+    .stdout;
+    let files = exported.fetched["rows"].as_array().expect("rows").len()
+        + exported.fetched["removed"]
+            .as_array()
+            .expect("removed")
+            .len();
+    let first = written.lines().next().expect("a line");
+    assert!(
+        first.starts_with("exported ") && first.contains(" worse"),
+        "{written}"
+    );
+    assert!(
+        first.contains(&format!(
+            " to {out_text}: {files} budget files, 1 changes, written "
+        )),
+        "{written}"
+    );
+    dated(first);
+}
+
+/// A later export removes the `.json` files an earlier one left in `budgets` and `changes`,
+/// and keeps what else is there; one that cannot write its directory says so, exits 3 and
+/// writes nothing.
+#[test]
+fn an_export_replaces_what_an_earlier_one_left_and_names_a_directory_it_cannot_write() {
+    let history = many();
+    let (_host, setup) = setup(&history);
+    let out = setup.path().join("again");
+    let out_text = out.to_string_lossy().into_owned();
+    let change = format!("{MANY}:pull/7:{DROPPING}");
+    json(
+        &setup,
+        &["history", "export", "--out", &out_text, "--change", &change],
+    );
+    for stale in ["budgets/stale.json", "changes/stale.json"] {
+        std::fs::write(out.join(stale), "{}").expect("written");
+    }
+    std::fs::write(out.join("changes/kept.txt"), "kept").expect("written");
+    let index = json(&setup, &["history", "export", "--out", &out_text]);
+    assert!(!out.join("budgets/stale.json").exists());
+    assert!(!out.join("changes/stale.json").exists());
+    assert_eq!(
+        std::fs::read_to_string(out.join("changes/kept.txt")).expect("kept"),
+        "kept"
+    );
+    assert_eq!(index["exported_changes"], json!([]));
+    let left: Vec<_> = std::fs::read_dir(out.join("changes"))
+        .expect("a folder")
+        .map(|entry| entry.expect("an entry").file_name())
+        .collect();
+    assert_eq!(left, ["kept.txt"], "no earlier change's file stays");
+    let budgets = std::fs::read_dir(out.join("budgets"))
+        .expect("a folder")
+        .count();
+    assert_eq!(
+        budgets,
+        index["rows"].as_array().expect("rows").len()
+            + index["removed"].as_array().expect("removed").len()
+    );
+
+    // A directory that is a file cannot be written.
+    let blocked = setup.path().join("blocked");
+    std::fs::write(&blocked, "a file").expect("written");
+    let blocked_text = blocked.to_string_lossy().into_owned();
+    let refused = attempt(
+        &setup,
+        &["history", "export", "--out", &blocked_text, "--json"],
+    );
+    assert_eq!(refused.status, 3, "{}", refused.stderr);
+    assert!(refused.stdout.is_empty(), "{}", refused.stdout);
+    assert!(refused.stderr.contains("blocked"), "{}", refused.stderr);
+    assert_eq!(
+        std::fs::read_to_string(&blocked).expect("untouched"),
+        "a file"
+    );
+}
+
+/// A limit of 0, a cursor that is no number and one past every row are refused with 2,
+/// naming what to give instead, from `history list` and `history change` alike.
+#[test]
+fn a_page_no_question_gives_is_refused() {
+    let history = many();
+    let (_host, setup) = setup(&history);
+    for verb in [
+        vec!["history", "list"],
+        vec![
+            "history", "change", "pull/7", "--unit", MANY, "--head", DROPPING,
+        ],
+    ] {
+        for (extra, says) in [
+            (["--limit", "0"], "0 is not in 1.."),
+            (
+                ["--cursor", "next"],
+                "\"next\" is not a cursor this question gave",
+            ),
+            (
+                ["--cursor", "100000"],
+                "\"100000\" is not a cursor this question gave",
+            ),
+        ] {
+            let refused = attempt(&setup, &[&verb[..], &extra[..], &["--json"]].concat());
+            assert_eq!(refused.status, 2, "{verb:?} {extra:?}: {}", refused.stderr);
+            assert!(refused.stdout.is_empty(), "{}", refused.stdout);
+            assert!(
+                refused.stderr.contains(says),
+                "{verb:?} {extra:?}: {}",
+                refused.stderr
+            );
+        }
+    }
+}

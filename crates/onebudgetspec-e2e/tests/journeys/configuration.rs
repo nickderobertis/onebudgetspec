@@ -873,6 +873,21 @@ fn each_repository_is_judged_by_its_own_saved_settings_wherever_it_is_read() {
     assert_eq!(layer(&with_user[0].2), (json!(4.0), json!("project")));
     let shown = read.ask(&["config", "show", "--unit", READ[2]]);
     assert_eq!(shown["analysis"], with_user[2].2);
+    // A file named by `--config` takes the user file's place, and a saved value still wins.
+    let project = read.setup.path().join("onebudgetspec.yaml");
+    let named = read.setup.path().join("named.yaml");
+    let text = std::fs::read_to_string(&project).expect("the settings file");
+    std::fs::write(
+        &named,
+        text.replace("min_noise_ratio: 9", "min_noise_ratio: 6.5"),
+    )
+    .expect("written");
+    let config = format!("--config={}", named.display());
+    let (_, from_named) = read.judged(&[config.as_str()]);
+    assert_eq!(layer(&from_named[2].2), (json!(6.5), json!("user")));
+    assert_eq!(layer(&from_named[0].2), (json!(4.0), json!("project")));
+    let shown = read.ask(&["config", "show", "--unit", READ[2], config.as_str()]);
+    assert_eq!(shown["analysis"], from_named[2].2);
     read.user_file(None);
     let (_, without) = read.judged(&[]);
     assert_eq!(layer(&without[2].2), (json!(3.0), json!("default")));
