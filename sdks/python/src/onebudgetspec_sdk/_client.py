@@ -9,7 +9,6 @@ import importlib.metadata
 import json
 import math
 import os
-import re
 import shutil
 import subprocess
 from collections.abc import Callable, Mapping, Sequence
@@ -28,6 +27,7 @@ from ._generated.list_report import ListReport
 from ._generated.schemas import REPORT_SCHEMAS
 from ._generated.subjects import Subjects
 from ._generated.subjects_report import SubjectsReport
+from ._rfc3339 import date_time_problem
 
 #: The environment variable naming the binary when no explicit one is passed.
 BINARY_ENV = "ONEBUDGETSPEC_BIN"
@@ -196,12 +196,6 @@ def _run(
     raise OnebudgetspecError(message, exit_code=status)
 
 
-#: An RFC 3339 timestamp, as the reports' ``date-time`` fields carry.
-_RFC3339 = re.compile(
-    r"(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(?:Z|[+-](\d{2}):(\d{2}))",
-    re.IGNORECASE,
-)
-_DAYS_IN_MONTH = (31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31)
 #: Every format the report schemas name, checked: the timestamps, and the numeric widths
 #: the binary's Rust types carry. A format applies only to its own JSON type; the schema's
 #: ``type`` refuses any other.
@@ -210,29 +204,12 @@ _FORMATS = FormatChecker(formats=())
 
 @_FORMATS.checks("date-time")
 def _is_date_time(value: object) -> bool:
-    """An RFC 3339 instant: a day its month has, and every field in range.
+    """An RFC 3339 time as the binary reads it: a day its month has, every field in range.
 
-    A second of 60 is refused: a leap second cannot be told from a nonexistent one here.
+    A second of 60 and year 0 pass here, as the binary reads and writes them; the report's
+    ``datetime`` models then refuse each, naming its field.
     """
-    if not isinstance(value, str):
-        return True
-    match = _RFC3339.fullmatch(value)
-    if match is None:
-        return False
-    year, month, day, hour, minute, second = (int(part) for part in match.groups()[:6])
-    offset_hours, offset_minutes = (int(part or 0) for part in match.groups()[6:])
-    if not 1 <= month <= 12:
-        return False
-    leap = year % 4 == 0 and (year % 100 != 0 or year % 400 == 0)
-    days = _DAYS_IN_MONTH[month - 1] + (1 if month == 2 and leap else 0)
-    return (
-        1 <= day <= days
-        and hour <= 23
-        and minute <= 59
-        and second <= 59
-        and offset_hours <= 23
-        and offset_minutes <= 59
-    )
+    return not isinstance(value, str) or date_time_problem(value) is None
 
 
 def _is_unsigned(bits: int) -> Callable[[object], bool]:
