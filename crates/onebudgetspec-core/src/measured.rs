@@ -48,7 +48,7 @@ use crate::select::{Selected, SelectedBudgets};
 pub use crate::history::RemovedBudget;
 pub use comparison::{
     ComparisonAnalysis, JudgedBudget, MeasuredComparison, MeasuredInput, REGRESSIONS_NOT_SAVED,
-    compare, compare_json, read_input, result_name,
+    compare, compare_json, read_input, render_markdown, render_text, result_name,
 };
 pub(crate) use comparison::{todays_input, todays_report};
 pub(crate) use wire::{BudgetsFileWire, ListedWire, StatedLink};

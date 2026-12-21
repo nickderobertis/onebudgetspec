@@ -3,9 +3,13 @@ use crate::{CheckReport, Direction, ListedBudget, Verdict};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+mod judged;
 mod markdown;
 mod text;
+pub(crate) use judged::Judgements;
+pub(crate) use markdown::render as render_judged_markdown;
 pub use markdown::render_markdown;
+pub(crate) use text::render as render_judged_text;
 pub use text::render_text;
 
 // llmlint: ignore-block[invalid_states_unrepresentable] These are the fixed serde wire structs shared with installed consumers; changing String, Option or bool fields to domain newtypes or outcome enums would change that agreed Rust API and schema. validate_run/compare_json and validate_history validate saved observations at entry; validate_request and validated_report_history guard delivery inputs. Arithmetic and rendering preserve the ordinary report rather than replacing its types.

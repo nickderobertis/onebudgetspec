@@ -1,7 +1,25 @@
 //! Saved ordinary observations, reproduced offline through the real CLI and reporter.
 use crate::common::{Fixture, run_in};
-use onebudgetspec_core::comparison::{BudgetRun, ComparisonInput, compare};
+use onebudgetspec_core::comparison::{BudgetRun, ComparisonInput};
+use onebudgetspec_core::config::Analysis;
+use onebudgetspec_core::measured::{MeasuredInput, REGRESSIONS_NOT_SAVED, compare};
 use serde_json::{Value, json};
+
+/// Base run `index` of a constant baseline: each its own measurement, a day apart.
+fn base_run(current: &BudgetRun, index: usize) -> BudgetRun {
+    let mut run = current.clone();
+    run.head_sha = format!("base-{index}");
+    let day = format!("2026-10-{:02}", index + 1);
+    run.completed_at = format!("{day}T00:00:02Z");
+    let result = &mut run.results.results[0];
+    result.started_at = format!("{day}T00:00:00Z").parse().unwrap();
+    result.ended_at = format!("{day}T00:00:01Z").parse().unwrap();
+    result.actual = Some(10.0);
+    result.verdict = onebudgetspec_core::Verdict::Within;
+    result.headroom = Some(2.0);
+    result.headroom_percent = Some(2.0 / 12.0 * 100.0);
+    run
+}
 
 fn saved() -> ComparisonInput {
     let mut current: BudgetRun = serde_json::from_str(include_str!(
@@ -9,17 +27,7 @@ fn saved() -> ComparisonInput {
     ))
     .unwrap();
     current.enforcement_exclude_labels.clear();
-    let baseline = (0..20)
-        .map(|i| {
-            let mut run = current.clone();
-            run.head_sha = format!("base-{i}");
-            run.results.results[0].actual = Some(10.0);
-            run.results.results[0].verdict = onebudgetspec_core::Verdict::Within;
-            run.results.results[0].headroom = Some(2.0);
-            run.results.results[0].headroom_percent = Some(2.0 / 12.0 * 100.0);
-            run
-        })
-        .collect();
+    let baseline = (0..20).map(|i| base_run(&current, i)).collect();
     ComparisonInput {
         schema_version: 1,
         current,
@@ -35,17 +43,32 @@ fn offline_json_equals_the_sdk_and_does_not_execute_commands() {
     let run = fixture.run(["report", "--input", "input.json", "--output", "json"]);
     let run = run.expect_status(1);
     let report: Value = serde_json::from_str(&run.stdout).unwrap();
-    assert_eq!(report, serde_json::to_value(compare(&input)).unwrap());
+    let judged = compare(&MeasuredInput::new(input.clone()), &Analysis::default());
+    assert_eq!(report, serde_json::to_value(&judged).unwrap());
     assert_eq!(report["rows"][0]["verdict"], "over");
     assert_eq!(report["rows"][0]["baseline_n"], 20);
+    // Twenty distinct measurements of 10 hold an expected range near 10, and 15 is far
+    // outside it.
     assert_eq!(report["rows"][0]["flag"], true);
+    assert_eq!(
+        report["analysis"]["budgets"][0]["baseline"]["measurements"],
+        20
+    );
+    assert_eq!(report["analysis"]["regressions_saved"], false);
+    assert!(
+        report["diagnostics"]
+            .as_array()
+            .unwrap()
+            .contains(&json!(REGRESSIONS_NOT_SAVED))
+    );
     let markdown = fixture.run(["report", "--input", "input.json", "--output", "markdown"]);
     // A changed constant baseline has no SD change, so the row reads against its base.
+    let markdown = &markdown.expect_status(1).stdout;
     assert!(
-        markdown
-            .expect_status(1)
-            .stdout
-            .contains("| **latency** | 15.0 ms<br>base 10.0 ms | Over limit · flagged |")
+        markdown.contains(
+            "| **latency** | 15.0 ms<br>base 10.0 ms vs last 20 commits<br>expected 9.65 to 10.3 ms, from 20 commits · +5 ms (+50%), 50.0σ | Over limit · outside expected range |"
+        ),
+        "{markdown}"
     );
     assert!(!fixture.path().join("measure.js").exists());
     let mut invalid = serde_json::to_value(input).unwrap();
@@ -130,7 +153,8 @@ fn subprocess_delivery_preserves_real_failures_and_updates_one_standing_history(
 fn assert_numeric_delivery(fixture: &Fixture, mut input: ComparisonInput, reporter: &str) {
     for (index, run) in input.baseline.iter_mut().enumerate() {
         let result = &mut run.results.results[0];
-        let actual = 10.0 + f64::from(u32::try_from(index % 5).unwrap());
+        // A spread small beside the current 15, so the shared definition flags it too.
+        let actual = 10.0 + f64::from(u32::try_from(index % 5).unwrap()) / 10.0;
         let (verdict, headroom, percent) =
             onebudgetspec_core::judge(result.direction, result.threshold, actual);
         result.actual = Some(actual);
@@ -309,17 +333,18 @@ fn released_document() -> String {
     format!(r#"{{"schema_version": 1, "current": {run}, "baseline": []}}"#)
 }
 
-/// What `report --output markdown` prints for [`released_document`]: no Notes block, and
-/// no reason for a baseline that is still filling.
+/// What `report --output markdown` prints for [`released_document`]: no Notes block, no
+/// reason for a baseline that is still filling, and once, as for every input an earlier
+/// release saved, that its regression details were not saved.
 const RELEASED_MARKDOWN: &str = "## Budget report
 
-**⚠️ 1 need attention** · 0 within budget · head current · [run run-current](https://example.test/run/current)
+**⚠️ 1 need attention** · 0 within budget · head current · [run run-current](https://example.test/run/current) · measured 2026-11-01 00:00 UTC
 
 <details open><summary><b>Needs attention (1)</b></summary>
 
 | Budget | Now · vs base | Reason |
 | --- | --- | --- |
-| **latency** | 15.0 ms<br>baseline 0/5 | Over limit (report-only) |
+| **latency** | 15.0 ms<br>baseline 0/5<br>No expected range | Over limit (report-only) |
 
 </details>
 
@@ -332,6 +357,8 @@ No budget is within its limit.
 <details><summary>Details</summary>
 
 Repository: owner/repo · head: current · run: run-current · attempt: 1
+
+- Regression details were not saved with this comparison, so what it shows of them may be incomplete.
 
 </details>
 ";
@@ -448,10 +475,52 @@ fn base_runs_of_another_timeout_or_measurement_give_the_report_0_3_0_gave() {
     let run = fixture.run(["report", "--input", "input.json", "--json"]);
     let exit = i32::try_from(recorded["exit"].as_i64().unwrap()).unwrap();
     let report: Value = serde_json::from_str(&run.expect_status(exit).stdout).unwrap();
+    // Everything 0.3.0 gave but the flags, which follow the shared definition, and the one
+    // sentence saying no regression details were saved.
+    let mut without_flags = report.clone();
+    without_flags.as_object_mut().unwrap().remove("analysis");
+    let mut recorded_rows = recorded["report"].clone();
+    for document in [&mut without_flags, &mut recorded_rows] {
+        for row in document["rows"].as_array_mut().unwrap() {
+            row.as_object_mut().unwrap().remove("flag");
+        }
+    }
+    let diagnostics = without_flags["diagnostics"].as_array_mut().unwrap();
+    assert_eq!(diagnostics.pop(), Some(json!(REGRESSIONS_NOT_SAVED)));
     assert_eq!(
-        report, recorded["report"],
-        "the whole report, as 0.3.0 gave it"
+        without_flags, recorded_rows,
+        "the whole report but its flags, as 0.3.0 gave it"
     );
+    // The expected range counts every base run of another timeout, all eight, where the
+    // 20-commit figures leave them out; a change of measurement leaves no range at all.
+    for (id, flag) in [
+        ("same", true),
+        ("timeout-all", true),
+        ("timeout-some", false),
+    ] {
+        let judged = judged(&report, id);
+        assert_eq!(judged["baseline"]["measurements"], 8, "{id}");
+        assert_eq!(row_of(&report, id)["flag"], flag, "{id}");
+    }
+    for id in ["unit", "direction", "measure", "command"] {
+        assert!(judged(&report, id)["remeasured"].is_object(), "{id}");
+        assert_eq!(row_of(&report, id)["flag"], false, "{id}");
+    }
+    let markdown = fixture.run(["report", "--input", "input.json", "--output", "markdown"]);
+    let markdown = &markdown.expect_status(exit).stdout;
+    let timeout_all = markdown
+        .lines()
+        .find(|line| line.starts_with("| **timeout-all**"))
+        .unwrap();
+    assert!(
+        timeout_all.contains("from 8 commits") && timeout_all.contains("baseline 0/5"),
+        "{timeout_all}"
+    );
+    let timeout_some = markdown
+        .lines()
+        .find(|line| line.starts_with("| **timeout-some**"))
+        .unwrap();
+    assert!(timeout_some.contains("vs last 5 commits"), "{timeout_some}");
     let rows: Vec<(&str, u64)> = report["rows"]
         .as_array()
         .unwrap()
@@ -475,6 +544,24 @@ fn base_runs_of_another_timeout_or_measurement_give_the_report_0_3_0_gave() {
             ("command", 0)
         ]
     );
+}
+
+fn row_of<'a>(report: &'a Value, id: &str) -> &'a Value {
+    report["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == id)
+        .unwrap()
+}
+
+fn judged<'a>(report: &'a Value, id: &str) -> &'a Value {
+    report["analysis"]["budgets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|budget| budget["id"] == id)
+        .unwrap()
 }
 
 #[test]

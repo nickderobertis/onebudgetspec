@@ -89,6 +89,7 @@ pub struct JudgedBudget {
     pub baseline: Option<Step>,
     /// The limits from and to, where the change loosened its limit enough to accept it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Option<[f64; 2]>")]
     pub accepted: Option<(f64, f64)>,
     /// What differs, where the change measures it differently, with what was open on the
     /// base.
@@ -490,10 +491,11 @@ pub fn read_input(bytes: &[u8]) -> Result<(MeasuredInput, Vec<String>), String> 
     ))
 }
 
-/// The one shape a measured input is written and read as.
+// The one shape a measured input is written and read as: today's members, then `analysis`.
+/// The saved `ComparisonInput` wire contract.
 #[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-#[schemars(rename = "ComparisonInput", title = "comparison-input")]
+#[schemars(rename = "ComparisonInput")]
 struct InputWire {
     /// Always `1`.
     #[schemars(schema_with = "crate::model::schema_version_schema")]
@@ -507,10 +509,12 @@ struct InputWire {
     analysis: Option<ComparisonAnalysis>,
 }
 
-/// The one shape a measured comparison is written and read as.
+// The one shape a measured comparison is written and read as: today's members, then
+// `analysis`.
+/// The saved `ComparisonReport` wire contract.
 #[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-#[schemars(rename = "ComparisonReport", title = "comparison-report")]
+#[schemars(rename = "ComparisonReport")]
 struct ReportWire {
     /// Always `1`.
     #[schemars(schema_with = "crate::model::schema_version_schema")]
@@ -601,6 +605,32 @@ impl JsonSchema for MeasuredComparison {
     fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
         ReportWire::json_schema(generator)
     }
+}
+
+impl MeasuredComparison {
+    fn judgements(&self) -> comparison::Judgements<'_> {
+        comparison::Judgements {
+            current: &self.current,
+            analysis: &self.analysis,
+        }
+    }
+}
+
+/// `compared` as the Markdown pull request comment today's [`crate::render_markdown`]
+/// gives, with what its judgement adds: when the run measured, each row's own time and
+/// link, the expected range, move and σ beside every flag, every 20-commit figure labelled
+/// with the commits it covers, loosened limits, budgets measured differently, and the
+/// regressions after the rows.
+#[must_use]
+pub fn render_markdown(compared: &MeasuredComparison) -> String {
+    comparison::render_judged_markdown(&compared.report, Some(&compared.judgements()))
+}
+
+/// `compared` as the plain text today's [`crate::render_text`] gives, with what its
+/// judgement adds, as [`render_markdown`] does.
+#[must_use]
+pub fn render_text(compared: &MeasuredComparison) -> String {
+    comparison::render_judged_text(&compared.report, Some(&compared.judgements()))
 }
 
 /// Today's input, reading one that carries this release's additions and leaving them out.

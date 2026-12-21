@@ -6,9 +6,487 @@ from __future__ import annotations
 
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
+from typing_extensions import TypeAliasType
 
 from .budget_run import BudgetRun
+from .check_report import Direction
+
+
+class Commit(BaseModel):
+    """
+    A commit of the base branch, as its version control system describes it.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    author: str
+    """
+    Who wrote it.
+    """
+    committed_at: AwareDatetime
+    """
+    When it was committed.
+    """
+    sha: str
+    """
+    Its full hash.
+    """
+    summary: str
+    """
+    The first line of its message.
+    """
+    url: str | None = None
+    """
+    Where its host shows it, when it has one.
+    """
+
+
+Layer = TypeAliasType("Layer", Literal["flag", "environment", "project", "user", "default"])
+"""
+Where a setting's value came from.
+"""
+
+
+class Level(BaseModel):
+    """
+    The normal level a regression is held against.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    mean: float
+    """
+    Its step's mean.
+    """
+    measurements: int = Field(..., ge=0)
+    """
+    Its step's distinct measurements.
+    """
+    noise: float
+    """
+    Its step's noise.
+    """
+
+
+class LimitChange(BaseModel):
+    """
+    The limit a regression was accepted under: the one before and the loosened one.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    from_: float = Field(..., alias="from")
+    """
+    The limit before.
+    """
+    to: float
+    """
+    The loosened limit.
+    """
+
+
+class MeasuredAs(BaseModel):
+    """
+    What a budget measured before a change.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    direction: Direction
+    """
+    Its direction.
+    """
+    measure_unit: str
+    """
+    Its unit.
+    """
+
+
+Noise = TypeAliasType("Noise", Literal["measured", "floor", "zero"])
+"""
+How a step's noise was found.
+"""
+
+
+RegressionState = TypeAliasType(
+    "RegressionState", Literal["open", "fixed", "accepted", "measured_differently"]
+)
+"""
+Where a regression stands.
+"""
+
+
+Remeasure = TypeAliasType("Remeasure", Literal["unit", "direction", "measure", "command"])
+"""
+What a change of what is measured changed.
+"""
+
+
+class Setting(BaseModel):
+    """
+    A resolved number: its value, its layer, and the flag's path, the variable or the file's
+    name that stated it.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    layer: Layer
+    """
+    The layer it came from.
+    """
+    name: str | None = None
+    """
+    The flag's path, the variable or the file's name, never a directory; absent for a
+    default.
+    """
+    value: float
+    """
+    The value in force.
+    """
+
+
+class Span(BaseModel):
+    """
+    The first and last commit a gradual move covers.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    first: Commit
+    """
+    The commit of its first distinct measurement.
+    """
+    last: Commit
+    """
+    The commit of its last distinct measurement.
+    """
+
+
+class Step(BaseModel):
+    """
+    A baseline step.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    first: Commit | None = None
+    """
+    The commit of its first distinct measurement.
+    """
+    from_: AwareDatetime = Field(..., alias="from")
+    """
+    The time of its first distinct measurement.
+    """
+    high: float
+    """
+    Its expected range's upper end.
+    """
+    last: Commit | None = None
+    """
+    The commit of its last distinct measurement.
+    """
+    low: float
+    """
+    Its expected range's lower end.
+    """
+    mean: float
+    """
+    The mean of its distinct measurements.
+    """
+    measurements: int = Field(..., ge=0)
+    """
+    How many distinct measurements it holds.
+    """
+    noise: Noise
+    """
+    How its noise was found.
+    """
+    sd: float
+    """
+    Its noise: the deviation, or the floor where [`Step::noise`] says so.
+    """
+    to: AwareDatetime
+    """
+    The time of its last distinct measurement.
+    """
+
+
+class Suspects(BaseModel):
+    """
+    The commits a change, or a stretch's beginning, is suspected of.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    commits: list[Commit]
+    """
+    At most [`SUSPECTS_LISTED`] of them, the newest, oldest first: one named commit, or
+    the unmeasured commits since the last measurement and the one that measured it.
+    """
+    span: Span | None = None
+    """
+    For a gradual move, which names none, the span it covers.
+    """
+    total: int = Field(..., ge=0)
+    """
+    How many there are.
+    """
+
+
+class CountSetting(BaseModel):
+    """
+    A resolved count: its value, its layer, and what stated it, as a `Setting` holds them.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    layer: Layer
+    """
+    The layer it came from.
+    """
+    name: str | None = None
+    """
+    The flag's path, the variable or the file's name, never a directory; absent for a
+    default.
+    """
+    value: int = Field(..., ge=0)
+    """
+    The value in force.
+    """
+
+
+class Regression(BaseModel):
+    """
+    A regression: a time its budget was worse than its normal level by a substantial
+    change, followed to its end.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    amount: float
+    """
+    Its signed size, in the budget's unit.
+    """
+    closed_at: AwareDatetime | None = None
+    """
+    When it closed; `None` while open.
+    """
+    closed_by: Suspects | None = None
+    """
+    What closed it: the step that fixed it, the commits that loosened its limit, or the
+    commits that changed what is measured. A fix names none for a budget that is not
+    commit related.
+    """
+    gradual: bool
+    """
+    Whether no one step explains it: a gradual move, or worsening steps each too small
+    to count alone.
+    """
+    limit: LimitChange | None = None
+    """
+    The limits it was accepted under.
+    """
+    noise_ratio: float
+    """
+    Its size in multiples of the normal level's noise, at most
+    [`LARGEST_RATIO`](super::LARGEST_RATIO).
+    """
+    normal: Level
+    """
+    The normal level it is held against.
+    """
+    opened_at: AwareDatetime
+    """
+    When it began: the commit time of its first commit, or, for a budget that is not
+    commit related, the time of its first measurement.
+    """
+    percent: float | None = None
+    """
+    Its size as a percentage of the normal level; `None` from 0 or past the finite range.
+    """
+    saved_steps: bool | None = None
+    """
+    Whether it opened before the oldest saved run while the reader's settings differ;
+    filled in by a later part, `None` here.
+    """
+    state: RegressionState
+    """
+    Where it stands.
+    """
+    suspects: Suspects | None = None
+    """
+    The commits suspected of opening it, or a gradual one's span; `None` for a budget
+    that is not commit related.
+    """
+
+
+class Remeasured(BaseModel):
+    """
+    A change of what a budget measures, which begins a stretch.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    at: AwareDatetime
+    """
+    When: the commit time of the first run that measures the new way.
+    """
+    changed: list[Remeasure]
+    """
+    What changed.
+    """
+    commits: Suspects | None = None
+    """
+    The commits that changed it; `None` for a change not yet landed.
+    """
+    from_: MeasuredAs = Field(..., alias="from")
+    """
+    What it measured before.
+    """
+    regression: Regression | None = None
+    """
+    The regression that was open then, which it closed.
+    """
+
+
+class RemovedBudget(BaseModel):
+    """
+    A budget the base declared with a regression open that the change's result does not
+    declare, because the change removed, renamed or moved it.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    direction: Direction
+    """
+    Its direction.
+    """
+    file: str
+    """
+    Its budgets file.
+    """
+    id: str
+    """
+    Its id.
+    """
+    measure_unit: str
+    """
+    The unit of its figure.
+    """
+    regression: Regression
+    """
+    The regression open on the base.
+    """
+
+
+class Analysis(BaseModel):
+    """
+    The `analysis` section, resolved: the numbers history is judged by. Read back only with
+    every value in its key's range.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    confidence: Setting
+    """
+    The confidence of the expected range; between 0 and 1. Moves no rank.
+    """
+    min_measurements: CountSetting
+    """
+    Distinct measurements before a budget has a baseline; at least 2. Can move a rank,
+    by where a step is found.
+    """
+    min_measurements_after: CountSetting
+    """
+    Distinct measurements on the new side of a shift; at least 2. Can move a rank, by
+    where a step is found.
+    """
+    min_noise_ratio: Setting
+    """
+    The smallest shift, in multiples of noise; above 0. Can move a rank, by where a step
+    is found.
+    """
+    noise_floor_percent: Setting
+    """
+    The least noise, as a percentage of the mean; above 0. Can move a rank: it divides
+    the change of a budget at the floor.
+    """
+
+
+class JudgedBudget(BaseModel):
+    """
+    How one budget was judged.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    accepted: list[float] | None = Field(None, max_length=2, min_length=2)
+    """
+    The limits from and to, where the change loosened its limit enough to accept it.
+    """
+    baseline: Step | None = None
+    """
+    The baseline step the result was judged against; absent with none.
+    """
+    file: str
+    """
+    Its budgets file.
+    """
+    id: str
+    """
+    Its id.
+    """
+    regression: Regression | None = None
+    """
+    Its regression as judged; absent where the budget has none.
+    """
+    remeasured: Remeasured | None = None
+    """
+    What differs, where the change measures it differently, with what was open on the
+    base.
+    """
+
+
+class ComparisonAnalysis(BaseModel):
+    """
+    The judgement a comparison carries.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    budgets: list[JudgedBudget]
+    """
+    How each budget the change's result declares was judged.
+    """
+    regressions_saved: bool = False
+    """
+    Whether each regression was saved whole, as the history gave it; false where it is
+    missing.
+    """
+    removed: list[RemovedBudget]
+    """
+    The budgets worse on the base that the change's result does not declare.
+    """
+    settings: Analysis
+    """
+    The settings in force when it was judged.
+    """
 
 
 class ComparisonInput(BaseModel):
@@ -19,6 +497,10 @@ class ComparisonInput(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
     )
+    analysis: ComparisonAnalysis | None = None
+    """
+    The judgement it was saved with: the settings, and how each budget was judged.
+    """
     baseline: list[BudgetRun]
     """
     Saved base observations; at most 20 unique heads are selected.

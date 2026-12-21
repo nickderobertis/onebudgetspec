@@ -4,6 +4,7 @@
 //! The layout is read on a phone as often as on a desktop, so the tables keep to three
 //! columns at most and no row carries a pass or fail mark: the section a row sits in says
 //! whether it passed.
+use super::judged::Judgements;
 use super::{ComparisonReport, ComparisonRow};
 use crate::Verdict;
 use std::fmt::Write;
@@ -33,6 +34,13 @@ struct Line<'a> {
 /// Render every catalog row into exactly one of the report's three sections.
 #[must_use]
 pub fn render_markdown(report: &ComparisonReport) -> String {
+    render(report, None)
+}
+
+/// [`render_markdown`], with what a judged comparison adds where `judged` gives it: when
+/// the run measured, each row's own time and link, the expected range beside each flag,
+/// and the regressions after the rows.
+pub(crate) fn render(report: &ComparisonReport, judged: Option<&Judgements<'_>>) -> String {
     let lines = lines(report);
     let count = |bucket| lines.iter().filter(|line| line.bucket == bucket).count();
     let (attention, within, unmeasured) = (
@@ -53,10 +61,14 @@ pub fn render_markdown(report: &ComparisonReport) -> String {
     let current = &report.current;
     let _ = write!(
         out,
-        " · head {} · {}\n\n",
+        " · head {} · {}",
         cell(super::short_sha(&current.head_sha)),
         run_link(&current.run_id, &current.run_url)
     );
+    if let Some(measured) = judged.and_then(Judgements::run_time) {
+        let _ = write!(out, " · measured {measured}");
+    }
+    out.push_str("\n\n");
 
     let _ = write!(
         out,
@@ -67,6 +79,7 @@ pub fn render_markdown(report: &ComparisonReport) -> String {
         &lines,
         Bucket::Attention,
         "Nothing failed or was flagged.",
+        judged,
     );
     let _ = write!(
         out,
@@ -77,7 +90,11 @@ pub fn render_markdown(report: &ComparisonReport) -> String {
         &lines,
         Bucket::Within,
         "No budget is within its limit.",
+        judged,
     );
+    if let Some(judged) = judged {
+        regressions(&mut out, report, judged);
+    }
     details(&mut out, report, &lines, unmeasured);
     out
 }
@@ -138,7 +155,13 @@ fn lines(report: &ComparisonReport) -> Vec<Line<'_>> {
 }
 
 /// One section's table, or the sentence saying it is empty, then the section's close.
-fn section(out: &mut String, lines: &[Line<'_>], bucket: Bucket, empty: &str) {
+fn section(
+    out: &mut String,
+    lines: &[Line<'_>],
+    bucket: Bucket,
+    empty: &str,
+    judged: Option<&Judgements<'_>>,
+) {
     let rows: Vec<_> = lines.iter().filter(|line| line.bucket == bucket).collect();
     if rows.is_empty() {
         let _ = writeln!(out, "{empty}");
@@ -147,16 +170,23 @@ fn section(out: &mut String, lines: &[Line<'_>], bucket: Bucket, empty: &str) {
         for line in rows {
             let _ = writeln!(
                 out,
-                "| **{}** | {} | {} |",
+                "| **{}**{} | {} | {} |",
                 line.display,
-                now_vs_base(line.row),
-                reason(line)
+                linked(line.row, judged),
+                now_vs_base(line.row, judged),
+                reason(line, judged)
             );
         }
     } else {
         out.push_str("| Budget | Now · vs base |\n| --- | --- |\n");
         for line in rows {
-            let _ = writeln!(out, "| **{}** | {} |", line.display, now_vs_base(line.row));
+            let _ = writeln!(
+                out,
+                "| **{}**{} | {} |",
+                line.display,
+                linked(line.row, judged),
+                now_vs_base(line.row, judged)
+            );
         }
     }
     out.push_str("\n</details>\n\n");
@@ -237,30 +267,108 @@ fn details(out: &mut String, report: &ComparisonReport, lines: &[Line<'_>], unme
     out.push_str("\n</details>\n");
 }
 
+/// The regressions a judged comparison names after the rows, when it names any.
+fn regressions(out: &mut String, report: &ComparisonReport, judged: &Judgements<'_>) {
+    let name = |file: &str, id: &str| {
+        let shared = report
+            .rows
+            .iter()
+            .any(|row| row.id == id && row.file != file);
+        if shared {
+            format!("**{id}** ({file})")
+        } else {
+            format!("**{id}**")
+        }
+    };
+    let lines = judged.regressions(&name);
+    if lines.is_empty() {
+        return;
+    }
+    let _ = write!(out, "**Worse on the base ({})**\n\n", lines.len());
+    for line in lines {
+        let _ = writeln!(out, "- {}", cell(&line));
+    }
+    out.push('\n');
+}
+
+/// The link a judged row opens, by its label, after its name.
+fn linked(row: &ComparisonRow, judged: Option<&Judgements<'_>>) -> String {
+    let Some(link) = judged.and_then(|judged| judged.link(row)) else {
+        return String::new();
+    };
+    let label = cell(link.label()).replace('[', "\\[").replace(']', "\\]");
+    format!(
+        " · [{label}]({})",
+        link.url().replace('(', "%28").replace(')', "%29")
+    )
+}
+
 /// The current figure and unit, then the change against the baseline, or how far the
-/// baseline is from having a mean.
-fn now_vs_base(row: &ComparisonRow) -> String {
+/// baseline is from having a mean; for a judged row, the commits that change covers, its
+/// own time, and what its judgement adds.
+fn now_vs_base(row: &ComparisonRow, judged: Option<&Judgements<'_>>) -> String {
     let now = row.current.map_or_else(
         || "—".to_string(),
         |value| format!("{} {}", figure(value), cell(&row.unit)),
     );
+    let covered = judged.map_or_else(String::new, |_| {
+        format!(
+            " vs last {} {}",
+            row.baseline_n,
+            if row.baseline_n == 1 {
+                "commit"
+            } else {
+                "commits"
+            }
+        )
+    });
     let base = if let (Some(percent), Some(sigma)) = (row.percent_change, row.sigma_change) {
-        Some(format!("{}% ({} SD)", signed(percent), signed(sigma)))
+        Some(format!(
+            "{}% ({} SD){covered}",
+            signed(percent),
+            signed(sigma)
+        ))
     } else if let Some(mean) = row.mean {
-        Some(format!("base {} {}", figure(mean), cell(&row.unit)))
+        Some(format!(
+            "base {} {}{covered}",
+            figure(mean),
+            cell(&row.unit)
+        ))
     } else {
         (row.baseline_n < MINIMUM_SAMPLES)
             .then(|| format!("baseline {}/{MINIMUM_SAMPLES}", row.baseline_n))
     };
-    match base {
+    let mut text = match base {
         Some(base) => format!("{now}<br>{base}"),
         None => now,
+    };
+    if let Some(judged) = judged {
+        if let Some(at) = judged.own_time(row) {
+            let _ = write!(text, "<br>measured {at}");
+        }
+        for note in judged.notes(row) {
+            let _ = write!(text, "<br>{}", cell(&note));
+        }
     }
+    text
 }
 
 /// The one plain phrase saying why a row needs attention.
-fn reason(line: &Line<'_>) -> String {
+fn reason(line: &Line<'_>, judged: Option<&Judgements<'_>>) -> String {
     let row = line.row;
+    if judged.is_some() {
+        let phrase = match row.verdict {
+            Some(Verdict::Over) if row.flag => "Over limit · outside expected range",
+            Some(Verdict::Over) => "Over limit",
+            Some(Verdict::Error) => "Error",
+            _ => "Outside expected range",
+        };
+        return if line.report_only {
+            format!("{phrase} (report-only)")
+        } else {
+            phrase.to_owned()
+        };
+    }
     let flag = if row.sd == Some(0.0) {
         "Flagged (was constant)".to_string()
     } else {

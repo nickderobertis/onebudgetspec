@@ -31,16 +31,18 @@ fn main() -> ExitCode {
     };
     let output = cli.output();
     // Every verb resolves the settings first, so a bad one is refused before anything runs.
-    let configuration = match Sources::from_process(cli.sets.clone(), cli.config.clone())
-        .and_then(|sources| config::resolve(&sources))
-    {
-        Ok(configuration) => configuration,
+    let resolved =
+        Sources::from_process(cli.sets.clone(), cli.config.clone()).and_then(|sources| {
+            config::resolve(&sources).map(|configuration| (sources, configuration))
+        });
+    let (sources, configuration) = match resolved {
+        Ok(resolved) => resolved,
         Err(error) => {
             eprintln!("onebudgetspec: {error}");
             return ExitCode::from(u8::try_from(exit::INVALID).unwrap_or(2));
         }
     };
-    let code = match run(&cli.command, output, &configuration) {
+    let code = match run(&cli.command, output, &sources, &configuration) {
         Ok(code) => code,
         Err(error) => {
             eprintln!("onebudgetspec: {error}");
@@ -50,7 +52,12 @@ fn main() -> ExitCode {
     ExitCode::from(u8::try_from(code).unwrap_or(1))
 }
 
-fn run(command: &Command, output: Output, configuration: &Configuration) -> Result<i32, Error> {
+fn run(
+    command: &Command,
+    output: Output,
+    sources: &Sources,
+    configuration: &Configuration,
+) -> Result<i32, Error> {
     let markdown_allowed = match command {
         Command::Report(_) => true,
         Command::Check(args) => args.subjects.is_some(),
@@ -115,7 +122,7 @@ fn run(command: &Command, output: Output, configuration: &Configuration) -> Resu
             };
             Ok(delivered(written, exit::WITHIN))
         }
-        Command::Report(args) => run_report(stdout, args, output),
+        Command::Report(args) => run_report(stdout, args, output, sources),
         Command::Record(args) => run_record(stdout, args, output),
         Command::Config(ConfigCommand::Show) => {
             let written = match output {
@@ -310,18 +317,33 @@ fn run_report(
     stdout: &mut impl Write,
     args: &cli::ReportArgs,
     output: Output,
+    sources: &Sources,
 ) -> Result<i32, Error> {
     use onebudgetspec_core::delivery::{
         ExternalReporter, HistoricalFlag, PublishRequest, Reporter,
     };
+    use onebudgetspec_core::measured::{self, read_input, result_name};
     let invalid = |message: String| Error::Invocation {
         message,
         next: "provide a valid saved ComparisonInput JSON file".into(),
     };
     let bytes = std::fs::read(&args.input)
         .map_err(|e| invalid(format!("{}: {e}", args.input.display())))?;
-    let mut report = onebudgetspec_core::comparison::compare_json(&bytes).map_err(invalid)?;
-    let markdown = onebudgetspec_core::render_markdown(&report);
+    // The settings in force here, the change's own result standing as the project layer, as
+    // where its comparison was saved.
+    let (input, _) = read_input(&bytes).map_err(invalid)?;
+    let settings = config::resolve_for_result(
+        sources,
+        input.current.analysis.as_ref(),
+        &result_name(&input.current),
+    )
+    .map_err(|error| Error::Invocation {
+        message: error.to_string(),
+        next: "correct the setting it names".into(),
+    })?;
+    let mut compared = measured::compare_json(&bytes, &settings.analysis).map_err(invalid)?;
+    let markdown = measured::render_markdown(&compared);
+    let report = &mut compared.report;
     if let Some(executable) = &args.reporter {
         let request = PublishRequest {
             schema_version: 1,
@@ -358,9 +380,9 @@ fn run_report(
         }
     }
     let written = match output {
-        Output::Json => render::json(stdout, &report),
-        Output::Markdown => write!(stdout, "{}", onebudgetspec_core::render_markdown(&report)),
-        Output::Text => write!(stdout, "{}", onebudgetspec_core::render_text(&report)),
+        Output::Json => render::json(stdout, &compared),
+        Output::Markdown => write!(stdout, "{}", measured::render_markdown(&compared)),
+        Output::Text => write!(stdout, "{}", measured::render_text(&compared)),
     };
-    Ok(delivered(written, report.exit_code()))
+    Ok(delivered(written, compared.exit_code()))
 }

@@ -6,7 +6,7 @@
 
 use std::fmt::Write;
 
-use onebudgetspec_core::comparison::BudgetRun;
+use onebudgetspec_core::comparison::{BudgetRun, ComparisonInput, ComparisonReport};
 use onebudgetspec_core::{
     BudgetsFile, CheckReport, ListReport, SCHEMA_BUNDLE_VERSION, schema_bundle,
 };
@@ -132,7 +132,30 @@ const ADDITIONS: [&str; 5] = [
     "commit_related",
     "analysis",
 ];
-const ADDED_DEFINITIONS: [&str; 2] = ["Link", "SavedAnalysis"];
+const ADDED_DEFINITIONS: [&str; 21] = [
+    "Link",
+    "SavedAnalysis",
+    // What a comparison's `analysis` holds.
+    "ComparisonAnalysis",
+    "JudgedBudget",
+    "RemovedBudget",
+    "Analysis",
+    "Setting",
+    "CountSetting",
+    "Layer",
+    "Step",
+    "Noise",
+    "Commit",
+    "Regression",
+    "RegressionState",
+    "Level",
+    "LimitChange",
+    "Suspects",
+    "Span",
+    "Remeasured",
+    "Remeasure",
+    "MeasuredAs",
+];
 
 /// Each root a measured type is emitted from is today's type's schema exactly, beside its
 /// additions, every one optional: today's types and the measured ones cannot drift apart.
@@ -150,6 +173,14 @@ fn each_measured_root_is_todays_schema_with_optional_additions() {
         ),
         ("list-report", serde_json::to_value(schema_for!(ListReport))),
         ("budget-run", serde_json::to_value(schema_for!(BudgetRun))),
+        (
+            "comparison-input",
+            serde_json::to_value(schema_for!(ComparisonInput)),
+        ),
+        (
+            "comparison-report",
+            serde_json::to_value(schema_for!(ComparisonReport)),
+        ),
     ];
     for (root, today) in today {
         let mut emitted = bundle["roots"][root].clone();
