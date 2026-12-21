@@ -332,16 +332,12 @@ pub fn held_change_result(
         && !head_sha.trim().is_empty()
         && let Some(listing) = reader.listing(artifact)?
     {
-        return match run_entry(&listing, head_sha) {
-            Some(entry) => {
-                let bundle = reader.entry(&entry.key)?;
-                reader.run_of(&entry.key, head_sha, &bundle).map(Some)
-            }
-            None => {
-                reader.remember(head_sha)?;
-                Ok(None)
-            }
-        };
+        if let Some(entry) = run_entry(&listing, head_sha) {
+            let bundle = reader.entry(&entry.key)?;
+            return reader.run_of(&entry.key, head_sha, &bundle).map(Some);
+        }
+        reader.remember(head_sha)?;
+        return Ok(None);
     }
     change_result(store, unit, head_sha)
 }
