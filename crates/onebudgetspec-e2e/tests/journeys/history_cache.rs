@@ -10,7 +10,8 @@
 //! result was saved has it after the next refresh, which looks for it in one conditional
 //! listing. A configured program cache is used in place of the host directory, and a run on
 //! an empty disk beside a filled program cache downloads no entry. A repository that saves
-//! only results costs four requests to load; a provider that cannot be started is named.
+//! only results costs four requests to load; a provider that cannot be started is named. A
+//! refresh of two repositories holds each one's own history and prints each one's cost.
 
 use std::fs;
 use std::path::Path;
@@ -20,7 +21,7 @@ use onebudgetspec_core::history::{
     self, AnalysisSettings, Base, HistoryPack, HistorySetup, PACK_FILE, ROLLING_FILE, RUN_FILE,
     SavedRuns, Unit,
 };
-use onebudgetspec_core::testing::Generated;
+use onebudgetspec_core::testing::{BudgetScenario, Generated, Scenario};
 use onebudgetspec_e2e::history::{
     CacheKind, HISTORY, Host, REPOSITORY, RESULTS, Setup, generated, pack_at, pack_lacking,
     save_history, saved_at, unit,
@@ -163,6 +164,78 @@ fn each_look_costs_what_the_contract_says_and_a_filled_cache_asks_nothing() {
         measurements
             .iter()
             .all(|measurement| measurement.samples.is_some())
+    );
+}
+
+/// A second repository, its history answered from its own host's state.
+const GADGETS: &str = "example.test/owner/gadgets";
+
+#[test]
+fn a_refresh_of_several_repositories_holds_and_prints_each_one_s_own_history_and_cost() {
+    let host = Host::new();
+    let widgets = generated(13, 12);
+    save_history(&host, &widgets, 11);
+    let other = Host::new();
+    let mut scenario = Scenario::new(17, 5);
+    scenario.repository = GADGETS.into();
+    scenario
+        .budgets
+        .push(BudgetScenario::new("startup-ms", 30.0, 1.0));
+    let gadgets = scenario.generate();
+    save_history(&other, &gadgets, 4);
+    host.serve(GADGETS, &other);
+    let setup = Setup::new(&host, CacheKind::Host, "");
+
+    let both = refresh(&setup, &["--unit", REPOSITORY, "--unit", GADGETS]);
+    both.expect_status(0);
+    assert_eq!(
+        both.stdout,
+        format!(
+            "{REPOSITORY}: 12 base run(s) held; 2 request(s), 2 charged\n\
+             {GADGETS}: 5 base run(s) held; 2 request(s), 2 charged\n"
+        )
+    );
+    let requests = host.requests();
+    let asked: Vec<(&str, &str)> = requests
+        .iter()
+        .map(|request| {
+            (
+                request["repository"].as_str().unwrap_or_default(),
+                request["op"].as_str().unwrap_or_default(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        asked,
+        [
+            (REPOSITORY, "entries"),
+            (REPOSITORY, "entry"),
+            (GADGETS, "entries"),
+            (GADGETS, "entry"),
+        ]
+    );
+
+    // Each repository holds its own history, read with no further request.
+    let store = setup.store(&host);
+    let settings = AnalysisSettings::default();
+    for (repository, saved, at) in [(REPOSITORY, &widgets, 11), (GADGETS, &gadgets, 4)] {
+        let held = history::held(&store, &Unit::new(repository)).expect("held");
+        assert_eq!(held.commits().len(), at + 1, "{repository}");
+        assert_eq!(
+            held.analyse(None, &settings),
+            expected(saved, at),
+            "{repository}"
+        );
+    }
+    assert_ne!(
+        expected(&widgets, 11),
+        expected(&gadgets, 4),
+        "the two histories differ"
+    );
+    assert_eq!(
+        host.requests().len(),
+        4,
+        "reading what is held asks nothing"
     );
 }
 

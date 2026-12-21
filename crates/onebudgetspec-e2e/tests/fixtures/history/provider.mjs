@@ -11,6 +11,9 @@
 //                                 file `until` exists, so another program can be seen
 //                                 waiting before it is answered
 //   fails.json                    [{op}]: the first request of `op` fails
+//   repositories.json             {repository: directory}: a repository named here has its
+//                                 artifacts, files and commits answered from that state
+//                                 directory instead, its requests still logged here
 //
 // A listing's revision is its newest key and length; handed back unchanged, the listing is
 // answered `unchanged` at no charge, as a host's conditional request is.
@@ -34,6 +37,13 @@ const request = JSON.parse(readFileSync(0, "utf8"));
 const log = (entry) => appendFileSync(join(state, "requests.jsonl"), `${JSON.stringify(entry)}\n`);
 
 log({ ...request, pid: process.pid, at: Date.now() });
+
+// The state directory this request's repository is answered from.
+const served = read("repositories.json", {})[request.repository] ?? state;
+const readServed = (name, fallback) =>
+  existsSync(join(served, name))
+    ? JSON.parse(readFileSync(join(served, name), "utf8"))
+    : fallback;
 
 // The first request of an op that a rule names, once across every process: the rule's
 // marker file is created exclusively.
@@ -78,7 +88,7 @@ switch (request.op) {
     answer(read("workspace.json"));
     break;
   case "entries": {
-    const all = read(join("artifacts", `${request.artifact}.json`), []);
+    const all = readServed(join("artifacts", `${request.artifact}.json`), []);
     const revision = `${all[0]?.key ?? "none"}:${all.length}`;
     if (request.revision === revision) {
       answer({
@@ -102,8 +112,8 @@ switch (request.op) {
     break;
   }
   case "entry": {
-    const listed = existsSync(join(state, "files", request.key))
-      ? readdirSync(join(state, "files", request.key))
+    const listed = existsSync(join(served, "files", request.key))
+      ? readdirSync(join(served, "files", request.key))
       : null;
     if (listed === null) {
       process.stderr.write(`entry ${request.key} has expired\n`);
@@ -111,12 +121,12 @@ switch (request.op) {
     }
     mkdirSync(request.output, { recursive: true });
     for (const name of listed)
-      copyFileSync(join(state, "files", request.key, name), join(request.output, name));
+      copyFileSync(join(served, "files", request.key, name), join(request.output, name));
     answer({ files: listed, cost: { requests: 1, charged: 1 } });
     break;
   }
   case "commits": {
-    const all = read("commits.json", []);
+    const all = readServed("commits.json", []);
     const stop = all.findIndex((commit) => commit.sha === request.after);
     answer({
       commits: stop >= 0 ? all.slice(0, stop) : all,

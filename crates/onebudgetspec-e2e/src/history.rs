@@ -174,6 +174,17 @@ impl Host {
         );
     }
 
+    /// Answer `repository`'s artifacts, files and commits from `other`'s state, logging its
+    /// requests here among every other.
+    pub fn serve(&self, repository: &str, other: &Self) {
+        let mut served = self.read("repositories.json");
+        if !served.is_object() {
+            served = json!({});
+        }
+        served[repository] = json!(other.state());
+        self.write("repositories.json", &served);
+    }
+
     /// The next request of `op` not yet held waits until [`Host::release`] is given `until`.
     pub fn hold(&self, op: &str, until: &str) {
         let mut holds = self
