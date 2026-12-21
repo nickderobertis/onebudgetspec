@@ -365,11 +365,12 @@ fn a_folder_of_the_same_runs_answers_alike_and_names_each_unsound_run() {
     let folder = folder_setup.path().join("runs");
     write_runs(&folder, &history);
     let from_folder = answers(&folder_setup, &[], false);
-    // A folder holds its runs one by one: its list says the same of every budget.
-    assert_eq!(
-        judgements(&from_folder["list"]),
-        judgements(&every["list"]),
-        "a folder judges as CI entries do"
+    // A folder holds its runs one by one: its list says the same of every budget, but for
+    // a last bit of a figure the binary reads from each run's JSON.
+    assert_alike(
+        &judgements(&from_folder["list"]),
+        &judgements(&every["list"]),
+        "a folder judges as CI entries do",
     );
 
     // Unsound runs are left out alone, each named with why.
@@ -404,11 +405,39 @@ fn a_folder_of_the_same_runs_answers_alike_and_names_each_unsound_run() {
             "{name} is named with why: {notes:?}"
         );
     }
-    assert_eq!(
-        judgements(&list),
-        judgements(&every["list"]),
-        "the sound runs judge as before"
+    assert_alike(
+        &judgements(&list),
+        &judgements(&every["list"]),
+        "the sound runs judge as before",
     );
+}
+
+/// Whether `left` and `right` say the same, each figure to within a last bit of how a
+/// decimal is read, everything else exactly.
+fn alike(left: &Value, right: &Value) -> bool {
+    match (left, right) {
+        (Value::Number(left), Value::Number(right)) => {
+            let (left, right) = (
+                left.as_f64().unwrap_or(f64::NAN),
+                right.as_f64().unwrap_or(f64::NAN),
+            );
+            (left - right).abs() <= 1e-12 * left.abs().max(right.abs()).max(1.0)
+        }
+        (Value::Array(left), Value::Array(right)) => {
+            left.len() == right.len() && left.iter().zip(right).all(|(l, r)| alike(l, r))
+        }
+        (Value::Object(left), Value::Object(right)) => {
+            left.len() == right.len()
+                && left
+                    .iter()
+                    .all(|(key, l)| right.get(key).is_some_and(|r| alike(l, r)))
+        }
+        _ => left == right,
+    }
+}
+
+fn assert_alike(left: &Value, right: &Value, what: &str) {
+    assert!(alike(left, right), "{what}:\n{left}\n{right}");
 }
 
 fn write_runs(folder: &Path, history: &Generated) {
