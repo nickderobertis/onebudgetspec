@@ -50,6 +50,7 @@ pub struct Held {
     pack: Option<HistoryPack>,
 }
 
+// llmlint: ignore-block[invalid_states_unrepresentable] `run_id` is the id a provider gave the run, opaque to this library; a saved run with a blank one is refused before it enters the cache, and a derived file naming a blank one is damaged and rebuilt (`runs_hold_together`).
 /// The newest run a repository's history holds, which states its own settings.
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -59,6 +60,7 @@ pub struct NewestRun {
     /// What its project file stated of `analysis`; `None` when it stated none.
     pub analysis: Option<SavedAnalysis>,
 }
+// llmlint: ignore-end[invalid_states_unrepresentable]
 
 /// One budget's readings in the runs held.
 #[non_exhaustive]

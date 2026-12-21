@@ -349,6 +349,7 @@ fn window_of(
     }
 }
 
+// llmlint: ignore-block[invalid_states_unrepresentable] A repository, budget id, budgets file, reference and head are whatever the configuration, the saved results and the provider name them, opaque to this library, so a question keeps them as the program gave them: `Reader` refuses a blank or unconfigured repository, `unaskable` a blank reference or commit, and `export` every change it holds, each before anything is read, and a budget id or file the history does not hold, a blank one included, is refused once it is read; all as `QueryError::Invalid`, which the CLI exits 2 on.
 /// `list`'s question.
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -576,6 +577,7 @@ impl ExportQuery {
         }
     }
 }
+// llmlint: ignore-end[invalid_states_unrepresentable]
 
 /// A repository's short name: the repository without a leading host, a first segment
 /// holding a dot.

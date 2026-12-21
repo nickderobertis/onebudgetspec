@@ -240,6 +240,7 @@ pub struct RowsArgs {
     pub cursor: Option<onebudgetspec_core::history::Cursor>,
 }
 
+// llmlint: ignore-block[invalid_states_unrepresentable] A repository, budget id, budgets file, reference and head are handed to the library's questions as the command line gave them, opaque here: the library refuses a blank or unconfigured repository, a blank reference or commit and an exported change with a blank part before anything is read, and a budget id or file the history does not hold once it is read, each with status 2; `--change` is parsed by `ExportChange::parse`, which refuses a blank part with 2 at once.
 #[derive(Debug, Args)]
 pub struct HistoryListArgs {
     /// Only this repository (repeatable); the configured ones, else this checkout's.
@@ -334,6 +335,7 @@ pub struct HistoryExportArgs {
     #[command(flatten)]
     pub refresh: RefreshFlag,
 }
+// llmlint: ignore-end[invalid_states_unrepresentable]
 
 /// `2026-12-01` (its midnight, UTC) or an RFC 3339 time.
 fn date(text: &str) -> Result<chrono::DateTime<chrono::Utc>, String> {
@@ -359,6 +361,7 @@ pub enum ConfigCommand {
     Show(ConfigShowArgs),
 }
 
+// llmlint: ignore-block[invalid_states_unrepresentable] `--unit` names a repository as the command line gave it, opaque here: `config show` hands it to `history::query::unit_configuration`, whose reader refuses a blank or unconfigured repository with status 2 before anything is read.
 #[derive(Debug, Args)]
 pub struct ConfigShowArgs {
     /// Print the `analysis` this repository's history is judged by: its newest saved
@@ -366,6 +369,7 @@ pub struct ConfigShowArgs {
     #[arg(long, value_name = "REPOSITORY")]
     pub unit: Option<String>,
 }
+// llmlint: ignore-end[invalid_states_unrepresentable]
 
 #[derive(Debug, Args)]
 pub struct RecordArgs {
