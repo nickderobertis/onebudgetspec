@@ -681,3 +681,120 @@ impl HostDir {
         .expect("written");
     }
 }
+
+/// A reader of the fixture host: a copy of it, a working directory whose project file names
+/// the stand-in provider over that copy, the host cache and both repositories, and a home
+/// and user configuration directory of its own, so no user file is read.
+pub struct FixtureReader {
+    dir: tempfile::TempDir,
+}
+
+impl Default for FixtureReader {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl FixtureReader {
+    /// A reader of a fresh copy of the committed fixture host, its cache empty.
+    ///
+    /// # Panics
+    /// When the directory cannot be written.
+    #[must_use]
+    pub fn new() -> Self {
+        let reader = Self {
+            dir: tempfile::tempdir().expect("a temporary directory"),
+        };
+        copy_tree(&conformance_history().join("host"), &reader.host());
+        let provider = vec![
+            "node".to_owned(),
+            fixture("provider.mjs").to_string_lossy().into_owned(),
+            reader.host().to_string_lossy().into_owned(),
+        ];
+        fs::write(
+            reader.path().join("onebudgetspec.yaml"),
+            format!(
+                "provider: {}\ncache: {{from: host}}\nrepositories:\n  - repository: {WIDGETS}\n  - repository: {GADGETS}\n",
+                json!(provider)
+            ),
+        )
+        .expect("the settings file");
+        for directory in ["xdg", "home"] {
+            fs::create_dir_all(reader.path().join(directory)).expect("a directory");
+        }
+        reader
+    }
+
+    /// The working directory.
+    #[must_use]
+    pub fn path(&self) -> &Path {
+        self.dir.path()
+    }
+
+    /// The copy of the host the provider answers from.
+    #[must_use]
+    pub fn host(&self) -> PathBuf {
+        self.path().join("host")
+    }
+
+    /// The environment every program reading it runs with.
+    #[must_use]
+    pub fn environment(&self) -> Vec<(String, String)> {
+        let at = |name: &str| self.path().join(name).to_string_lossy().into_owned();
+        vec![
+            ("ONEBUDGETSPEC_CACHE_DIR".into(), at("cache")),
+            ("XDG_CONFIG_HOME".into(), at("xdg")),
+            ("HOME".into(), at("home")),
+            ("APPDATA".into(), at("xdg")),
+            ("LOCALAPPDATA".into(), at("home")),
+        ]
+    }
+
+    /// How many requests the provider has received.
+    #[must_use]
+    pub fn requests(&self) -> usize {
+        fs::read_to_string(self.host().join("requests.jsonl"))
+            .unwrap_or_default()
+            .lines()
+            .count()
+    }
+}
+
+/// Copy every file under `from` to `to`.
+///
+/// # Panics
+/// When a file cannot be read or written.
+pub fn copy_tree(from: &Path, to: &Path) {
+    fs::create_dir_all(to).expect("a directory");
+    for entry in fs::read_dir(from).expect("a readable directory") {
+        let entry = entry.expect("an entry");
+        let target = to.join(entry.file_name());
+        if entry.path().is_dir() {
+            copy_tree(&entry.path(), &target);
+        } else {
+            fs::copy(entry.path(), target).expect("copied");
+        }
+    }
+}
+
+/// `value` with every `observed_at` and `refreshed_at` removed, and every `window` too when
+/// `windows` is set: what is the same however often, and whenever, a question is asked.
+#[must_use]
+pub fn steady(mut value: Value, windows: bool) -> Value {
+    fn strip(value: &mut Value, windows: bool) {
+        match value {
+            Value::Object(fields) => {
+                fields.remove("observed_at");
+                fields.remove("refreshed_at");
+                if windows {
+                    fields.remove("window");
+                }
+                fields.values_mut().for_each(|inner| strip(inner, windows));
+            }
+            Value::Array(items) => items.iter_mut().for_each(|inner| strip(inner, windows)),
+            _ => {}
+        }
+    }
+    strip(&mut value, windows);
+    value
+}

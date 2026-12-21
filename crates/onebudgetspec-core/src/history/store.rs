@@ -313,6 +313,39 @@ pub fn change_result(
     Ok(None)
 }
 
+/// The result a change at `head_sha` saved, as [`change_result`] gives it, but looking for
+/// it only in the listing the cache holds: a change the cache has not seen listed is
+/// remembered for the next [`refresh`] and answered `None` with no request. Only a
+/// repository the cache has never listed is listed first, and an entry listed but never
+/// fetched is fetched once.
+///
+/// # Errors
+/// As [`change_result`].
+pub fn held_change_result(
+    store: &Store,
+    unit: &Unit,
+    head_sha: &str,
+) -> Result<Option<MeasuredRun>, HistoryError> {
+    checked(unit)?;
+    let reader = Reader { store, unit };
+    if let Measurements::Ci { artifact, .. } = &unit.measurements
+        && !head_sha.trim().is_empty()
+        && let Some(listing) = reader.listing(artifact)?
+    {
+        return match run_entry(&listing, head_sha) {
+            Some(entry) => {
+                let bundle = reader.entry(&entry.key)?;
+                reader.run_of(&entry.key, head_sha, &bundle).map(Some)
+            }
+            None => {
+                reader.remember(head_sha)?;
+                Ok(None)
+            }
+        };
+    }
+    change_result(store, unit, head_sha)
+}
+
 /// When the cache last looked for `unit`'s newer results: when its stored listing of
 /// compact histories, or for a folder its list of commits, was made; `None` when it never
 /// looked. Reads the cache alone.

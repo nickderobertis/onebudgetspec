@@ -38,8 +38,8 @@ use super::documents::{
 use super::{
     Baseline, BudgetHistory, BudgetRow, BudgetState, ChangeKind, ChangeQuery, Commit,
     EarlierLeftOut, Found, Held, History, HistoryChange, HistoryError, HistorySetup, Reach,
-    RegressionState, Store, Stretch, Suspects, Totals, Unit, Window, between, change_result, held,
-    overview, refresh, refreshed_at, row, totals,
+    RegressionState, Store, Stretch, Suspects, Totals, Unit, Window, between, held,
+    held_change_result, overview, refresh, refreshed_at, row, totals,
 };
 use crate::Direction;
 use crate::config::{self, Analysis, ConfigError, Sources};
@@ -1121,7 +1121,7 @@ fn judged_change(
 ) -> Result<HistoryChange, QueryError> {
     let sha = change.head.as_deref().or(change.commit.as_deref());
     let result: Option<MeasuredRun> = match sha {
-        Some(sha) => change_result(reader.store, unit, sha)?,
+        Some(sha) => held_change_result(reader.store, unit, sha)?,
         None => None,
     };
     let analysis = match &result {
