@@ -302,9 +302,10 @@ def test_a_version_control_or_host_tool_planted_in_a_source_fails_the_scan(
     source = root / where
     source.write_text(source.read_text() + f"\n{line}\n")
     findings = boundary.scan(root)
-    assert any(f.startswith(f"{where}:") and f.endswith(f"starts {tool}") for f in findings), (
-        findings
-    )
+    assert any(
+        f.startswith(f"{where}:") and f.endswith(f"quotes the program name {tool}")
+        for f in findings
+    ), findings
 
 
 @pytest.mark.parametrize(

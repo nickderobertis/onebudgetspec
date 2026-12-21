@@ -133,18 +133,20 @@ def scan_text(where: str, text: str) -> list[str]:
 
 
 def scan_hosts(where: str, text: str) -> list[str]:
-    """One finding per line that starts a version control or host tool, or names an API.
+    """One finding per line that quotes a version control or host tool, or names an API.
 
-    A source file is scanned for `git` or `gh` started as a program, and anything shipped
-    for a host's API address. ``where`` is the file's path; its suffix decides whether it is
-    source.
+    A source file is scanned for `git` or `gh` quoted as a program name, wherever it stands:
+    starting either needs that string, so the scan refuses the string itself rather than
+    telling a start from a comment or data. Anything shipped is scanned for a host's API
+    address. ``where`` is the file's path; its suffix decides whether it is source.
     """
     tools = _TOOLS.get(Path(where).suffix)
     findings = []
     for number, line in enumerate(text.splitlines(), 1):
         if tools:
             findings.extend(
-                f"{where}:{number}: starts {match.group(2)}" for match in tools.finditer(line)
+                f"{where}:{number}: quotes the program name {match.group(2)}"
+                for match in tools.finditer(line)
             )
         findings.extend(
             f"{where}:{number}: names the host API address {match.group(0)}"
