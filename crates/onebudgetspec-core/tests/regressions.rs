@@ -1584,3 +1584,100 @@ fn a_gradual_move_of_a_budget_commits_do_not_cause_is_dated_by_measurement_and_n
     assert!(!shown.commit_related && shown.suspects.is_none());
     assert_eq!(shown.change.as_ref().unwrap().kind, ChangeKind::Gradual);
 }
+
+#[test]
+fn a_regression_already_fixed_or_accepted_is_kept_as_it_closed_when_what_is_measured_changes() {
+    for (what, closing, closed_at) in [
+        (RegressionState::Fixed, Event::Fix { at: 100 }, 100),
+        (
+            RegressionState::Accepted,
+            Event::Limit {
+                at: 90,
+                threshold: 145.0,
+            },
+            90,
+        ),
+    ] {
+        let generated = one(
+            23,
+            200,
+            budget(
+                "closed-then-remeasured",
+                vec![
+                    Event::Shift { at: 60, by: 6.0 },
+                    closing,
+                    Event::Unit {
+                        at: 130,
+                        unit: "ms".into(),
+                        factor: 1000.0,
+                    },
+                ],
+            ),
+        );
+        let history = analysed(&generated);
+        let budget = only(&history);
+        let [before, after] = &budget.stretches[..] else {
+            panic!("{what:?}: {:?}", budget.stretches);
+        };
+        let [regression] = &before.regressions[..] else {
+            panic!("{what:?}: {:?}", before.regressions);
+        };
+        // It keeps the state, time and commit it closed with, not the remeasurement's.
+        assert_eq!(regression.state, what);
+        assert_eq!(
+            regression.closed_at,
+            Some(generated.commit(closed_at).committed_at),
+            "{what:?}"
+        );
+        assert!(
+            names(regression.closed_by.as_ref(), generated.commit(closed_at)),
+            "{what:?}"
+        );
+        assert!(
+            !names(regression.closed_by.as_ref(), generated.commit(130)),
+            "{what:?}"
+        );
+        // The change of measurement closed nothing.
+        let remeasured = after.remeasured.as_ref().unwrap();
+        assert_eq!(remeasured.changed, vec![Remeasure::Unit]);
+        assert!(remeasured.regression.is_none(), "{what:?}: {remeasured:?}");
+        let shown = row(
+            &history,
+            UNIT,
+            "budgets.yaml",
+            "closed-then-remeasured",
+            &week(&generated),
+        )
+        .unwrap();
+        assert!(
+            shown.remeasured.as_ref().unwrap().regression.is_none(),
+            "{what:?}"
+        );
+        assert_eq!(overview(&history, UNIT, &week(&generated)).totals.worse, 0);
+    }
+}
+
+#[test]
+fn a_row_of_a_regression_from_exactly_zero_shows_its_change_from_zero_with_no_percentage() {
+    for (start, from_zero) in [(0.0, true), (100.0, false)] {
+        let values: Vec<f64> = (0..100)
+            .map(|at| if at < 60 { start } else { start + 3.0 })
+            .collect();
+        let generated = exact("errors", &values, Direction::Max, 1000.0);
+        let history = analysed(&generated);
+        let regression = open_regression(only(&history))
+            .unwrap_or_else(|| panic!("{start}: {:?}", regressions(&history)));
+        assert!(names(regression.suspects.as_ref(), generated.commit(60)));
+        let shown = overview(&history, UNIT, &week(&generated));
+        assert_eq!(shown.totals.worse, 1, "{start}");
+        let [row] = &shown.rows[..] else {
+            panic!("{start}: {:?}", shown.rows);
+        };
+        assert_eq!(row.state, BudgetState::Worse, "{start}");
+        let change = row.change.as_ref().unwrap();
+        assert_eq!(change.from_zero, from_zero, "{start}: {change:?}");
+        assert_eq!(change.began_at, regression.opened_at);
+        assert!((change.amount - 3.0).abs() < 1e-9, "{change:?}");
+        assert_eq!(change.percent.is_none(), from_zero, "{change:?}");
+    }
+}
