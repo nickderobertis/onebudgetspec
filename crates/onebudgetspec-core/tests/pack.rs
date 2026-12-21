@@ -2213,3 +2213,30 @@ fn a_folder_says_when_its_older_runs_cannot_be_carried_and_judges_the_newest_200
     assert_eq!(history.commits.len(), 200);
     assert!(only(&history).newest().is_some());
 }
+
+#[test]
+fn figures_near_the_largest_finite_number_are_carried_and_judged_alike() {
+    let total = 320;
+    let mut scenario = Scenario::new(53, total);
+    let mut huge = shaped("huge", total, |at| match at {
+        40..300 => 106.0,
+        _ => 100.0,
+    });
+    for figure in &mut huge.figures {
+        *figure *= 1e306;
+    }
+    huge.threshold = 1e308;
+    scenario.budgets.push(huge);
+    let generated = scenario.generate();
+    let files = files_at(&generated, 20, &[290, total]);
+    let settings = AnalysisSettings::default();
+    let old = alike(&generated, 290, &files[0], &settings);
+    assert_same_judgement(only(&old), only(&every_run(&generated, 290, &settings)));
+    let still = regressions(only(&old)).last().copied().cloned().unwrap();
+    assert!(still.is_open(), "{still:?}");
+    assert!((still.amount / 6e306 - 1.0).abs() < 0.01, "{still:?}");
+    let fixed = alike(&generated, total, &files[1], &settings);
+    let closed = regressions(only(&fixed)).last().copied().cloned().unwrap();
+    assert_eq!(closed.state, RegressionState::Fixed, "{closed:?}");
+    assert_eq!(closed.opened_at, still.opened_at);
+}

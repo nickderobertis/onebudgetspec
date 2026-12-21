@@ -32,16 +32,22 @@ pub(super) struct Block {
 }
 
 impl Block {
-    /// The measurements of `values`.
+    /// The measurements of `values`, worked out at a power of two's scale as [`segment`]'s
+    /// are, so that figures near the largest finite number keep a finite mean and deviation;
+    /// how they lie along their order is left unstated where it passes that number.
     pub(super) fn of(values: &[f64]) -> Self {
+        let scale = scale_of(values, None);
         let count = values.len();
-        let mean = values.iter().sum::<f64>() / real(count.max(1));
-        let around: f64 = values.iter().map(|value| (value - mean).powi(2)).sum();
+        let mean = values.iter().map(|value| value / scale).sum::<f64>() / real(count.max(1));
+        let around: f64 = values
+            .iter()
+            .map(|value| (value / scale - mean).powi(2))
+            .sum();
         let middle = real(count.saturating_sub(1)) / 2.0;
-        let line = values
+        let line: f64 = values
             .iter()
             .enumerate()
-            .map(|(index, value)| (real(index) - middle) * (value - mean))
+            .map(|(index, value)| (real(index) - middle) * (value / scale - mean))
             .sum();
         Self {
             count,
@@ -53,10 +59,36 @@ impl Block {
             },
             line: Some(line),
         }
+        .scaled_by(scale)
     }
 
-    /// These measurements and `later`, the ones after them, together.
+    /// These figures times `scale`, a power of two.
+    fn scaled_by(self, scale: f64) -> Self {
+        Self {
+            mean: self.mean * scale,
+            sd: self.sd * scale,
+            line: self
+                .line
+                .map(|line| line * scale)
+                .filter(|line| line.is_finite()),
+            ..self
+        }
+    }
+
+    /// These measurements and `later`, the ones after them, together, worked out at a power
+    /// of two's scale as [`Block::of`]'s are.
     pub(super) fn join(self, later: Self) -> Self {
+        let scale = scale_of(&[self.mean, later.mean, self.sd, later.sd], None);
+        let down = |block: Self| Self {
+            mean: block.mean / scale,
+            sd: block.sd / scale,
+            line: block.line.map(|line| line / scale),
+            ..block
+        };
+        down(self).join_at_scale(down(later)).scaled_by(scale)
+    }
+
+    fn join_at_scale(self, later: Self) -> Self {
         if self.count == 0 {
             return later;
         }
