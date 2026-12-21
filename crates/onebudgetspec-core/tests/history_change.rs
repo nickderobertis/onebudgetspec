@@ -1,0 +1,295 @@
+//! One change's result judged by `history::change` over generated saved histories: before it
+//! lands, against the base as it stood then; after, followed until the base confirms, fixes,
+//! accepts, measures differently or does not bear it out.
+
+use onebudgetspec_core::config::Analysis;
+use onebudgetspec_core::history::{
+    BudgetRow, BudgetState, ChangeKind, ChangeQuery, ChangeState, HistoryChange, RegressionState,
+    Remeasure, SavedRuns, change,
+};
+use onebudgetspec_core::measured::MeasuredRun;
+use onebudgetspec_core::testing::{BudgetScenario, Event, Generated, Scenario};
+use onebudgetspec_core::{Verdict, judge};
+
+const UNIT: &str = "owner/repo";
+
+/// A budget at 100 with noise 2, its limit 140, and `events`.
+fn budget(id: &str, events: Vec<Event>) -> BudgetScenario {
+    let mut budget = BudgetScenario::new(id, 100.0, 2.0);
+    budget.threshold = 140.0;
+    budget.events = events;
+    budget
+}
+
+fn generate(seed: u64, commits: usize, budgets: Vec<BudgetScenario>) -> Generated {
+    let mut scenario = Scenario::new(seed, commits);
+    scenario.budgets = budgets;
+    scenario.generate()
+}
+
+/// The pull request run of `head`, made from base commit `at`'s run: each `(id, value)`
+/// measured anew and each `(id, limit)` declared anew.
+fn pull_request(
+    generated: &Generated,
+    at: usize,
+    head: &str,
+    values: &[(&str, f64)],
+    limits: &[(&str, f64)],
+) -> MeasuredRun {
+    let mut run = generated.run_at(at).expect("measured").clone();
+    head.clone_into(&mut run.run.head_sha);
+    run.run.run_id = format!("{head}-run");
+    for budget in &mut run.run.catalog {
+        if let Some((_, limit)) = limits.iter().find(|(id, _)| *id == budget.id) {
+            budget.threshold = *limit;
+        }
+    }
+    for result in &mut run.run.results.results {
+        if let Some((_, limit)) = limits.iter().find(|(id, _)| *id == result.id) {
+            result.threshold = *limit;
+        }
+        let value = values
+            .iter()
+            .find(|(id, _)| *id == result.id)
+            .map(|(_, value)| *value)
+            .or(result.actual)
+            .expect("a value");
+        let (verdict, headroom, percent) = judge(result.direction, result.threshold, value);
+        result.actual = Some(value);
+        result.verdict = verdict;
+        result.headroom = Some(headroom);
+        result.headroom_percent = percent;
+        result.error = None;
+    }
+    run
+}
+
+fn with(generated: &Generated, run: &MeasuredRun) -> SavedRuns {
+    let mut saved = generated.saved();
+    saved.add("pull request", run.clone());
+    saved
+}
+
+fn asked(saved: &SavedRuns, generated: &Generated, query: &ChangeQuery) -> HistoryChange {
+    change(&generated.base, saved, query, &Analysis::default(), UNIT)
+}
+
+fn row<'a>(document: &'a HistoryChange, id: &str) -> &'a BudgetRow {
+    document
+        .rows
+        .iter()
+        .find(|row| row.id == id)
+        .unwrap_or_else(|| panic!("no row {id} in {:?}", document.rows))
+}
+
+#[test]
+fn before_landing_an_adverse_result_outside_its_range_reads_worse_and_counts() {
+    let generated = generate(
+        5,
+        60,
+        vec![budget("build", vec![]), budget("steady", vec![])],
+    );
+    let run = pull_request(&generated, 59, "pr", &[("build", 130.0)], &[]);
+    let saved = with(&generated, &run);
+    let document = asked(&saved, &generated, &ChangeQuery::new("pr/1").head("pr"));
+    assert_eq!(document.state, ChangeState::Measured);
+    let build = row(&document, "build");
+    assert_eq!(build.state, BudgetState::Worse);
+    let change = build.change.as_ref().expect("a change");
+    assert_eq!(change.kind, ChangeKind::Result);
+    let step = build.baseline.as_ref().expect("a baseline");
+    assert!(130.0 > step.high, "{step:?}");
+    assert_eq!(build.current, Some(130.0));
+    assert_eq!(row(&document, "steady").state, BudgetState::Normal);
+    assert_eq!(document.totals.worse, 1);
+    // The result's own commit is never in the base it is judged by.
+    assert!(
+        document
+            .rows
+            .iter()
+            .all(|row| row.trend.len() <= 60 && row.measured_at.is_some())
+    );
+}
+
+#[test]
+fn a_head_with_no_result_is_pending_and_an_invalid_one_unavailable() {
+    let generated = generate(5, 30, vec![budget("build", vec![])]);
+    let saved = generated.saved();
+    let pending = asked(
+        &saved,
+        &generated,
+        &ChangeQuery::new("pr/2").head("nothing"),
+    );
+    assert_eq!(pending.state, ChangeState::Pending);
+    assert!(pending.rows.is_empty());
+    let mut run = pull_request(&generated, 29, "bad", &[], &[]);
+    run.run.results.results[0].verdict = Verdict::Over;
+    let saved = with(&generated, &run);
+    let unavailable = asked(&saved, &generated, &ChangeQuery::new("pr/3").head("bad"));
+    assert_eq!(unavailable.state, ChangeState::Unavailable);
+    assert!(
+        unavailable.reason.as_deref().unwrap().contains("not valid"),
+        "{unavailable:?}"
+    );
+}
+
+#[test]
+fn a_change_loosening_its_limit_enough_is_accepted_and_over_it_still_worse() {
+    let generated = generate(7, 60, vec![budget("build", vec![])]);
+    let loosened = pull_request(
+        &generated,
+        59,
+        "pr",
+        &[("build", 150.0)],
+        &[("build", 160.0)],
+    );
+    let saved = with(&generated, &loosened);
+    let document = asked(&saved, &generated, &ChangeQuery::new("pr/4").head("pr"));
+    let accepted = row(&document, "build");
+    assert_eq!(accepted.state, BudgetState::Accepted);
+    let regression = accepted.regression.as_ref().unwrap();
+    assert_eq!(regression.state, RegressionState::Accepted);
+    let limit = regression.limit.unwrap();
+    assert_eq!((limit.from, limit.to), (140.0, 160.0));
+    assert_eq!(regression.closed_by.as_ref().unwrap().commits[0].sha, "pr");
+    assert_eq!(document.totals.worse, 0);
+
+    let short = pull_request(
+        &generated,
+        59,
+        "pr",
+        &[("build", 150.0)],
+        &[("build", 145.0)],
+    );
+    let saved = with(&generated, &short);
+    let document = asked(&saved, &generated, &ChangeQuery::new("pr/4").head("pr"));
+    assert_eq!(row(&document, "build").state, BudgetState::Worse);
+}
+
+#[test]
+fn a_change_of_unit_reads_learning_and_closes_the_open_regression() {
+    let generated = generate(
+        9,
+        60,
+        vec![budget("build", vec![Event::Shift { at: 30, by: 10.0 }])],
+    );
+    let mut run = pull_request(&generated, 59, "pr", &[("build", 0.12)], &[]);
+    run.run.catalog[0].unit = "ks".into();
+    run.run.results.results[0].unit = "ks".into();
+    let saved = with(&generated, &run);
+    let document = asked(&saved, &generated, &ChangeQuery::new("pr/5").head("pr"));
+    let build = row(&document, "build");
+    assert_eq!(build.state, BudgetState::Learning);
+    assert!(build.baseline.is_none() && build.change.is_none());
+    let remeasured = build.remeasured.as_ref().unwrap();
+    assert_eq!(remeasured.changed, vec![Remeasure::Unit]);
+    assert_eq!(remeasured.from.measure_unit, "s");
+    let closed = remeasured.regression.as_ref().unwrap();
+    assert_eq!(closed.state, RegressionState::MeasuredDifferently);
+    assert_eq!(
+        closed
+            .suspects
+            .as_ref()
+            .unwrap()
+            .commits
+            .last()
+            .unwrap()
+            .sha,
+        generated.commit(30).sha
+    );
+    assert!(build.regression.is_none());
+}
+
+#[test]
+fn a_change_removing_a_worse_budget_lists_it_in_no_row() {
+    let generated = generate(
+        11,
+        60,
+        vec![
+            budget("build", vec![Event::Shift { at: 30, by: 10.0 }]),
+            budget("steady", vec![]),
+        ],
+    );
+    let mut run = pull_request(&generated, 59, "pr", &[], &[]);
+    run.run.catalog.retain(|budget| budget.id != "build");
+    run.run
+        .results
+        .results
+        .retain(|result| result.id != "build");
+    let saved = with(&generated, &run);
+    let document = asked(&saved, &generated, &ChangeQuery::new("pr/6").head("pr"));
+    assert_eq!(document.rows.len(), 1);
+    let [removed] = document.removed.as_slice() else {
+        panic!("{:?}", document.removed);
+    };
+    assert_eq!(removed.id, "build");
+    assert_eq!(removed.measure_unit, "s");
+    assert!(removed.regression.is_open());
+    assert_eq!(document.totals.budgets, 1);
+}
+
+#[test]
+fn after_landing_a_confirmed_regression_stays_worse_and_a_fixed_one_reads_fixed() {
+    let generated = generate(
+        13,
+        80,
+        vec![
+            budget("kept", vec![Event::Shift { at: 40, by: 10.0 }]),
+            budget(
+                "fixed",
+                vec![Event::Shift { at: 40, by: 10.0 }, Event::Fix { at: 60 }],
+            ),
+        ],
+    );
+    let run = pull_request(&generated, 40, "pr", &[], &[]);
+    let saved = with(&generated, &run);
+    let landed = ChangeQuery::new("pr/7")
+        .head("pr")
+        .landed(generated.commit(40).sha.clone());
+    let document = asked(&saved, &generated, &landed);
+    assert_eq!(
+        document.commit.as_ref().unwrap().sha,
+        generated.commit(40).sha
+    );
+    let kept = row(&document, "kept");
+    assert_eq!(kept.state, BudgetState::Worse);
+    assert!(kept.regression.as_ref().unwrap().is_open());
+    // The reading taken before landing stays.
+    assert_eq!(kept.change.as_ref().unwrap().kind, ChangeKind::Result);
+    let fixed = row(&document, "fixed");
+    assert_eq!(fixed.state, BudgetState::Fixed);
+    assert_eq!(
+        fixed.regression.as_ref().unwrap().state,
+        RegressionState::Fixed
+    );
+    assert_eq!(document.totals.worse, 1);
+}
+
+#[test]
+fn after_landing_a_result_the_base_does_not_bear_out_reads_normal_and_unconfirmed() {
+    let generated = generate(17, 44, vec![budget("build", vec![])]);
+    let run = pull_request(&generated, 40, "pr", &[("build", 125.0)], &[]);
+    let saved = with(&generated, &run);
+    let landed = ChangeQuery::new("pr/8")
+        .head("pr")
+        .landed(generated.commit(40).sha.clone());
+    let document = asked(&saved, &generated, &landed);
+    let build = row(&document, "build");
+    assert_eq!(build.state, BudgetState::Normal);
+    let unconfirmed = build.unconfirmed.as_ref().unwrap();
+    assert_eq!(unconfirmed.value.to_bits(), 125.0_f64.to_bits());
+    assert!(
+        (unconfirmed.later.mean - 100.0).abs() < 5.0,
+        "{unconfirmed:?}"
+    );
+
+    // With only two later commits, it is not yet taken back.
+    let generated = generate(17, 43, vec![budget("build", vec![])]);
+    let run = pull_request(&generated, 40, "pr", &[("build", 125.0)], &[]);
+    let saved = with(&generated, &run);
+    let landed = ChangeQuery::new("pr/8")
+        .head("pr")
+        .landed(generated.commit(40).sha.clone());
+    let document = asked(&saved, &generated, &landed);
+    assert_eq!(row(&document, "build").state, BudgetState::Worse);
+}

@@ -130,12 +130,15 @@
 //! largest finite number, no baseline or change is given and the reason says so.
 
 mod carried;
+mod change;
 mod pack;
 mod regressions;
 mod rows;
 mod steps;
 
 pub use carried::EarlierLeftOut;
+pub use change::{ChangeQuery, ChangeState, HistoryChange, RemovedBudget, change};
+pub(crate) use change::{Judgement, judge_change};
 pub use pack::{
     CarriedCounts, Dropped, HistoryPack, LeftOut, NEWEST_LIMITS, NEWEST_STEPS, PACK_FILE,
     PACK_LIMIT_BYTES, PACK_RUNS, PackError, Packed, pack_append, pack_append_shrinking_toward,
@@ -153,7 +156,8 @@ pub use rows::{
 use std::collections::{BTreeMap, HashMap};
 
 use chrono::{DateTime, Utc};
-use serde::Deserialize;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 
 use std::borrow::Cow;
@@ -259,7 +263,8 @@ pub fn same_measurement(left: &ListedBudget, right: &ListedBudget) -> bool {
 // llmlint: ignore-block[invalid_states_unrepresentable] These are the shapes the history contract fixes for every later part (`Commit { sha, summary, author, committed_at, url? }`, `Change`'s `from_zero`, a point's `replayed`), named and typed as it states them; a commit's text comes from the version control system as it is, and `analyse` derives every other value from runs `validate_run` accepted.
 /// A commit of the base branch, as its version control system describes it.
 #[non_exhaustive]
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct Commit {
     /// Its full hash.
     pub sha: String,
@@ -270,6 +275,7 @@ pub struct Commit {
     /// When it was committed.
     pub committed_at: DateTime<Utc>,
     /// Where its host shows it, when it has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
 }
 
@@ -431,6 +437,34 @@ impl SavedRuns {
             document: self.documents,
             run,
         });
+    }
+}
+
+impl SavedRuns {
+    /// Every run that parsed, in the order handed over, compact histories' runs among them.
+    pub(crate) fn parsed(&self) -> impl Iterator<Item = &MeasuredRun> {
+        self.entries
+            .iter()
+            .filter_map(|entry| entry.run.as_ref().ok())
+    }
+}
+
+/// Everything a caller has of a base branch's history: its commits and the saved runs, a
+/// compact history as read back, a folder's runs or any other store's.
+#[non_exhaustive]
+#[derive(Debug, Clone)]
+pub struct BaseHistory {
+    /// The base branch and its commits.
+    pub base: Base,
+    /// The saved runs.
+    pub saved: SavedRuns,
+}
+
+impl BaseHistory {
+    /// `base`'s history over the `saved` runs.
+    #[must_use]
+    pub fn new(base: Base, saved: SavedRuns) -> Self {
+        Self { base, saved }
     }
 }
 
@@ -640,7 +674,8 @@ pub enum Reading {
 
 /// How a step's noise was found.
 #[non_exhaustive]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
 pub enum Noise {
     /// The deviation of its distinct measurements.
     Measured,
@@ -652,11 +687,14 @@ pub enum Noise {
 
 /// A baseline step.
 #[non_exhaustive]
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct Step {
     /// The commit of its first distinct measurement.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first: Option<Commit>,
     /// The commit of its last distinct measurement.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last: Option<Commit>,
     /// The time of its first distinct measurement.
     pub from: DateTime<Utc>,
@@ -678,7 +716,8 @@ pub struct Step {
 
 /// What kind of change.
 #[non_exhaustive]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
 pub enum ChangeKind {
     /// A lasting shift between two steps.
     Shift,
@@ -690,12 +729,14 @@ pub enum ChangeKind {
 
 /// A substantial change.
 #[non_exhaustive]
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct Change {
     /// The signed move, in the budget's unit.
     pub amount: f64,
     /// The move as a percentage of the level it left; `None` from 0 or past the finite
     /// range.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub percent: Option<f64>,
     /// The move in multiples of the earlier level's noise, at most [`LARGEST_RATIO`].
     pub noise_ratio: f64,
@@ -709,7 +750,8 @@ pub struct Change {
 
 /// The commits a change, or a stretch's beginning, is suspected of.
 #[non_exhaustive]
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct Suspects {
     /// At most [`SUSPECTS_LISTED`] of them, the newest, oldest first: one named commit, or
     /// the unmeasured commits since the last measurement and the one that measured it.
@@ -717,12 +759,14 @@ pub struct Suspects {
     /// How many there are.
     pub total: u32,
     /// For a gradual move, which names none, the span it covers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub span: Option<Span>,
 }
 
 /// The first and last commit a gradual move covers.
 #[non_exhaustive]
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct Span {
     /// The commit of its first distinct measurement.
     pub first: Commit,
@@ -1560,7 +1604,7 @@ fn carried_move(
     let before = before?;
     let size = steps::shift(&level(before), &level(this), settings)?;
     Some((
-        found(change(
+        found(sized_change(
             size,
             ChangeKind::Shift,
             this.from,
@@ -2235,7 +2279,7 @@ impl Placed<'_> {
                     at
                 };
                 (
-                    change(size, ChangeKind::Gradual, at, false),
+                    sized_change(size, ChangeKind::Gradual, at, false),
                     begins,
                     Suspects {
                         commits: Vec::new(),
@@ -2254,7 +2298,7 @@ impl Placed<'_> {
                 let (begins, suspects) = self.timing.boundary(self.stretch, first.point);
                 let from_zero = self.steps[self.offset + step - 1].noise == Noise::Zero;
                 (
-                    change(size, ChangeKind::Shift, first.at, from_zero),
+                    sized_change(size, ChangeKind::Shift, first.at, from_zero),
                     begins,
                     suspects,
                     step,
@@ -2270,7 +2314,12 @@ impl Placed<'_> {
     }
 }
 
-fn change(size: steps::Size, kind: ChangeKind, began_at: DateTime<Utc>, from_zero: bool) -> Change {
+fn sized_change(
+    size: steps::Size,
+    kind: ChangeKind,
+    began_at: DateTime<Utc>,
+    from_zero: bool,
+) -> Change {
     Change {
         amount: size.amount,
         percent: size.percent,

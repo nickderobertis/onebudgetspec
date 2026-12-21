@@ -2,15 +2,19 @@
 //! loosened limit or the change of what is measured that closes it, by the rules the module
 //! documentation states under *An open regression*.
 
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
 use chrono::{DateTime, Utc};
 
 use super::{AnalysisSettings, ChangeKind, Found, Span, Step, Stretch, Suspects, steps};
-use crate::{Direction, Verdict, judge};
+use crate::{Direction, ListedBudget, Verdict, judge};
 
 // llmlint: ignore-block[invalid_states_unrepresentable] These are the shapes the history contract fixes for every later part (`Regression { state, opened_at, gradual, normal, noise_ratio, amount, percent?, suspects?, saved_steps?, closed_at?, closed_by?, limit? }`, `Remeasured`, `Removed`), named and typed as it states them; `gradual` is a fact of how one opened, both values valid, and every value is derived by `follow` from steps `analyse` found.
 /// Where a regression stands.
 #[non_exhaustive]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
 pub enum RegressionState {
     /// Still worse than its normal level: the one state that asks for attention.
     Open,
@@ -37,7 +41,8 @@ impl RegressionState {
 
 /// The normal level a regression is held against.
 #[non_exhaustive]
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct Level {
     /// Its step's mean.
     pub mean: f64,
@@ -59,7 +64,8 @@ impl Level {
 
 /// The limit a regression was accepted under: the one before and the loosened one.
 #[non_exhaustive]
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct LimitChange {
     /// The limit before.
     pub from: f64,
@@ -70,7 +76,8 @@ pub struct LimitChange {
 /// A regression: a time its budget was worse than its normal level by a substantial
 /// change, followed to its end.
 #[non_exhaustive]
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct Regression {
     /// Where it stands.
     pub state: RegressionState,
@@ -88,20 +95,26 @@ pub struct Regression {
     /// Its signed size, in the budget's unit.
     pub amount: f64,
     /// Its size as a percentage of the normal level; `None` from 0 or past the finite range.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub percent: Option<f64>,
     /// The commits suspected of opening it, or a gradual one's span; `None` for a budget
     /// that is not commit related.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub suspects: Option<Suspects>,
     /// Whether it opened before the oldest saved run while the reader's settings differ;
     /// filled in by a later part, `None` here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub saved_steps: Option<bool>,
     /// When it closed; `None` while open.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub closed_at: Option<DateTime<Utc>>,
     /// What closed it: the step that fixed it, the commits that loosened its limit, or the
     /// commits that changed what is measured. A fix names none for a budget that is not
     /// commit related.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub closed_by: Option<Suspects>,
     /// The limits it was accepted under.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<LimitChange>,
 }
 
@@ -115,7 +128,8 @@ impl Regression {
 
 /// What a change of what is measured changed.
 #[non_exhaustive]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
 pub enum Remeasure {
     /// The unit.
     Unit,
@@ -142,7 +156,8 @@ impl Remeasure {
 
 /// What a budget measured before a change.
 #[non_exhaustive]
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct MeasuredAs {
     /// Its unit.
     pub measure_unit: String,
@@ -152,7 +167,8 @@ pub struct MeasuredAs {
 
 /// A change of what a budget measures, which begins a stretch.
 #[non_exhaustive]
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct Remeasured {
     /// When: the commit time of the first run that measures the new way.
     pub at: DateTime<Utc>,
@@ -161,14 +177,17 @@ pub struct Remeasured {
     /// What it measured before.
     pub from: MeasuredAs,
     /// The commits that changed it; `None` for a change not yet landed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub commits: Option<Suspects>,
     /// The regression that was open then, which it closed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub regression: Option<Regression>,
 }
 
 /// Where the newest base run no longer declares a budget.
 #[non_exhaustive]
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct Removed {
     /// The commit time of the first commit that no longer declares it.
     pub at: DateTime<Utc>,
@@ -550,12 +569,12 @@ fn level(step: &Step) -> steps::Level {
     }
 }
 
-/// Record that `after` began where `before` stopped measuring the same thing, closing
-/// `before`'s open regression as measured differently. It is dated `at` where a compact
-/// history states when, else by `after`'s first point.
-pub(super) fn remeasure(before: &mut Stretch, after: &mut Stretch, at: Option<DateTime<Utc>>) {
-    let (old, new) = (&before.budget, &after.budget);
-    let changed = [
+/// What differs between two declarations of one budget, of what [`same_measurement`]
+/// compares.
+///
+/// [`same_measurement`]: super::same_measurement
+pub(super) fn changed(old: &ListedBudget, new: &ListedBudget) -> Vec<Remeasure> {
+    [
         (old.unit != new.unit, Remeasure::Unit),
         (old.direction != new.direction, Remeasure::Direction),
         (old.measure != new.measure, Remeasure::Measure),
@@ -563,7 +582,15 @@ pub(super) fn remeasure(before: &mut Stretch, after: &mut Stretch, at: Option<Da
     ]
     .into_iter()
     .filter_map(|(differs, what)| differs.then_some(what))
-    .collect();
+    .collect()
+}
+
+/// Record that `after` began where `before` stopped measuring the same thing, closing
+/// `before`'s open regression as measured differently. It is dated `at` where a compact
+/// history states when, else by `after`'s first point.
+pub(super) fn remeasure(before: &mut Stretch, after: &mut Stretch, at: Option<DateTime<Utc>>) {
+    let (old, new) = (&before.budget, &after.budget);
+    let changed = changed(old, new);
     let at = at.unwrap_or_else(|| {
         after
             .points

@@ -1,0 +1,629 @@
+//! A saved comparison judged by the one definition of worse that a history uses.
+//!
+//! [`compare`] takes the verdicts, order and 20-commit figures of today's
+//! [`crate::compare`] and sets each row's `flag` from the shared definition: an adverse
+//! result outside the expected range of its budget's newest baseline step, as
+//! [`history::change`] judges it before the change lands. The judgement travels with the
+//! input in its [`ComparisonAnalysis`]: [`MeasuredInput::from_history`] works it out from
+//! everything a caller has of the base history, and a replay shows it and never judges
+//! again, whatever the settings in force there. An input without one, as earlier releases
+//! wrote, is judged where it is run from the runs it holds.
+
+use std::collections::BTreeMap;
+
+use chrono::{DateTime, Utc};
+use schemars::JsonSchema;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+use super::MeasuredRun;
+use crate::comparison::{self, ComparisonInput, ComparisonReport, ComparisonRow, precedence};
+use crate::config::{self, Analysis, ConfigError, Sources};
+use crate::history::{
+    self, Base, BaseHistory, ChangeQuery, Commit, Judgement, Regression, Remeasured, RemovedBudget,
+    SavedRuns, Step,
+};
+use crate::{Direction, Verdict};
+
+/// Said once where an input's regression details were not saved with it.
+pub const REGRESSIONS_NOT_SAVED: &str = "Regression details were not saved with this comparison, so what it shows of them may be incomplete.";
+
+/// How many base commits today's 20-commit figures take at most.
+const FIGURE_COMMITS: usize = 20;
+
+// llmlint: ignore-block[invalid_states_unrepresentable] These are the comparison shapes the contract fixes (`MeasuredInput`, `MeasuredComparison`, `ComparisonAnalysis { settings, budgets, removed, regressions_saved }`, `JudgedBudget { file, id, baseline?, accepted?, remeasured?, regression? }`), named and typed as it states them; `regressions_saved` is read as false where it is missing, and every other value is derived by `history::change` from runs `validate_run` accepted.
+/// A saved comparison input, with what this release adds: each run's additions, and the
+/// judgement it was saved with.
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq)]
+pub struct MeasuredInput {
+    /// The change's run.
+    pub current: MeasuredRun,
+    /// The base runs today's 20-commit figures are worked out from.
+    pub baseline: Vec<MeasuredRun>,
+    /// The judgement it was saved with; `None` in an input an earlier release wrote.
+    pub analysis: Option<ComparisonAnalysis>,
+    schema_version: u32,
+}
+
+/// A comparison report, the change's run with its additions, and how each budget was
+/// judged.
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq)]
+pub struct MeasuredComparison {
+    /// Today's report, whole, its flags from the shared definition.
+    pub report: ComparisonReport,
+    /// The change's run, with its additions.
+    pub current: MeasuredRun,
+    /// How each budget was judged, and by which settings.
+    pub analysis: ComparisonAnalysis,
+}
+
+/// The judgement a comparison carries.
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ComparisonAnalysis {
+    /// The settings in force when it was judged.
+    pub settings: Analysis,
+    /// How each budget the change's result declares was judged.
+    pub budgets: Vec<JudgedBudget>,
+    /// The budgets worse on the base that the change's result does not declare.
+    pub removed: Vec<RemovedBudget>,
+    /// Whether each regression was saved whole, as the history gave it; false where it is
+    /// missing.
+    #[serde(default)]
+    pub regressions_saved: bool,
+}
+
+/// How one budget was judged.
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct JudgedBudget {
+    /// Its budgets file.
+    pub file: String,
+    /// Its id.
+    pub id: String,
+    /// The baseline step the result was judged against; absent with none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub baseline: Option<Step>,
+    /// The limits from and to, where the change loosened its limit enough to accept it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accepted: Option<(f64, f64)>,
+    /// What differs, where the change measures it differently, with what was open on the
+    /// base.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remeasured: Option<Remeasured>,
+    /// Its regression as judged; absent where the budget has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub regression: Option<Regression>,
+}
+
+// llmlint: ignore-end[invalid_states_unrepresentable]
+
+impl MeasuredInput {
+    /// `input`, its runs carrying no additions and no judgement saved.
+    #[must_use]
+    pub fn new(input: ComparisonInput) -> Self {
+        Self {
+            schema_version: input.schema_version,
+            current: MeasuredRun::new(input.current),
+            baseline: input.baseline.into_iter().map(MeasuredRun::new).collect(),
+            analysis: None,
+        }
+    }
+
+    /// Today's input: the runs without their additions.
+    #[must_use]
+    pub fn input(&self) -> ComparisonInput {
+        ComparisonInput {
+            schema_version: self.schema_version,
+            current: self.current.run.clone(),
+            baseline: self.baseline.iter().map(|run| run.run.clone()).collect(),
+        }
+    }
+
+    /// The input for `current` from everything a caller has of the base `history`, judged
+    /// under the settings in force in this process, resolved with `current`'s own
+    /// `analysis` as the project layer ([`config::resolve_for_result`]).
+    ///
+    /// # Errors
+    ///
+    /// [`ConfigError`] when the settings are refused.
+    pub fn from_history(current: MeasuredRun, history: &BaseHistory) -> Result<Self, ConfigError> {
+        let sources = Sources::from_process(Vec::new(), None)?;
+        let settings = config::resolve_for_result(
+            &sources,
+            current.analysis.as_ref(),
+            &result_name(&current),
+        )?;
+        Ok(Self::from_history_with(
+            current,
+            history,
+            &settings.analysis,
+        ))
+    }
+
+    /// The input for `current` from the base `history`, judged under `settings`: its
+    /// `analysis` worked out from all of it, carried steps included, and its `baseline` the
+    /// runs today's 20-commit figures take, so the input stays small.
+    #[must_use]
+    pub fn from_history_with(
+        current: MeasuredRun,
+        history: &BaseHistory,
+        settings: &Analysis,
+    ) -> Self {
+        let judgement = history::judge_change(
+            &history.base,
+            &history.saved,
+            Ok(Some(&current)),
+            &ChangeQuery::new(current.run.head_sha.clone()).head(current.run.head_sha.clone()),
+            settings,
+            &current.run.repository,
+        );
+        let mut analysis = ComparisonAnalysis::judged(settings, &judgement);
+        analysis.regressions_saved = true;
+        Self {
+            schema_version: 1,
+            baseline: figure_runs(&current, &history.base, &history.saved),
+            current,
+            analysis: Some(analysis),
+        }
+    }
+}
+
+/// How a result's settings are named as the project layer: by its run.
+#[must_use]
+pub fn result_name(current: &MeasuredRun) -> String {
+    format!("run {}", current.run.run_id)
+}
+
+/// The runs on `base` today's [`crate::compare`] takes for `current`: one per commit, by
+/// precedence, the newest [`FIGURE_COMMITS`] by completion.
+fn figure_runs(current: &MeasuredRun, base: &Base, saved: &SavedRuns) -> Vec<MeasuredRun> {
+    let on_base: std::collections::HashSet<&str> = base
+        .commits
+        .iter()
+        .map(|commit| commit.sha.as_str())
+        .collect();
+    let mut chosen: BTreeMap<&str, &MeasuredRun> = BTreeMap::new();
+    for run in saved.parsed() {
+        let stated = &run.run;
+        if comparison::validate_run(stated).is_err()
+            || stated.repository != current.run.repository
+            || stated.base_ref != current.run.base_ref
+            || stated.head_sha == current.run.head_sha
+            || !on_base.contains(stated.head_sha.as_str())
+        {
+            continue;
+        }
+        let held = chosen.entry(stated.head_sha.as_str()).or_insert(run);
+        if precedence(stated) > precedence(&held.run) {
+            *held = run;
+        }
+    }
+    let mut runs: Vec<&MeasuredRun> = chosen.into_values().collect();
+    runs.sort_by_key(|run| {
+        std::cmp::Reverse((
+            DateTime::parse_from_rfc3339(&run.run.completed_at).ok(),
+            run.run.head_sha.clone(),
+        ))
+    });
+    runs.into_iter().take(FIGURE_COMMITS).cloned().collect()
+}
+
+impl MeasuredComparison {
+    /// `report`, the change's run carrying no additions, judged by nothing under the
+    /// default settings.
+    #[must_use]
+    pub fn new(report: ComparisonReport) -> Self {
+        Self {
+            current: MeasuredRun::new(report.current.clone()),
+            report,
+            analysis: ComparisonAnalysis::new(Analysis::default()),
+        }
+    }
+
+    /// The exit status today's report gives: flags never change it.
+    #[must_use]
+    pub fn exit_code(&self) -> i32 {
+        self.report.exit_code()
+    }
+
+    /// How budget `id` of `file` was judged.
+    #[must_use]
+    pub fn judged(&self, file: &str, id: &str) -> Option<&JudgedBudget> {
+        self.analysis.budget(file, id)
+    }
+}
+
+impl ComparisonAnalysis {
+    /// Nothing judged, under `settings`.
+    #[must_use]
+    pub fn new(settings: Analysis) -> Self {
+        Self {
+            settings,
+            budgets: Vec::new(),
+            removed: Vec::new(),
+            regressions_saved: false,
+        }
+    }
+
+    /// How budget `id` of `file` was judged.
+    #[must_use]
+    pub fn budget(&self, file: &str, id: &str) -> Option<&JudgedBudget> {
+        self.budgets
+            .iter()
+            .find(|budget| budget.file == file && budget.id == id)
+    }
+
+    fn judged(settings: &Analysis, judgement: &Judgement) -> Self {
+        let budgets = judgement
+            .judged
+            .iter()
+            .map(|judged| {
+                let row = &judged.row;
+                let mut budget = JudgedBudget::new(row.file.clone(), row.id.clone());
+                if judged.remeasured_here {
+                    budget.remeasured.clone_from(&row.remeasured);
+                } else {
+                    budget.baseline.clone_from(&row.baseline);
+                    budget.regression.clone_from(&row.regression);
+                }
+                budget.accepted = judged.accepted;
+                budget
+            })
+            .collect();
+        Self {
+            settings: settings.clone(),
+            budgets,
+            removed: judgement.document.removed.clone(),
+            regressions_saved: false,
+        }
+    }
+}
+
+impl JudgedBudget {
+    /// Budget `id` of `file`, judged against nothing.
+    #[must_use]
+    pub fn new(file: impl Into<String>, id: impl Into<String>) -> Self {
+        Self {
+            file: file.into(),
+            id: id.into(),
+            baseline: None,
+            accepted: None,
+            remeasured: None,
+            regression: None,
+        }
+    }
+
+    /// Whether a result of `value` under `direction` is flagged: adverse and outside the
+    /// expected range of its baseline step, not accepted by the change's own limit and not
+    /// measured differently.
+    #[must_use]
+    pub fn flags(&self, direction: Direction, value: f64) -> bool {
+        let Some(step) = &self.baseline else {
+            return false;
+        };
+        let adverse = match direction {
+            Direction::Max => value > step.mean,
+            Direction::Min => value < step.mean,
+        };
+        self.accepted.is_none()
+            && self.remeasured.is_none()
+            && adverse
+            && (value < step.low || value > step.high)
+    }
+}
+
+/// `input` compared as today's [`crate::compare`] does, its flags from the shared
+/// definition. A judgement saved with it is shown as it is; one without, as earlier
+/// releases wrote, is judged here under `settings` from the runs it holds. Either way the
+/// diagnostics say when regression details were not saved, and when `settings` differ from
+/// those a saved judgement was made with.
+#[must_use]
+pub fn compare(input: &MeasuredInput, settings: &Analysis) -> MeasuredComparison {
+    compare_reading(input, settings, Vec::new())
+}
+
+/// [`compare`], with `read` the diagnostics of reading the input, placed where today's
+/// reader places them: after the comparison's own.
+fn compare_reading(
+    input: &MeasuredInput,
+    settings: &Analysis,
+    read: Vec<String>,
+) -> MeasuredComparison {
+    let mut report = comparison::compare(&input.input());
+    report.diagnostics.extend(read);
+    let mut notes = Vec::new();
+    let analysis = match &input.analysis {
+        Some(saved) => {
+            if saved.settings.values() != settings.values() {
+                notes.push(format!(
+                    "This shows the judgement saved with this comparison, made with {}; the settings in force here differ.",
+                    saved.settings.describe()
+                ));
+            }
+            saved.clone()
+        }
+        None => judge_here(input, settings),
+    };
+    if !analysis.regressions_saved {
+        notes.push(REGRESSIONS_NOT_SAVED.to_owned());
+    }
+    for row in &mut report.rows {
+        row.flag = flagged(input, &analysis, row);
+    }
+    report.diagnostics.extend(notes);
+    MeasuredComparison {
+        report,
+        current: input.current.clone(),
+        analysis,
+    }
+}
+
+/// Whether `row` is flagged by its budget's judgement in `analysis`.
+fn flagged(input: &MeasuredInput, analysis: &ComparisonAnalysis, row: &ComparisonRow) -> bool {
+    let commit_related = input
+        .current
+        .budget_extras(&row.file, &row.id)
+        .is_none_or(|extras| extras.commit_related);
+    let measured = row.verdict.is_some_and(|verdict| verdict != Verdict::Error);
+    match (row.current, analysis.budget(&row.file, &row.id)) {
+        (Some(value), Some(judged)) if measured && commit_related => {
+            judged.flags(row.direction, value)
+        }
+        _ => false,
+    }
+}
+
+/// The judgement of an input saved without one, worked out here from the runs it holds:
+/// each base run's commit placed by when it completed, newest first.
+fn judge_here(input: &MeasuredInput, settings: &Analysis) -> ComparisonAnalysis {
+    let current = &input.current;
+    let mut saved = SavedRuns::new();
+    let mut newest: BTreeMap<&str, DateTime<Utc>> = BTreeMap::new();
+    for (index, run) in input.baseline.iter().enumerate() {
+        saved.add(format!("baseline {index}"), run.clone());
+        let stated = &run.run;
+        if comparison::validate_run(stated).is_err()
+            || stated.repository != current.run.repository
+            || stated.base_ref != current.run.base_ref
+            || stated.head_sha == current.run.head_sha
+        {
+            continue;
+        }
+        let Ok(at) = DateTime::parse_from_rfc3339(&stated.completed_at) else {
+            continue;
+        };
+        let at = at.with_timezone(&Utc);
+        let held = newest.entry(stated.head_sha.as_str()).or_insert(at);
+        *held = (*held).max(at);
+    }
+    let mut commits: Vec<Commit> = newest
+        .into_iter()
+        .map(|(sha, at)| Commit::new(sha, "", "", at))
+        .collect();
+    commits.sort_by(|left, right| {
+        right
+            .committed_at
+            .cmp(&left.committed_at)
+            .then_with(|| right.sha.cmp(&left.sha))
+    });
+    let base = Base::new(
+        current.run.repository.clone(),
+        current.run.base_ref.clone(),
+        commits,
+    );
+    let valid = input.schema_version == 1 && comparison::validate_run(&current.run).is_ok();
+    if !valid {
+        return ComparisonAnalysis::new(settings.clone());
+    }
+    let judgement = history::judge_change(
+        &base,
+        &saved,
+        Ok(Some(current)),
+        &ChangeQuery::new(current.run.head_sha.clone()).head(current.run.head_sha.clone()),
+        settings,
+        &current.run.repository,
+    );
+    ComparisonAnalysis::judged(settings, &judgement)
+}
+
+/// Read a saved comparison input from untrusted `bytes`, as [`comparison::compare_json`]
+/// does: the change's run must be valid, and a baseline entry that does not parse is left
+/// out with a diagnostic. Then [`compare`] it under `settings`.
+///
+/// # Errors
+///
+/// Refuses malformed input and an invalid change's run; baseline failures never mask its
+/// verdicts.
+pub fn compare_json(bytes: &[u8], settings: &Analysis) -> Result<MeasuredComparison, String> {
+    let (input, diagnostics) = read_input(bytes)?;
+    Ok(compare_reading(&input, settings, diagnostics))
+}
+
+/// A saved input read leniently, as today's reader reads one, with the diagnostics of the
+/// baseline entries left out.
+///
+/// # Errors
+///
+/// Refuses malformed input and an invalid change's run.
+pub fn read_input(bytes: &[u8]) -> Result<(MeasuredInput, Vec<String>), String> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct SavedInput {
+        schema_version: u32,
+        current: MeasuredRun,
+        baseline: Vec<serde_json::Value>,
+        #[serde(default)]
+        analysis: Option<ComparisonAnalysis>,
+    }
+    let saved: SavedInput = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
+    if saved.schema_version != 1 {
+        return Err("unsupported comparison input schema_version".into());
+    }
+    comparison::validate_run(&saved.current.run)?;
+    let mut diagnostics = Vec::new();
+    let baseline = saved
+        .baseline
+        .into_iter()
+        .enumerate()
+        .filter_map(|(index, value)| match serde_json::from_value(value) {
+            Ok(run) => Some(run),
+            Err(error) => {
+                diagnostics.push(format!(
+                    "baseline entry {index}: invalid saved run: {error}"
+                ));
+                None
+            }
+        })
+        .collect();
+    Ok((
+        MeasuredInput {
+            schema_version: saved.schema_version,
+            current: saved.current,
+            baseline,
+            analysis: saved.analysis,
+        },
+        diagnostics,
+    ))
+}
+
+/// The one shape a measured input is written and read as.
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(rename = "ComparisonInput", title = "comparison-input")]
+struct InputWire {
+    /// Always `1`.
+    #[schemars(schema_with = "crate::model::schema_version_schema")]
+    schema_version: u32,
+    /// Current ordinary observations, independent of the baseline.
+    current: MeasuredRun,
+    /// Saved base observations; at most 20 unique heads are selected.
+    baseline: Vec<MeasuredRun>,
+    /// The judgement it was saved with: the settings, and how each budget was judged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    analysis: Option<ComparisonAnalysis>,
+}
+
+/// The one shape a measured comparison is written and read as.
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(rename = "ComparisonReport", title = "comparison-report")]
+struct ReportWire {
+    /// Always `1`.
+    #[schemars(schema_with = "crate::model::schema_version_schema")]
+    schema_version: u32,
+    /// Current ordinary observations, independent of the baseline.
+    current: MeasuredRun,
+    /// Every catalog budget, with ordinary errors and failures first.
+    rows: Vec<ComparisonRow>,
+    /// Rejected baseline entries, saved provenance and delivery diagnostics.
+    diagnostics: Vec<String>,
+    /// How each budget was judged, and by which settings.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    analysis: Option<ComparisonAnalysis>,
+}
+
+impl Serialize for MeasuredInput {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        InputWire {
+            schema_version: self.schema_version,
+            current: self.current.clone(),
+            baseline: self.baseline.clone(),
+            analysis: self.analysis.clone(),
+        }
+        .serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for MeasuredInput {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let wire = InputWire::deserialize(deserializer)?;
+        Ok(Self {
+            schema_version: wire.schema_version,
+            current: wire.current,
+            baseline: wire.baseline,
+            analysis: wire.analysis,
+        })
+    }
+}
+
+impl JsonSchema for MeasuredInput {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        InputWire::schema_name()
+    }
+
+    fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        InputWire::json_schema(generator)
+    }
+}
+
+impl Serialize for MeasuredComparison {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut current = self.current.clone();
+        current.run = self.report.current.clone();
+        ReportWire {
+            schema_version: self.report.schema_version,
+            current,
+            rows: self.report.rows.clone(),
+            diagnostics: self.report.diagnostics.clone(),
+            analysis: Some(self.analysis.clone()),
+        }
+        .serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for MeasuredComparison {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let wire = ReportWire::deserialize(deserializer)?;
+        Ok(Self {
+            report: ComparisonReport {
+                schema_version: wire.schema_version,
+                current: wire.current.run.clone(),
+                rows: wire.rows,
+                diagnostics: wire.diagnostics,
+            },
+            current: wire.current,
+            analysis: wire
+                .analysis
+                .unwrap_or_else(|| ComparisonAnalysis::new(Analysis::default())),
+        })
+    }
+}
+
+impl JsonSchema for MeasuredComparison {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        ReportWire::schema_name()
+    }
+
+    fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        ReportWire::json_schema(generator)
+    }
+}
+
+/// Today's input, reading one that carries this release's additions and leaving them out.
+pub(crate) fn todays_input<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<ComparisonInput, D::Error> {
+    let wire = InputWire::deserialize(deserializer)?;
+    Ok(ComparisonInput {
+        schema_version: wire.schema_version,
+        current: wire.current.run,
+        baseline: wire.baseline.into_iter().map(|run| run.run).collect(),
+    })
+}
+
+/// Today's report, reading one that carries this release's additions and leaving them out.
+pub(crate) fn todays_report<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<ComparisonReport, D::Error> {
+    let wire = ReportWire::deserialize(deserializer)?;
+    Ok(ComparisonReport {
+        schema_version: wire.schema_version,
+        current: wire.current.run,
+        rows: wire.rows,
+        diagnostics: wire.diagnostics,
+    })
+}

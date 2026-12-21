@@ -73,7 +73,9 @@ pub struct ResultNote {
 }
 
 /// The saved `ComparisonInput` wire contract.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+// Its `Deserialize` (below) reads an input carrying this release's additions and leaves them
+// out; `measured::MeasuredInput` keeps them.
+#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ComparisonInput {
     /// Always `1`.
@@ -127,7 +129,9 @@ pub struct ComparisonRow {
 }
 
 /// The saved `ComparisonReport` wire contract.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+// Its `Deserialize` (below) reads a report carrying this release's additions and leaves them
+// out; `measured::MeasuredComparison` keeps them.
+#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ComparisonReport {
     /// Always `1`.
@@ -139,6 +143,18 @@ pub struct ComparisonReport {
     pub rows: Vec<ComparisonRow>,
     /// Rejected baseline entries, saved provenance and delivery diagnostics.
     pub diagnostics: Vec<String>,
+}
+
+impl<'de> Deserialize<'de> for ComparisonInput {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        crate::measured::todays_input(deserializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for ComparisonReport {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        crate::measured::todays_report(deserializer)
+    }
 }
 
 /// The saved `RollingHistory` wire contract.
