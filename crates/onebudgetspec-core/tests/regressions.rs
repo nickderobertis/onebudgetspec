@@ -1318,3 +1318,41 @@ fn a_substantial_improvement_becomes_the_normal_level_a_later_regression_is_held
         );
     }
 }
+
+#[test]
+fn a_stretch_spans_its_commits_times_or_for_a_budget_commits_do_not_cause_its_measurements() {
+    for commit_related in [true, false] {
+        let mut held = budget(
+            "spanned",
+            vec![Event::Unit {
+                at: 100,
+                unit: "ms".into(),
+                factor: 1000.0,
+            }],
+        );
+        held.commit_related = commit_related;
+        let generated = one(103, 160, held);
+        let history = analysed(&generated);
+        let [before, after] = &only(&history).stretches[..] else {
+            panic!("{:?}", only(&history).stretches);
+        };
+        let spans = [(before, 0, 99), (after, 100, 159)];
+        for (stretch, first, last) in spans {
+            let expected = if commit_related {
+                (
+                    generated.commit(first).committed_at,
+                    generated.commit(last).committed_at,
+                )
+            } else {
+                (
+                    stretch.points.first().unwrap().at(),
+                    stretch.points.last().unwrap().at(),
+                )
+            };
+            assert_eq!((stretch.from, stretch.to), expected, "{commit_related}");
+        }
+        if !commit_related {
+            assert_ne!(before.from, generated.commit(0).committed_at);
+        }
+    }
+}

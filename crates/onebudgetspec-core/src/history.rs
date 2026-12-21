@@ -1190,9 +1190,16 @@ fn finish(base: &Base, stretch: Gathering, settings: &AnalysisSettings) -> (Stre
             Reading::Absent { .. } => None,
         })
         .collect();
+    let time = |point: &Point| {
+        if commit_related {
+            point.commit.committed_at
+        } else {
+            point.at()
+        }
+    };
     let (from, to) = (
-        points.first().map(Point::at).unwrap_or_default(),
-        points.last().map(Point::at).unwrap_or_default(),
+        points.first().map(time).unwrap_or_default(),
+        points.last().map(time).unwrap_or_default(),
     );
     let mut finished = Stretch {
         budget: stretch.budget,
