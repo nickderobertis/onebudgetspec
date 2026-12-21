@@ -3,7 +3,8 @@
 //! branch the provider names, and the folder is then read as a history: each run a
 //! measurement at its commit. A checkout with uncommitted changes is refused with 2 before
 //! anything is measured, and nothing is recorded; so is a repository the settings give no
-//! folder.
+//! folder, and a checkout the provider cannot name. A recorded run keeps only the project
+//! file's `analysis`, and its file stays inside the folder whatever its commit is named.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -252,4 +253,109 @@ fn several_subjects_are_neither_recorded_nor_held_for_a_quiet_host() {
         1,
         "the same subjects measure without either flag"
     );
+}
+
+#[test]
+fn a_record_whose_checkout_the_provider_cannot_name_is_refused_and_nothing_recorded() {
+    let host = Host::new();
+    let history = generated(95, 1);
+    commits(&host, &history);
+    let setup = quiet_host(&host);
+    fs::write(
+        setup.path().join("figures.json"),
+        json!({"figures": [{"id": "render-ms", "value": 9}]}).to_string(),
+    )
+    .expect("figures");
+    for args in [
+        &["check", "--record"][..],
+        &["record", "--figures", "figures.json", "--record"][..],
+    ] {
+        host.fail("workspace");
+        let refused = run(&setup, args);
+        refused.expect_status(2);
+        assert!(
+            refused
+                .stderr
+                .contains("--record needs this checkout's repository and commit"),
+            "{}",
+            refused.stderr
+        );
+        assert!(refused.stdout.is_empty(), "{}", refused.stdout);
+    }
+    assert_eq!(host.count("workspace"), 2);
+    assert_eq!(measured(&setup), 0, "nothing was measured");
+    assert!(recorded(&setup).is_empty(), "nothing was recorded");
+}
+
+#[test]
+fn a_recorded_run_keeps_only_the_project_files_analysis_and_stays_inside_its_folder() {
+    let host = Host::new();
+    let history = generated(97, 1);
+    commits(&host, &history);
+    let setup = quiet_host(&host);
+    let settings = setup.path().join("onebudgetspec.yaml");
+    let mut text = fs::read_to_string(&settings).expect("the settings file");
+    text.push_str("analysis:\n  min_noise_ratio: 4.5\n  min_measurements: 7\n");
+    fs::write(&settings, text).expect("the settings file");
+    let user = setup.path().join("user-config");
+    fs::create_dir_all(user.join("onebudgetspec")).expect("the user directory");
+    fs::write(
+        user.join("onebudgetspec").join("config.yaml"),
+        "analysis:\n  confidence: 0.99\n",
+    )
+    .expect("the user file");
+    fs::write(
+        setup.path().join("figures.json"),
+        json!({"figures": [{"id": "render-ms", "value": 9}]}).to_string(),
+    )
+    .expect("figures");
+    // A commit the provider names with path separators and leading dots.
+    let unsafe_sha = format!("../../escape/{}", history.commit(0).sha);
+    host.set_workspace(LOCAL, &unsafe_sha, "main", true);
+
+    let mut environment = setup.environment();
+    environment.push((
+        "XDG_CONFIG_HOME".into(),
+        user.to_string_lossy().into_owned(),
+    ));
+    environment.push((
+        "ONEBUDGETSPEC_ANALYSIS__NOISE_FLOOR_PERCENT".into(),
+        "4".into(),
+    ));
+    let environment: Vec<(&str, &str)> = environment
+        .iter()
+        .map(|(name, value)| (name.as_str(), value.as_str()))
+        .collect();
+    let set = ["--set", "analysis.min_measurements=9"];
+    for verb in [
+        &["check", "--record"][..],
+        &["record", "--figures", "figures.json", "--record"][..],
+    ] {
+        let args: Vec<&str> = verb.iter().chain(&set).copied().collect();
+        run_in(setup.path(), &args, &environment).expect_status(0);
+    }
+
+    let files = recorded(&setup);
+    assert_eq!(files.len(), 2, "{files:?}");
+    let safe = format!("-escape{}.json", history.commit(0).sha);
+    for file in &files {
+        let name = file.file_name().expect("a name").to_string_lossy();
+        assert!(name.ends_with(&safe), "{name}");
+        assert!(!name.starts_with('.'), "{name}");
+        let saved: Value = serde_json::from_slice(&fs::read(file).expect("a run")).expect("JSON");
+        assert_eq!(saved["head_sha"], unsafe_sha, "the run keeps its commit");
+        assert_eq!(
+            saved["analysis"],
+            json!({"min_noise_ratio": 4.5, "min_measurements": 7}),
+            "only the project file's analysis, not the flag's, variable's or user file's"
+        );
+    }
+    let around: Vec<String> = fs::read_dir(setup.path().parent().expect("a parent"))
+        .expect("listed")
+        .flatten()
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .filter(|name| name.contains("escape"))
+        .collect();
+    assert!(around.is_empty(), "nothing written outside: {around:?}");
+    assert!(!setup.path().join("escape").exists());
 }
