@@ -847,11 +847,15 @@ fn a_date_or_a_change_the_command_line_cannot_read_is_refused_naming_why() {
     );
     let out = fixture.path().join("refused-export");
     let out_text = out.to_string_lossy().into_owned();
-    let unnamed = asked(&[
-        "history", "export", "--out", &out_text, "--change", "pull-7",
-    ]);
-    refused(&unnamed, "\"pull-7\" is not UNIT:REF or UNIT:REF:HEAD");
-    assert!(!out.exists());
+    // A part missing, or one left blank, which no repository, reference or head can be.
+    for change in ["pull-7", "o/r: ", ":pull/7", "o/r:pull/7: "] {
+        let unnamed = asked(&["history", "export", "--out", &out_text, "--change", change]);
+        refused(
+            &unnamed,
+            &format!("{change:?} is not UNIT:REF or UNIT:REF:HEAD"),
+        );
+        assert!(!out.exists(), "{change}");
+    }
 }
 
 /// An id two budgets files both declare is refused with 2, naming both files and

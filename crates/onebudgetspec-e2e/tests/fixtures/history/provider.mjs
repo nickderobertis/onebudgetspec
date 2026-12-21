@@ -1,6 +1,7 @@
 // A provider standing in for a CI host and its version control, as the history journeys
 // drive it: it answers the provider protocol from the state directory its argument names,
-// which the journey writes, and appends every request it receives to `requests.jsonl` there.
+// which the journey writes, and appends to `requests.jsonl` there every request it receives,
+// with its `op`, and a line on holding or answering one, without.
 //
 //   workspace.json                the answer to `workspace`
 //   artifacts/<artifact>.json     the entries, newest key first: {key, ref, head_sha,

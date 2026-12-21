@@ -136,7 +136,8 @@ fn commit(commit: &Commit) -> String {
     )
 }
 
-/// The commits `suspects` names: one in full, else how many and the newest named.
+/// One commit in full; for a gradual move, its first and last commits; else how many and
+/// the newest; or that none is named.
 fn suspects(suspects: &Suspects) -> String {
     if let Some(span) = &suspects.span {
         return format!(

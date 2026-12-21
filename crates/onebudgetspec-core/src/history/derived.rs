@@ -101,7 +101,6 @@ struct Stated {
 }
 
 impl Stated {
-    /// These, held apart, or `None` when they state nothing.
     fn held(
         link: Option<Link>,
         samples: Option<SampleRange>,

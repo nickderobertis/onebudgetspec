@@ -735,7 +735,6 @@ pub(super) fn student(outside: f64, freedom: usize) -> f64 {
     quantile
 }
 
-/// [`student`]'s quantile, solved.
 fn solve_student(outside: f64, freedom: usize) -> f64 {
     let df = real(freedom);
     // P(|T| > t) = I(df / (df + t^2); df / 2, 1 / 2), solved for t by bisection.

@@ -495,6 +495,19 @@ def test_a_provider_that_cannot_start_fails_settings_and_refresh_with_status_3(
         assert "missing" in str(failed.value), name
 
 
+def test_an_export_change_with_a_blank_part_is_the_binary_s_refusal(
+    fixture: Reader, built_binary: Path
+) -> None:
+    """A part left blank is refused with status 2 before anything is written."""
+    for change in [(WIDGETS, " "), (" ", "pull/7"), (WIDGETS, "pull/7", "")]:
+        out = fixture.path / "refused"
+        with pytest.raises(OnebudgetspecError) as refused:
+            history_export(out, fixture.path, changes=[change], binary=built_binary)
+        assert refused.value.exit_code == 2, change
+        assert "is not UNIT:REF or UNIT:REF:HEAD" in str(refused.value), change
+        assert not out.exists(), change
+
+
 @pytest.mark.parametrize(
     ("call", "error", "match"),
     # The wrong types are the point: a caller with no type checker can pass them.

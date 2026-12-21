@@ -2417,3 +2417,149 @@ fn a_derived_file_with_impossible_samples_or_an_overflowing_number_is_rebuilt() 
     );
     assert_eq!(store.spent().since(spent).requests(), 0, "asking nothing");
 }
+
+/// Every way a derived file can decode yet not be one its library wrote is read as none:
+/// the file is rebuilt from the entries held, asking nothing, and answers as before.
+#[test]
+fn a_derived_file_damaged_in_its_header_or_its_readings_is_rebuilt() {
+    let mut scenario = Scenario::new(23, 6);
+    let mut budget = BudgetScenario::new("sampled", 5.0, 1.0);
+    budget.samples = 3;
+    budget.link = true;
+    scenario.budgets.push(budget);
+    let generated = scenario.generate();
+    let memory = Memory::default();
+    let store = Store::new(Serving::newest(&generated), memory.clone());
+    let unit = Unit::new("owner/repo");
+    let held = history::held(&store, &unit).unwrap();
+    let key = "v1/derived/owner/repo/main";
+    let derived = memory.value(key).unwrap();
+    let spent = store.spent();
+    let rebuilt = |what: &str| {
+        assert_eq!(history::held(&store, &unit).unwrap(), held, "{what}");
+        assert_eq!(memory.value(key).unwrap(), derived, "{what} rebuilt");
+    };
+
+    // Through the file's JSON view: what decodes but no run could have given.
+    let view_damages: [(&str, fn(&mut serde_json::Value)); 3] = [
+        ("a commit with no hash", |derived| {
+            derived["commits"][0]["sha"] = serde_json::json!("");
+        }),
+        ("a limit below 0", |derived| {
+            derived["budgets"][0]["versions"][0]["threshold"] =
+                serde_json::json!((-1.0f64).to_bits());
+        }),
+        ("a command with no program", |derived| {
+            derived["budgets"][0]["versions"][0]["listed"]["command"] = serde_json::json!([]);
+        }),
+    ];
+    for (what, damage) in view_damages {
+        memory.alter_derived(key, damage);
+        rebuilt(what);
+    }
+
+    // In its bytes: the header, its one budget's readings, and where each part of the first
+    // reading begins, as `ReadDoc::write` lays it out.
+    let length = usize::try_from(u64::from_le_bytes(derived[..8].try_into().unwrap())).unwrap();
+    let header: serde_json::Value = serde_json::from_slice(&derived[8..8 + length]).unwrap();
+    let readings = derived[8 + length..].to_vec();
+    assert_eq!(header["budgets"].as_array().unwrap().len(), 1, "one budget");
+    assert!(
+        readings[0] < 0x80 && readings[1] < 0x80,
+        "one-byte position and version"
+    );
+    let flags = readings[2];
+    assert_eq!(
+        flags & 0x59,
+        0x59,
+        "a value, an end time, a link and sample values"
+    );
+    let first_time = 3 + 8;
+    let times = [0x02u8, 0x04, 0x08]
+        .iter()
+        .filter(|flag| flags & **flag != 0)
+        .count();
+    let url = first_time + 12 * times;
+    assert!(readings[url] < 0x80, "a short address");
+    let url_text = url + 1;
+    let label = url_text + usize::from(readings[url]);
+    let samples = label + 1 + usize::from(readings[label]);
+    let sample_values = if flags & 0x20 == 0 {
+        samples
+    } else {
+        samples + 1 + 16
+    };
+    assert!(readings[sample_values] < 0x80, "a few sample values");
+
+    let write = |header: &serde_json::Value, readings: &[u8]| {
+        let header = serde_json::to_vec(header).unwrap();
+        let mut bytes = (header.len() as u64).to_le_bytes().to_vec();
+        bytes.extend_from_slice(&header);
+        bytes.extend_from_slice(readings);
+        memory.0.lock().unwrap().insert(key.to_owned(), bytes);
+    };
+    let with = |pointer: &str, change: &dyn Fn(u64) -> u64| {
+        let mut header = header.clone();
+        let at = header.pointer_mut(pointer).unwrap();
+        *at = serde_json::json!(change(at.as_u64().unwrap()));
+        header
+    };
+    let at = |offset: usize, bytes: &[u8]| {
+        let mut changed = readings.clone();
+        changed[offset..offset + bytes.len()].copy_from_slice(bytes);
+        changed
+    };
+    let one_more = [&readings[..], &[0]].concat();
+    let raw_damages: Vec<(&str, serde_json::Value, Vec<u8>)> = vec![
+        (
+            "a section past the end of the file",
+            with("/budgets/0/encoded_bytes", &|bytes| bytes + 5),
+            readings.clone(),
+        ),
+        (
+            "a byte after the last section",
+            header.clone(),
+            one_more.clone(),
+        ),
+        (
+            "more readings than the section could hold",
+            with("/budgets/0/encoded", &|_| 1_000_000),
+            readings.clone(),
+        ),
+        (
+            "a byte after a section's last reading",
+            with("/budgets/0/encoded_bytes", &|bytes| bytes + 1),
+            one_more,
+        ),
+        (
+            "a flag no reading writes",
+            header.clone(),
+            at(2, &[flags | 0x80]),
+        ),
+        (
+            "a time outside the calendar",
+            header.clone(),
+            at(first_time, &i64::MAX.to_le_bytes()),
+        ),
+        (
+            "an address that is not http",
+            header.clone(),
+            at(url_text, b"ftpss"),
+        ),
+        (
+            "text that is not UTF-8",
+            header.clone(),
+            at(url_text, &[0xff]),
+        ),
+        (
+            "more sample values than are left",
+            header.clone(),
+            at(sample_values, &[0x7f]),
+        ),
+    ];
+    for (what, header, readings) in raw_damages {
+        write(&header, &readings);
+        rebuilt(what);
+    }
+    assert_eq!(store.spent().since(spent).requests(), 0, "asking nothing");
+}

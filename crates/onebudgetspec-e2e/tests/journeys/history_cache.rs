@@ -882,6 +882,8 @@ fn a_cached_entry_that_cannot_be_read_is_fetched_again_never_an_error() {
     let magic = b"onebudgetspec-entry-2\n";
     assert!(whole.starts_with(magic), "an entry opens with its magic");
     let length = |count: u64| count.to_le_bytes().to_vec();
+    // Each file's name is followed by the 32-byte digest of its content.
+    let digest = [0u8; 32];
     let mut other_magic = whole.clone();
     other_magic[0] = b'O';
     let damages = [
@@ -897,11 +899,11 @@ fn a_cached_entry_that_cannot_be_read_is_fetched_again_never_an_error() {
         ),
         (
             "content cut short",
-            [&magic[..], &length(1), b"a", &length(10), b"xy"].concat(),
+            [&magic[..], &length(1), b"a", &digest, &length(10), b"xy"].concat(),
         ),
         (
             "a file no entry holds",
-            [&magic[..], &length(1), b"a", &length(0)].concat(),
+            [&magic[..], &length(1), b"a", &digest, &length(0)].concat(),
         ),
         (
             "a file named twice",
