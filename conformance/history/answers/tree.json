@@ -1,0 +1,90 @@
+{
+  "analysis": {
+    "confidence": { "layer": "default", "value": 0.997 },
+    "min_measurements": { "layer": "default", "value": 5 },
+    "min_measurements_after": { "layer": "default", "value": 3 },
+    "min_noise_ratio": { "layer": "project", "name": "run 1000059", "value": 3.5 },
+    "noise_floor_percent": { "layer": "default", "value": 1.0 }
+  },
+  "children": [
+    {
+      "kind": "folder",
+      "name": "apps",
+      "path": "apps",
+      "totals": {
+        "accepted": 0,
+        "better": 0,
+        "budgets": 4,
+        "fixed": 1,
+        "learning": 0,
+        "normal": 1,
+        "over_limit": 0,
+        "unmeasured": 0,
+        "worse": 2
+      }
+    },
+    {
+      "kind": "file",
+      "name": "budgets.yaml",
+      "path": "budgets.yaml",
+      "totals": {
+        "accepted": 0,
+        "better": 0,
+        "budgets": 1,
+        "fixed": 0,
+        "learning": 0,
+        "normal": 1,
+        "over_limit": 0,
+        "unmeasured": 0,
+        "worse": 0
+      }
+    },
+    {
+      "kind": "folder",
+      "name": "ops",
+      "path": "ops",
+      "totals": {
+        "accepted": 0,
+        "better": 0,
+        "budgets": 1,
+        "fixed": 0,
+        "learning": 0,
+        "normal": 1,
+        "over_limit": 0,
+        "unmeasured": 0,
+        "worse": 0
+      }
+    },
+    {
+      "kind": "folder",
+      "name": "services",
+      "path": "services",
+      "totals": {
+        "accepted": 1,
+        "better": 0,
+        "budgets": 4,
+        "fixed": 0,
+        "learning": 0,
+        "normal": 1,
+        "over_limit": 0,
+        "unmeasured": 0,
+        "worse": 2
+      }
+    }
+  ],
+  "path": "",
+  "schema_version": 1,
+  "totals": {
+    "accepted": 1,
+    "better": 0,
+    "budgets": 10,
+    "fixed": 1,
+    "learning": 0,
+    "normal": 4,
+    "over_limit": 0,
+    "unmeasured": 0,
+    "worse": 4
+  },
+  "unit": "example.test/owner/widgets",
+  "window": { "since": "2026-01-01T00:00:00Z", "until": "2026-01-04T00:00:00Z" }
+}

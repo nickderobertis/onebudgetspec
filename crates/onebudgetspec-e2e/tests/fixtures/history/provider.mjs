@@ -1,6 +1,7 @@
 // A provider standing in for a CI host and its version control, as the history journeys
 // drive it: it answers the provider protocol from the state directory its argument names,
-// which the journey writes, and appends every request it receives to `requests.jsonl` there.
+// which the journey writes, and appends to `requests.jsonl` there every request it receives,
+// with its `op`, and a line on holding or answering one, without.
 //
 //   workspace.json                the answer to `workspace`
 //   artifacts/<artifact>.json     the entries, newest key first: {key, ref, head_sha,
@@ -13,7 +14,8 @@
 //   fails.json                    [{op}]: the first request of `op` fails
 //   repositories.json             {repository: directory}: a repository named here has its
 //                                 artifacts, files and commits answered from that state
-//                                 directory instead, its requests still logged here
+//                                 directory instead, found from this one when relative,
+//                                 its requests still logged here
 //
 // A listing's revision is its newest key and length; handed back unchanged, the listing is
 // answered `unchanged` at no charge, as a host's conditional request is.
@@ -28,7 +30,7 @@ import {
   readdirSync,
   readFileSync,
 } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 
 const state = process.argv[2];
 const read = (name, fallback) =>
@@ -39,7 +41,7 @@ const log = (entry) => appendFileSync(join(state, "requests.jsonl"), `${JSON.str
 log({ ...request, pid: process.pid, at: Date.now() });
 
 // The state directory this request's repository is answered from.
-const served = read("repositories.json", {})[request.repository] ?? state;
+const served = resolve(state, read("repositories.json", {})[request.repository] ?? ".");
 const readServed = (name, fallback) =>
   existsSync(join(served, name)) ? JSON.parse(readFileSync(join(served, name), "utf8")) : fallback;
 

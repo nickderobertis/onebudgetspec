@@ -259,6 +259,8 @@ pub struct BudgetScenario {
     /// commit `at`, the last one past its end, times a changed unit's factor. Its level,
     /// noise and level events then play no part.
     pub figures: Vec<f64>,
+    /// Its labels, the same at every commit.
+    pub labels: Vec<String>,
 }
 
 impl BudgetScenario {
@@ -287,6 +289,7 @@ impl BudgetScenario {
             link: false,
             commit_related: true,
             figures: Vec::new(),
+            labels: Vec::new(),
         }
     }
 
@@ -296,7 +299,7 @@ impl BudgetScenario {
             id: self.id.clone(),
             file: self.file.clone(),
             description: Some(format!("{} as generated", self.id)),
-            labels: Vec::new(),
+            labels: self.labels.clone(),
             measure: self.measure,
             command: self.command.clone(),
             unit: self.unit.clone(),
@@ -967,4 +970,18 @@ impl Provider for Filled {
     fn commits(&self, _: &CommitsQuery) -> Result<CommitListing, ProviderError> {
         Ok(CommitListing::new(Vec::new(), true, Cost::default()))
     }
+}
+
+/// A derived file of the host cache as JSON, its readings among the rest, for a test to
+/// damage and write back with [`derived_from_view`]; `None` for bytes that are not one.
+#[must_use]
+pub fn derived_view(bytes: &[u8]) -> Option<serde_json::Value> {
+    crate::history::derived_view(bytes)
+}
+
+/// The bytes of the derived file `view` describes, written whatever it holds, so a test
+/// can see a damaged one read as none; `None` for a view not of its shape.
+#[must_use]
+pub fn derived_from_view(view: &serde_json::Value) -> Option<Vec<u8>> {
+    crate::history::derived_from_view(view)
 }

@@ -16,13 +16,14 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
-from conftest import WINDOWS, delegating, printing, run_cli, stand_in
+from conftest import ROOT, WINDOWS, delegating, printing, run_cli, stand_in
 
 import onebudgetspec_sdk
 from onebudgetspec_sdk import (
     BINARY_ENV,
     OnebudgetspecError,
     check,
+    history_budget,
     list_budgets,
     resolve_binary,
     schema,
@@ -435,6 +436,25 @@ def test_a_report_breaking_its_schema_raises_naming_the_field(
     with pytest.raises(OnebudgetspecError, match="no valid check-report") as refused:
         check(binary=printing(tmp_path, report_with(result, host)))
     assert reason in str(refused.value)
+
+
+@pytest.mark.parametrize(
+    ("step", "accepted"),
+    [("18446744073709551615", True), ("18446744073709551616", False), ("-1", False)],
+)
+def test_a_history_count_past_a_usize_raises_naming_its_format(
+    tmp_path: Path, step: str, accepted: bool
+) -> None:
+    """A point's ``step``, a Rust ``usize``, holds the largest 64-bit count and no more."""
+    answer = json.loads((ROOT / "conformance/history/answers/budget.json").read_text("utf-8"))
+    answer["points"][0]["step"] = "STEP"
+    printed = json.dumps(answer).replace('"STEP"', step)
+    binary = printing(tmp_path, printed)
+    if accepted:
+        assert history_budget("build-seconds", unit="u", binary=binary).points[0].step == int(step)
+        return
+    with pytest.raises(OnebudgetspecError, match="is not a 'uint'"):
+        history_budget("build-seconds", unit="u", binary=binary)
 
 
 def test_a_schema_version_of_true_is_not_1(tmp_path: Path) -> None:

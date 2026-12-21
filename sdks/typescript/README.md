@@ -36,9 +36,30 @@ const bundle = await schema(); // the JSON Schema bundle
   measured elsewhere, `[{id, value, samples?, measured_at?, link?, detail?}]` or a `Figures`
   document, judged as `check` judges a value, running no command; a value or sample that is
   not finite rejects with a `RangeError` naming the figure
-- `configShow({cwd})` → `Promise<ConfigShow>`: every setting in force, its value, its layer
-  and what stated it
+- `configShow({cwd, unit})` → `Promise<ConfigShow>`: every setting in force, its value, its
+  layer and what stated it; with `unit`, `analysis` is the one that repository's history is
+  judged by
 - `schema()` → `Promise<Record<string, unknown>>`
+
+The history calls ask the saved history the `provider` and `cache` settings read, as
+`onebudgetspec history` does. Each also takes `cwd` and `refresh` (look for newer results
+first; not `historyRefresh`, which only looks); `since` and `until` are a `Date`, an RFC 3339
+date-time with an offset, or a date such as `2026-12-01`:
+
+- `historyList({units, path, labels, search, states, sort, limit, cursor, since, until})` →
+  `Promise<HistoryList>`: every budget's row, ranked, a page at a time; pass `next_cursor`
+  as `cursor` for the next page
+- `historyTree({unit, path, labels, search, since, until})` → `Promise<HistoryTree>`
+- `historyBudget(id, {unit, file, since, until})` → `Promise<HistoryBudget>`: one budget's
+  points (value, `measured_at`, link and samples as reported), steps and regressions
+- `historyShifts({units, since, until})` → `Promise<HistoryShifts>`
+- `historyChange(reference, {unit, head, commit, search, states, sort, limit, cursor})` →
+  `Promise<HistoryChange>`
+- `historyRefresh({units})` → `Promise<string>`: the text it printed, a line per repository
+- `historyExport({out, units, changes})` → `Promise<HistoryIndex>`: writes the static files
+  under `out`, each of `changes` a `[unit, reference]` or `[unit, reference, head]` held as
+  `historyChange` answers it (with no head, the newest result of the branch `reference`
+  names)
 
 Every call above also takes `config` (a settings file read in place of the project and user
 files) and `set` (settings by dotted path, as `{"analysis.min_noise_ratio": 4}`).
@@ -57,7 +78,9 @@ files) and `set` (settings by dotted path, as `{"analysis.min_noise_ratio": 4}`)
 
 Exit statuses `0` (within), `1` (over) and `3` (a measurement errored) all resolve with the
 report, since the verdicts are in it. Status `2`, an invalid invocation or budgets file,
-rejects with an `OnebudgetspecError` carrying the CLI's own message and `exitCode` `2`.
+rejects with an `OnebudgetspecError` carrying the CLI's own message and `exitCode` `2`. A
+history call, and `configShow`, resolve only on `0`: `2` (an invalid question or setting) and
+`3` (a history that cannot be read) reject the same way.
 
 The binary is, in order: the `binary` option every call takes, then `ONEBUDGETSPEC_BIN`,
 then the launcher of the resolved `@onebudgetspec/cli` package. `resolveBinary()` says

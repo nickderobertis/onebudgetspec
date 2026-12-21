@@ -8,8 +8,9 @@
 //! first, so that sums of squares of figures near the largest finite number stay finite;
 //! scaling by a power of two is exact, and every rule here is the same at any scale.
 
-use std::collections::HashMap;
-use std::sync::{Mutex, OnceLock, PoisonError};
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::sync::{Mutex, PoisonError};
 
 use super::{
     AnalysisSettings, GRADUAL_EVIDENCE, GRADUAL_MIN_MEASUREMENTS, GRADUAL_SHARE, LARGEST_RATIO,
@@ -216,6 +217,7 @@ pub(super) fn segment(
         },
         sums: &sums,
         settings,
+        before: RefCell::new((usize::MAX, Vec::new())),
     };
     let total = held_from + scaled.len();
     let mut bounds = vec![0];
@@ -378,6 +380,12 @@ pub(super) fn level_of(mean: f64, sd: f64, count: usize, settings: &AnalysisSett
     }
 }
 
+thread_local! {
+    /// Each whole number as a float, from 0, and the gains of a split's candidates: kept by
+    /// each thread between splits so that neither is allocated for every one.
+    static GAINS: RefCell<(Vec<f64>, Vec<f64>)> = const { RefCell::new((Vec::new(), Vec::new())) };
+}
+
 struct Rules<'a> {
     /// The measurements held one by one, from index `held_from` on.
     values: &'a [f64],
@@ -387,6 +395,9 @@ struct Rules<'a> {
     line_from: usize,
     sums: &'a Sums,
     settings: &'a AnalysisSettings,
+    /// The start the last split was asked from, and each of its candidates' share of the
+    /// gain before the split, which no later end of the same start changes.
+    before: RefCell<(usize, Vec<f64>)>,
 }
 
 impl Rules<'_> {
@@ -414,20 +425,51 @@ impl Rules<'_> {
             return None;
         }
         let sums = self.sums;
-        let total = sums.total(to) - sums.total(from);
-        let gain = |split: usize| {
-            let left = sums.total(split) - sums.total(from);
-            let right = total - left;
-            left * left / real(split - from) + right * right / real(to - split)
-        };
-        let mut best: Option<(usize, f64)> = None;
-        for split in (from + least).max(self.held_from)..to {
-            let between = gain(split);
-            if best.is_none_or(|(_, most)| between > most) {
-                best = Some((split, between));
-            }
+        let start = sums.total(from);
+        let total = sums.total(to) - start;
+        let first = (from + least).max(self.held_from);
+        if first >= to {
+            return None;
         }
-        let (at, _) = best?;
+        // Every candidate is held one by one, so their sums are consecutive entries. Each
+        // candidate's share of the gain before it is kept for the later ends of this start;
+        // the gains are worked out apart from each other, so the divisions run side by side,
+        // then the first largest is taken.
+        let totals = &sums.sum[sums.at(first)..sums.at(to)];
+        let mut before = self.before.borrow_mut();
+        let (asked_from, shares) = &mut *before;
+        if *asked_from != from {
+            *asked_from = from;
+            shares.clear();
+        }
+        let at = GAINS.with_borrow_mut(|(counts, gains)| {
+            while counts.len() <= count {
+                counts.push(real(counts.len()));
+            }
+            let on_left = &counts[first - from..count];
+            let on_right = &counts[1..=to - first];
+            let known = shares.len();
+            if known < totals.len() {
+                shares.extend(totals[known..].iter().zip(&on_left[known..]).map(
+                    |(prefix, on_left)| {
+                        let left = prefix - start;
+                        left * left / on_left
+                    },
+                ));
+            }
+            gains.clear();
+            gains.extend(
+                totals
+                    .iter()
+                    .zip(shares.iter())
+                    .zip(on_right.iter().rev())
+                    .map(|((prefix, share), on_right)| {
+                        let right = total - (prefix - start);
+                        share + right * right / on_right
+                    }),
+            );
+            first_largest(gains).map(|index| first + index)
+        })?;
         // A best split nearer the end means the new level is still too young to place.
         if to - at < after {
             return None;
@@ -491,6 +533,33 @@ impl Rules<'_> {
             line.residual,
         ))
     }
+}
+
+/// The index of the first of `gains` no later one exceeds, as a scan keeping the first
+/// and taking each one greater finds it: the first when it is not a number, which nothing
+/// exceeds, else the first equal to the largest of those that are numbers.
+fn first_largest(gains: &[f64]) -> Option<usize> {
+    let &first = gains.first()?;
+    if first.is_nan() {
+        return Some(0);
+    }
+    // Four running maxima side by side, each skipping what is not a number as the scan does.
+    let larger = |most: f64, gain: f64| if gain > most { gain } else { most };
+    let mut lanes = [first; 4];
+    let chunks = gains.chunks_exact(4);
+    let rest = chunks.remainder();
+    for chunk in chunks {
+        for (lane, gain) in lanes.iter_mut().zip(chunk) {
+            *lane = larger(*lane, *gain);
+        }
+    }
+    let most = rest
+        .iter()
+        .chain(&lanes)
+        .fold(first, |most, gain| larger(most, *gain));
+    // A gain is a sum of squares over positive counts, never -0.0, so ordering every float
+    // totally finds the first exactly equal to the largest.
+    gains.iter().position(|gain| gain.total_cmp(&most).is_eq())
 }
 
 /// A least-squares line over a range of distinct measurements, by their order.
@@ -616,17 +685,57 @@ pub(super) fn real(count: usize) -> f64 {
 /// The two-sided Student t quantile leaving `outside` in both tails together, with
 /// `freedom` degrees of freedom (at least 1).
 pub(super) fn student(outside: f64, freedom: usize) -> f64 {
-    static FOUND: OnceLock<Mutex<HashMap<(u64, usize), f64>>> = OnceLock::new();
+    // Budgets are worked out side by side on threads that live for one query, and a quantile
+    // is the same wherever it is found: each solved is kept for the process, and each thread
+    // keeps those it asked for in a table by tail, then by freedom. Two threads missing the
+    // same one at once may each solve it, which is harmless, as both find the same value.
+    thread_local! {
+        static FOUND: RefCell<Vec<(u64, Vec<f64>)>> = const { RefCell::new(Vec::new()) };
+    }
+    static SOLVED: Mutex<BTreeMap<(u64, usize), f64>> = Mutex::new(BTreeMap::new());
     let freedom = freedom.max(1);
-    let key = (outside.to_bits(), freedom);
-    let found = FOUND.get_or_init(Mutex::default);
-    if let Some(quantile) = found
+    let tail = outside.to_bits();
+    let known = FOUND.with_borrow(|found| {
+        found
+            .iter()
+            .find(|(bits, _)| *bits == tail)
+            .and_then(|(_, table)| table.get(freedom).copied())
+            .filter(|quantile| !quantile.is_nan())
+    });
+    if let Some(quantile) = known {
+        return quantile;
+    }
+    let solved = SOLVED
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
-        .get(&key)
-    {
-        return *quantile;
-    }
+        .get(&(tail, freedom))
+        .copied();
+    let quantile = solved.unwrap_or_else(|| {
+        let quantile = solve_student(outside, freedom);
+        SOLVED
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert((tail, freedom), quantile);
+        quantile
+    });
+    FOUND.with_borrow_mut(|found| {
+        let at = found
+            .iter()
+            .position(|(bits, _)| *bits == tail)
+            .unwrap_or_else(|| {
+                found.push((tail, Vec::new()));
+                found.len() - 1
+            });
+        let table = &mut found[at].1;
+        if table.len() <= freedom {
+            table.resize(freedom + 1, f64::NAN);
+        }
+        table[freedom] = quantile;
+    });
+    quantile
+}
+
+fn solve_student(outside: f64, freedom: usize) -> f64 {
     let df = real(freedom);
     // P(|T| > t) = I(df / (df + t^2); df / 2, 1 / 2), solved for t by bisection.
     let (mut low, mut high) = (0.0_f64, 1e9_f64);
@@ -638,12 +747,7 @@ pub(super) fn student(outside: f64, freedom: usize) -> f64 {
             high = middle;
         }
     }
-    let quantile = f64::midpoint(low, high);
-    found
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .insert(key, quantile);
-    quantile
+    f64::midpoint(low, high)
 }
 
 fn ln_gamma(x: f64) -> f64 {

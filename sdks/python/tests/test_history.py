@@ -1,0 +1,613 @@
+"""The ``history_*`` calls answer every shared question as the binary and the Rust library do.
+
+Each call reads the committed fixture host in ``conformance/history/host`` through the
+stand-in provider, with a fresh host cache and no user file, and its answer, less the times
+it was observed and refreshed, is the one in ``conformance/history/answers/<question>.json``.
+"""
+
+import json
+import shutil
+import subprocess
+import sys
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Literal, TypedDict, get_args
+
+import pytest
+from conftest import ROOT
+from pydantic import BaseModel, ConfigDict, JsonValue, field_validator
+
+from onebudgetspec_sdk import (
+    BudgetRow,
+    BudgetState,
+    ExportChange,
+    HistoryList,
+    OnebudgetspecError,
+    Sort,
+    config_show,
+    history_budget,
+    history_change,
+    history_export,
+    history_list,
+    history_refresh,
+    history_shifts,
+    history_tree,
+)
+
+HISTORY = ROOT / "conformance" / "history"
+PROVIDER = ROOT / "crates" / "onebudgetspec-e2e" / "tests" / "fixtures" / "history" / "provider.mjs"
+WIDGETS = "example.test/owner/widgets"
+GADGETS = "example.test/owner/gadgets"
+#: A window holding the whole fixture's history.
+SINCE, UNTIL = "2026-01-01T00:00:00Z", "2026-01-04T00:00:00Z"
+STATES: tuple[BudgetState, ...] = get_args(BudgetState.__value__)
+
+
+@dataclass(frozen=True)
+class Reader:
+    """A working directory reading a fresh copy of a provider's host, its cache empty."""
+
+    path: Path
+    host: Path
+
+    def requests(self) -> int:
+        """Requests the provider has received so far; a filled cache adds none.
+
+        The provider also logs a line on holding or answering a request, which names no op.
+        """
+        log = self.host / "requests.jsonl"
+        lines = log.read_text().splitlines() if log.exists() else []
+        entries = [json.loads(line) for line in lines]
+        return sum(1 for entry in entries if isinstance(entry, dict) and "op" in entry)
+
+    def user_file(self) -> Path:
+        """The user settings file, under the ``XDG_CONFIG_HOME`` every call runs with."""
+        return self.path / "xdg" / "onebudgetspec" / "config.yaml"
+
+
+def _reader(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, repositories: str) -> Reader:
+    """A reader of ``tmp_path/host`` under ``repositories``, with no user file read."""
+    reader = Reader(tmp_path, tmp_path / "host")
+    provider = ["node", str(PROVIDER), str(reader.host)]
+    (tmp_path / "onebudgetspec.yaml").write_text(
+        f"provider: {json.dumps(provider)}\ncache: {{from: host}}\nrepositories:\n{repositories}"
+    )
+    for name, directory in [
+        ("ONEBUDGETSPEC_CACHE_DIR", "cache"),
+        ("XDG_CONFIG_HOME", "xdg"),
+        ("HOME", "home"),
+        ("APPDATA", "xdg"),
+        ("LOCALAPPDATA", "home"),
+    ]:
+        (tmp_path / directory).mkdir(exist_ok=True)
+        monkeypatch.setenv(name, str(tmp_path / directory))
+    monkeypatch.delenv("ONEBUDGETSPEC_CONFIG", raising=False)
+    return reader
+
+
+@pytest.fixture
+def fixture(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Reader:
+    """A reader of the committed fixture host, as every layer's suite reads it."""
+    shutil.copytree(HISTORY / "host", tmp_path / "host")
+    return _reader(
+        tmp_path,
+        monkeypatch,
+        f"  - repository: {WIDGETS}\n  - repository: {GADGETS}\n",
+    )
+
+
+def _steady(value: JsonValue, windows: bool) -> JsonValue:
+    """``value`` without what differs whenever it is asked: when observed and refreshed."""
+    dropped = {"observed_at", "refreshed_at", *(["window"] if windows else [])}
+    match value:
+        case dict():
+            return {k: _steady(v, windows) for k, v in value.items() if k not in dropped}
+        case list():
+            return [_steady(item, windows) for item in value]
+        case _:
+            return value
+
+
+def _json(model: BaseModel) -> JsonValue:
+    """``model`` as the JSON the binary printed."""
+    return model.model_dump(mode="json", by_alias=True, exclude_unset=True)
+
+
+def _exported(out: Path) -> dict[str, JsonValue]:
+    return {
+        path.relative_to(out).as_posix(): json.loads(path.read_text())
+        for path in sorted(out.rglob("*"))
+        if path.is_file()
+    }
+
+
+class Question(BaseModel):
+    """One question of ``conformance/history/questions.json``, as every layer asks it."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: str
+    verb: Literal["list", "tree", "budget", "shifts", "change", "config", "export"]
+    unit: str | None = None
+    units: list[str] | None = None
+    path: str | None = None
+    labels: list[str] | None = None
+    search: str | None = None
+    states: list[BudgetState] | None = None
+    sort: Sort | None = None
+    limit: int | None = None
+    cursor: str | None = None
+    id: str | None = None
+    file: str | None = None
+    reference: str | None = None
+    head: str | None = None
+    commit: str | None = None
+    since: str | None = None
+    until: str | None = None
+    set: dict[str, JsonValue] | None = None
+    user_file: str | None = None
+    changes: list[ExportChange] = []
+
+    @field_validator("changes", mode="before")
+    @classmethod
+    def _named(cls, changes: list[list[str]]) -> list[ExportChange]:
+        return [ExportChange(*change) for change in changes]
+
+    def needed(self, value: str | None, key: str) -> str:
+        """``value``, which this question's verb cannot be asked without."""
+        assert value is not None, f"{self.name} asks {self.verb} with no {key}"
+        return value
+
+
+class Common(TypedDict):
+    """What every call is given: where it runs, the binary and the question's settings."""
+
+    cwd: Path
+    binary: Path
+    set: dict[str, JsonValue] | None
+
+
+class Window(TypedDict):
+    """A question's own ``since`` and ``until``, as it states them."""
+
+    since: str | None
+    until: str | None
+
+
+def _ask(question: Question, reader: Reader, binary: Path) -> JsonValue:
+    common = Common(cwd=reader.path, binary=binary, set=question.set)
+    window = Window(since=question.since, until=question.until)
+    unit = question.unit
+    match question.verb:
+        case "list":
+            return _json(
+                history_list(
+                    **common,
+                    **window,
+                    units=question.units,
+                    path=question.path,
+                    labels=question.labels,
+                    search=question.search,
+                    states=question.states,
+                    sort=question.sort,
+                    limit=question.limit,
+                    cursor=question.cursor,
+                )
+            )
+        case "tree":
+            return _json(
+                history_tree(
+                    **common,
+                    **window,
+                    unit=question.needed(unit, "unit"),
+                    path=question.path,
+                    labels=question.labels,
+                    search=question.search,
+                )
+            )
+        case "budget":
+            return _json(
+                history_budget(
+                    question.needed(question.id, "id"),
+                    **common,
+                    **window,
+                    unit=question.needed(unit, "unit"),
+                    file=question.file,
+                )
+            )
+        case "shifts":
+            return _json(history_shifts(**common, **window, units=question.units))
+        case "change":
+            return _json(
+                history_change(
+                    question.needed(question.reference, "reference"),
+                    **common,
+                    unit=question.needed(unit, "unit"),
+                    head=question.head,
+                    commit=question.commit,
+                    search=question.search,
+                    states=question.states,
+                    sort=question.sort,
+                    limit=question.limit,
+                    cursor=question.cursor,
+                )
+            )
+        case "config":
+            return _json(config_show(**common, unit=question.needed(unit, "unit")).analysis)
+        case "export":
+            out = reader.path / f"export-{question.name}"
+            index = history_export(out, **common, units=question.units, changes=question.changes)
+            files = _exported(out)
+            assert _steady(_json(index), True) == _steady(files["index.json"], True)
+            return files
+
+
+def test_every_shared_question_is_answered_as_the_binary_and_library_answer_it(
+    fixture: Reader, built_binary: Path
+) -> None:
+    """Each answer is the committed one; asked again over the cache it fills, it is the same.
+
+    Asked again, it sends the provider no request.
+    """
+    listed = json.loads((HISTORY / "questions.json").read_text())["questions"]
+    questions = [Question.model_validate(question) for question in listed]
+    answers = {
+        path.stem: json.loads(path.read_text(encoding="utf-8"))
+        for path in (HISTORY / "answers").glob("*.json")
+    }
+    assert {question.name for question in questions} == set(answers)
+    for question in questions:
+        name, windows = question.name, question.verb == "export"
+        if question.user_file is not None:
+            fixture.user_file().parent.mkdir(parents=True, exist_ok=True)
+            fixture.user_file().write_text(question.user_file)
+        try:
+            answer = _steady(_ask(question, fixture, built_binary), windows)
+            filled = fixture.requests()
+            again = _steady(_ask(question, fixture, built_binary), windows)
+        finally:
+            fixture.user_file().unlink(missing_ok=True)
+        assert answer == answers[name], name
+        assert fixture.requests() == filled, f"{name} asked the provider over a filled cache"
+        assert again == answer, name
+
+
+def test_the_totals_count_the_rows_each_state_keeps(fixture: Reader, built_binary: Path) -> None:
+    """The states' totals sum to every budget, and each is what ``states=[state]`` lists."""
+
+    def rows(states: list[BudgetState] | None) -> HistoryList:
+        return history_list(
+            fixture.path, states=states, since=SINCE, until=UNTIL, limit=1000, binary=built_binary
+        )
+
+    whole = rows(None)
+    totals = whole.totals.model_dump()
+    assert sum(totals[state] for state in STATES) == totals["budgets"] == len(whole.rows) > 0
+    for state in STATES:
+        kept = rows([state])
+        assert {row.state for row in kept.rows} <= {state}
+        assert len(kept.rows) == totals[state], state
+
+
+def test_paging_by_name_gives_every_row_once_in_order(fixture: Reader, built_binary: Path) -> None:
+    """Following ``next_cursor`` three rows at a time reaches every row once, alphabetically."""
+
+    def page(limit: int, cursor: str | None) -> HistoryList:
+        return history_list(
+            fixture.path,
+            sort="name",
+            since=datetime(2026, 1, 1, tzinfo=UTC),
+            until=datetime(2026, 1, 4, tzinfo=UTC),
+            limit=limit,
+            cursor=cursor,
+            binary=built_binary,
+        )
+
+    whole = page(1000, None)
+    paged: list[BudgetRow] = []
+    cursor = None
+    for _ in range(len(whole.rows)):
+        three = page(3, cursor)
+        assert 0 < len(three.rows) <= 3
+        paged += three.rows
+        cursor = three.next_cursor
+        if cursor is None:
+            break
+    assert cursor is None, "the pages never ended"
+    assert len(paged) > 3
+    assert paged == whole.rows
+    names = [(row.id.lower(), row.unit, row.file) for row in paged]
+    assert names == sorted(set(names))
+
+
+def test_an_export_holds_each_change_it_is_told_to_as_history_change_answers_it(
+    fixture: Reader, built_binary: Path
+) -> None:
+    """Two unlanded changes, one named by its head and one by its branch, and one pending.
+
+    Each ``changes/<key>.json`` is the whole answer ``history_change`` gives; without the
+    option there is no such file.
+    """
+    asked = [
+        ExportChange(WIDGETS, "pull/7", "7" * 40),
+        ExportChange(WIDGETS, "feature/six"),
+        ExportChange(WIDGETS, "pull/8", "8" * 40),
+    ]
+    out = fixture.path / "export"
+    index = history_export(out, fixture.path, changes=asked, binary=built_binary)
+    files = _exported(out)
+    named = [ExportChange(entry.unit, entry.ref, entry.head) for entry in index.exported_changes]
+    assert named == asked
+    answers = []
+    for entry, (unit, reference, head) in zip(index.exported_changes, asked, strict=True):
+        answer = history_change(
+            reference, fixture.path, unit=unit, head=head, limit=1000, binary=built_binary
+        )
+        assert files[f"changes/{entry.key}.json"] == _json(answer), reference
+        answers.append(answer)
+    assert [answer.state for answer in answers] == ["measured", "measured", "pending"]
+    six = answers[1]
+    assert six.head == "6" * 40, "the branch's newest result is judged"
+    assert [removed.id for removed in six.removed] == ["build-seconds"]
+    assert six.totals.worse == 1
+
+    plain = fixture.path / "plain"
+    assert history_export(plain, fixture.path, binary=built_binary).exported_changes == []
+    assert not [path for path in _exported(plain) if path.startswith("changes/")]
+
+
+@pytest.mark.parametrize("verb", ["list", "change"])
+def test_the_sorts_typed_here_are_the_binary_s_own(built_binary: Path, verb: str) -> None:
+    """``Sort`` names exactly the values the binary's ``--sort`` lists, in its order."""
+    shown = subprocess.run(
+        [str(built_binary), "history", verb, "--help"],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=True,
+    ).stdout
+    after = shown[shown.index("--sort") :]
+    lines = after[after.index("Possible values:") :].splitlines()[1:]
+    listed: list[str] = []
+    for line in lines:
+        entry = line.strip()
+        if not entry.startswith("- ") or ":" not in entry:
+            break
+        listed.append(entry[2:].split(":", 1)[0])
+    assert list(get_args(Sort)) == listed
+
+
+def test_a_budget_no_history_holds_is_refused_with_the_binary_s_message(
+    fixture: Reader, built_binary: Path
+) -> None:
+    """Exit status 2, raised with the message, where a check's 3 would be a report."""
+    with pytest.raises(OnebudgetspecError) as refused:
+        history_budget("no-such-budget", fixture.path, unit=WIDGETS, binary=built_binary)
+    assert refused.value.exit_code == 2
+    assert "no-such-budget" in str(refused.value)
+
+
+def test_a_provider_that_cannot_start_is_raised_with_status_3(
+    fixture: Reader, built_binary: Path
+) -> None:
+    """A failed provider prints no answer, so its status 3 raises too."""
+    with pytest.raises(OnebudgetspecError) as failed:
+        history_list(
+            fixture.path, binary=built_binary, set={"provider": [str(fixture.path / "missing")]}
+        )
+    assert failed.value.exit_code == 3, failed.value
+    assert "missing" in str(failed.value)
+
+
+def test_refresh_names_each_repository_and_fills_the_cache(
+    fixture: Reader, built_binary: Path
+) -> None:
+    """Its text names both repositories; a question after it asks the provider nothing."""
+    printed = history_refresh(fixture.path, binary=built_binary)
+    assert WIDGETS in printed and GADGETS in printed
+    filled = fixture.requests()
+    assert filled > 0
+    one = history_refresh(fixture.path, units=[GADGETS], binary=built_binary)
+    assert GADGETS in one and WIDGETS not in one
+    asked = fixture.requests()
+    history_shifts(fixture.path, since=SINCE, until=UNTIL, binary=built_binary)
+    assert fixture.requests() == asked
+    history_shifts(fixture.path, since=SINCE, until=UNTIL, refresh=True, binary=built_binary)
+    assert fixture.requests() > asked
+
+
+PULL_7 = "7777777777777777777777777777777777777777"
+
+
+def test_each_question_with_refresh_looks_again_and_without_it_asks_nothing(
+    fixture: Reader, built_binary: Path
+) -> None:
+    """With ``refresh=True`` a question asks the provider; without it, nothing.
+
+    Each is asked once first, so the cache holds what it reads.
+    """
+    history_refresh(fixture.path, binary=built_binary)
+    common = Common(cwd=fixture.path, binary=built_binary, set=None)
+    calls: dict[str, Callable[[bool], object]] = {
+        "history_list": lambda refresh: history_list(**common, refresh=refresh),
+        "history_tree": lambda refresh: history_tree(**common, unit=WIDGETS, refresh=refresh),
+        "history_budget": lambda refresh: history_budget(
+            "build-seconds", **common, unit=WIDGETS, refresh=refresh
+        ),
+        "history_shifts": lambda refresh: history_shifts(**common, refresh=refresh),
+        "history_change": lambda refresh: history_change(
+            "pull/7", **common, unit=WIDGETS, head=PULL_7, refresh=refresh
+        ),
+        "history_export": lambda refresh: history_export(
+            fixture.path / f"out-{refresh}", **common, refresh=refresh
+        ),
+    }
+    for name, call in calls.items():
+        call(False)
+        asked = fixture.requests()
+        call(False)
+        assert fixture.requests() == asked, f"{name} asked over a filled cache"
+        call(True)
+        assert fixture.requests() > asked, f"{name} did not look again"
+
+
+def test_a_change_s_states_narrow_its_rows_and_leave_its_totals(
+    fixture: Reader, built_binary: Path
+) -> None:
+    """Each state keeps only its rows, as many as its total; the totals stay the change's."""
+    whole = history_change("pull/7", fixture.path, unit=WIDGETS, head=PULL_7, binary=built_binary)
+    totals = whole.totals.model_dump()
+    assert totals["budgets"] == len(whole.rows) > 0
+    for state in STATES:
+        kept = history_change(
+            "pull/7",
+            fixture.path,
+            unit=WIDGETS,
+            head=PULL_7,
+            states=[state],
+            binary=built_binary,
+        )
+        assert {row.state for row in kept.rows} <= {state}
+        assert len(kept.rows) == totals[state], state
+        assert kept.totals == whole.totals, state
+
+
+def test_a_provider_that_cannot_start_fails_settings_and_refresh_with_status_3(
+    fixture: Reader, built_binary: Path
+) -> None:
+    """``config_show`` for an unheld repository and ``history_refresh`` raise with status 3.
+
+    The message is the binary's, naming the provider.
+    """
+    missing: dict[str, JsonValue] = {"provider": [str(fixture.path / "missing")]}
+    calls: dict[str, Callable[[], object]] = {
+        "config_show": lambda: config_show(
+            cwd=fixture.path, unit=WIDGETS, set=missing, binary=built_binary
+        ),
+        "history_refresh": lambda: history_refresh(fixture.path, set=missing, binary=built_binary),
+    }
+    for name, call in calls.items():
+        with pytest.raises(OnebudgetspecError) as failed:
+            call()
+        assert failed.value.exit_code == 3, (name, failed.value)
+        assert "missing" in str(failed.value), name
+
+
+def test_an_export_change_with_a_blank_part_is_the_binary_s_refusal(
+    fixture: Reader, built_binary: Path
+) -> None:
+    """A part left blank is refused with status 2 before anything is written."""
+    for change in [(WIDGETS, " "), (" ", "pull/7"), (WIDGETS, "pull/7", "")]:
+        out = fixture.path / "refused"
+        with pytest.raises(OnebudgetspecError) as refused:
+            history_export(out, fixture.path, changes=[change], binary=built_binary)
+        assert refused.value.exit_code == 2, change
+        assert "is not UNIT:REF or UNIT:REF:HEAD" in str(refused.value), change
+        assert not out.exists(), change
+
+
+@pytest.mark.parametrize(
+    ("call", "error", "match"),
+    # The wrong types are the point: a caller with no type checker can pass them.
+    [
+        (lambda: history_list(units="a/b"), TypeError, "units must be a sequence"),
+        (lambda: history_list(labels="web"), TypeError, "labels must be a sequence"),
+        (lambda: history_list(states="worse"), TypeError, "states must be a sequence"),  # ty: ignore[invalid-argument-type]
+        (lambda: history_list(limit=True), TypeError, "limit must be an integer"),
+        (lambda: history_list(limit="3"), TypeError, "limit must be an integer"),  # ty: ignore[invalid-argument-type]
+        (lambda: history_list(path=3), TypeError, "path must be a string"),  # ty: ignore[invalid-argument-type]
+        (lambda: history_list(refresh="yes"), TypeError, "refresh must be True or False"),  # ty: ignore[invalid-argument-type]
+        (lambda: history_list(since=datetime(2026, 1, 1)), ValueError, "since must carry"),
+        (lambda: history_list(until=20260101), TypeError, "until must be a datetime"),  # ty: ignore[invalid-argument-type]
+        (lambda: history_tree(unit=None), TypeError, "unit must be a string"),  # ty: ignore[invalid-argument-type]
+        (lambda: history_budget(3, unit="a/b"), TypeError, "id must be a string"),  # ty: ignore[invalid-argument-type]
+        (lambda: history_change(None, unit="a/b"), TypeError, "reference must be a string"),  # ty: ignore[invalid-argument-type]
+        (lambda: history_refresh(units="a/b"), TypeError, "units must be a sequence"),
+        (lambda: history_export("out", changes="a/b:pull/1"), TypeError, "changes must be"),  # ty: ignore[invalid-argument-type]
+        (lambda: history_export("out", changes=[("a/b",)]), TypeError, r"changes\[0\]"),  # ty: ignore[invalid-argument-type]
+        (lambda: history_export("out", changes=[("a/b", 3)]), TypeError, r"changes\[0\]"),  # ty: ignore[invalid-argument-type]
+        (lambda: history_export("out", changes=[("a/b", "r:x")]), ValueError, "':'"),
+        (lambda: config_show(unit=["a/b"]), TypeError, "unit must be a string"),  # ty: ignore[invalid-argument-type]
+    ],
+)
+def test_an_argument_the_binary_would_misread_is_refused_before_anything_runs(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    call: Callable[[], object],
+    error: type[Exception],
+    match: str,
+) -> None:
+    """A lone string for a sequence, a naive time or a part with ``:`` never reaches a binary."""
+    monkeypatch.setenv("ONEBUDGETSPEC_BIN", str(tmp_path / "no-binary-runs"))
+    with pytest.raises(error, match=match):
+        call()
+
+
+def test_a_python_report_is_read_back_from_a_folder_history_as_it_was_reported(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, built_binary: Path
+) -> None:
+    """``report``'s value, samples, time and link, recorded by ``check --record``, come back."""
+    repository = "example.test/owner/quiet"
+    sha = "a" * 40
+    host = tmp_path / "host"
+    host.mkdir()
+    (host / "workspace.json").write_text(
+        json.dumps({"repository": repository, "head_sha": sha, "head_ref": "main", "clean": True})
+    )
+    (host / "commits.json").write_text(
+        json.dumps(
+            [
+                {
+                    "author": "An Author",
+                    "committed_at": "2026-03-04T00:00:00Z",
+                    "parents": [],
+                    "sha": sha,
+                    "summary": "one",
+                    "url": f"https://example.test/{repository}/commit/{sha}",
+                }
+            ]
+        )
+    )
+    reader = _reader(
+        tmp_path,
+        monkeypatch,
+        f"  - repository: {repository}\n    measurements: {{from: folder, path: runs}}\n",
+    )
+    samples = [14.0, 10.0, 12.0, 13.0, 11.0]
+    link = {"url": "https://dashboards.example.test/p95", "label": "Dashboard"}
+    (tmp_path / "measure.py").write_text(
+        "from onebudgetspec_sdk import report\n"
+        f"report(16, samples={samples!r}, measured_at='2026-03-04T05:06:07.250+00:00',\n"
+        f"       link={link!r})\n"
+    )
+    (tmp_path / "budgets.yaml").write_text(
+        "schema_version: 1\nbudgets:\n  - id: p95\n    measure: reported\n"
+        f"    command: {json.dumps([sys.executable, 'measure.py'])}\n"
+        "    unit: ms\n    direction: max\n    threshold: 15\n"
+    )
+    recorded = subprocess.run(
+        [str(built_binary), "check", "--record"],
+        cwd=reader.path,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert recorded.returncode == 1, recorded.stderr
+    assert len(list((tmp_path / "runs").rglob("*.json"))) == 1
+    told = history_budget(
+        "p95",
+        reader.path,
+        unit=repository,
+        since="2026-03-01",
+        until=datetime(2026, 3, 5, tzinfo=UTC),
+        binary=built_binary,
+    )
+    (point,) = told.points
+    assert point.value == 16
+    assert point.samples == samples
+    assert point.measured_at == datetime(2026, 3, 4, 5, 6, 7, 250000, tzinfo=UTC)
+    assert point.link is not None
+    assert (point.link.url, point.link.label) == (link["url"], link["label"])

@@ -27,6 +27,7 @@ use onebudgetspec_core::measured::{
 use onebudgetspec_core::testing::{BudgetScenario, Event, Generated, Invalid, Scenario};
 use onebudgetspec_core::text::figure;
 use onebudgetspec_core::{Verdict, judge};
+use onebudgetspec_e2e::biome_formatted;
 use serde_json::{Value, json};
 
 use crate::common::{Fixture, Run, binary, output, validate};
@@ -1166,23 +1167,26 @@ pub const FIXTURE_CHANGE: &str = "tests/fixtures/history-comparison.change.json"
 fn the_committed_history_comparison_is_what_from_history_and_change_give() {
     let judged = shared();
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let input = serde_json::to_string(&judged.input).unwrap() + "\n";
-    let document = serde_json::to_string(&judged.change).unwrap() + "\n";
+    let input = serde_json::to_value(&judged.input).unwrap();
+    let document = serde_json::to_value(&judged.change).unwrap();
     if std::env::var_os("UPDATE_FIXTURES").is_some() {
-        std::fs::write(root.join(FIXTURE_INPUT), &input).unwrap();
-        std::fs::write(root.join(FIXTURE_CHANGE), &document).unwrap();
+        for (path, value) in [(FIXTURE_INPUT, &input), (FIXTURE_CHANGE, &document)] {
+            let named = format!("crates/onebudgetspec-e2e/{path}");
+            let bytes = serde_json::to_vec(value).unwrap();
+            std::fs::write(root.join(path), biome_formatted(&named, &bytes)).unwrap();
+        }
     }
+    let committed = |path: &str| -> Value {
+        serde_json::from_slice(&std::fs::read(root.join(path)).unwrap()).unwrap()
+    };
     assert_eq!(
-        std::fs::read_to_string(root.join(FIXTURE_INPUT)).unwrap(),
+        committed(FIXTURE_INPUT),
         input,
         "re-record with UPDATE_FIXTURES=1 cargo test -p onebudgetspec-e2e --test journeys committed_history"
     );
-    assert_eq!(
-        std::fs::read_to_string(root.join(FIXTURE_CHANGE)).unwrap(),
-        document
-    );
-    validate("comparison-input", &serde_json::from_str(&input).unwrap());
-    validate("history-change", &serde_json::from_str(&document).unwrap());
+    assert_eq!(committed(FIXTURE_CHANGE), document);
+    validate("comparison-input", &input);
+    validate("history-change", &document);
     // Its rows include one flagged, one accepted and one measured differently.
     let compared = compare(&judged.input, &judged.settings);
     assert!(compared.report.rows.iter().any(|row| row.flag));

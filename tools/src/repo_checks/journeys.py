@@ -7,7 +7,11 @@ from repo_checks.paths import ROOT
 
 #: The end-to-end crates; every `.rs` under their `tests/` is a journey file, except the
 #: test binary's root and its shared helpers.
-E2E_CRATES = ("crates/onebudgetspec-e2e", "crates/onebudgetspec-packaging-e2e")
+E2E_CRATES = (
+    "crates/onebudgetspec-e2e",
+    "crates/onebudgetspec-history-query",
+    "crates/onebudgetspec-packaging-e2e",
+)
 NOT_JOURNEYS = {"main.rs", "common.rs"}
 _ENTRY = re.compile(r"^- `([^`]+\.rs)` — \S")
 

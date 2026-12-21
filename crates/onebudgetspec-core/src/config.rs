@@ -780,7 +780,30 @@ enum Stated {
 /// mapping; or naming the file `--config` or `ONEBUDGETSPEC_CONFIG` gives when it cannot be
 /// read.
 pub fn resolve(sources: &Sources) -> Result<Configuration, ConfigError> {
-    resolve_layers(sources, None)
+    resolve_layers(sources, Reading::Here)
+}
+
+/// Resolve the settings a repository's history is read by, wherever it is read: the
+/// `analysis` its newest saved result states, `saved`, named `name`, stands as the project
+/// layer, and the project file where the reader stands states no `analysis` (its
+/// `repositories`, `provider` and `cache` still stand). A file `--config` or
+/// `ONEBUDGETSPEC_CONFIG` names takes the user file's place for `analysis`. Flags and
+/// variables stand as everywhere, covering every repository at once. A result stating no
+/// `analysis` states nothing at the project layer, so the user file, then the default,
+/// decide.
+///
+/// # Errors
+///
+/// As [`resolve`].
+pub fn resolve_for_unit(
+    sources: &Sources,
+    saved: Option<&SavedAnalysis>,
+    name: &str,
+) -> Result<Configuration, ConfigError> {
+    resolve_layers(
+        sources,
+        Reading::Unit(saved.cloned().unwrap_or_default(), name),
+    )
 }
 
 /// Resolve every setting from `sources` with a saved result's `analysis` as the project
@@ -798,18 +821,28 @@ pub fn resolve_for_result(
     result: Option<&SavedAnalysis>,
     name: &str,
 ) -> Result<Configuration, ConfigError> {
-    resolve_layers(sources, Some((result.cloned().unwrap_or_default(), name)))
+    resolve_layers(
+        sources,
+        Reading::Result(result.cloned().unwrap_or_default(), name),
+    )
 }
 
-fn resolve_layers(
-    sources: &Sources,
-    result: Option<(SavedAnalysis, &str)>,
-) -> Result<Configuration, ConfigError> {
+/// What the project layer is.
+enum Reading<'a> {
+    /// The project file where the reader stands, or the file named in place of both.
+    Here,
+    /// A change's saved result, unless a file is named in place of both.
+    Result(SavedAnalysis, &'a str),
+    /// A repository's newest saved result; a named file takes the user file's place.
+    Unit(SavedAnalysis, &'a str),
+}
+
+fn resolve_layers(sources: &Sources, reading: Reading<'_>) -> Result<Configuration, ConfigError> {
     // Highest layer first, so the first to state a key wins.
     let mut stated = StatedKeys::default();
     stated_by_flags(sources, &mut stated)?;
     stated_by_environment(sources, &mut stated)?;
-    let saved = stated_by_files(sources, &mut stated, result)?;
+    let saved = stated_by_files(sources, &mut stated, reading)?;
     let pick = |key: Key| stated.analysis.iter().find(|(stated, _, _)| *stated == key);
     let number = |key: Key, default: f64| match pick(key) {
         Some((_, Stated::Number(value), origin)) => setting(*value, origin),
@@ -918,23 +951,13 @@ fn stated_by_environment(sources: &Sources, stated: &mut StatedKeys) -> Result<(
 fn stated_by_files(
     sources: &Sources,
     stated: &mut StatedKeys,
-    result: Option<(SavedAnalysis, &str)>,
+    reading: Reading<'_>,
 ) -> Result<SavedAnalysis, ConfigError> {
     let named = sources
         .config_file
         .clone()
         .or_else(|| sources.variable(CONFIG_ENV).map(PathBuf::from));
-    let result = result.filter(|_| named.is_none());
-    if let Some((analysis, name)) = &result {
-        stated_by_result(analysis, name, stated);
-    }
-    let files = match named {
-        None if result.is_some() => user_config_directory(sources)
-            .map(|directory| directory.join(USER_FILE[0]).join(USER_FILE[1]))
-            .filter(|path| path.is_file())
-            .map(|path| (Layer::User, path))
-            .into_iter()
-            .collect(),
+    let named = match named {
         Some(path) => {
             let path = sources.working_directory.join(path);
             if !path.is_file() {
@@ -944,21 +967,16 @@ fn stated_by_files(
                     reason: "does not exist; name an existing file with --config or ONEBUDGETSPEC_CONFIG".into(),
                 });
             }
-            vec![(Layer::Project, path)]
+            Some(path)
         }
-        None => [
-            project_file(&sources.working_directory).map(|path| (Layer::Project, path)),
-            user_config_directory(sources)
-                .map(|directory| directory.join(USER_FILE[0]).join(USER_FILE[1]))
-                .filter(|path| path.is_file())
-                .map(|path| (Layer::User, path)),
-        ]
-        .into_iter()
-        .flatten()
-        .collect(),
+        None => None,
     };
+    let (result, files) = files_read(sources, reading, named);
+    if let Some((analysis, name)) = &result {
+        stated_by_result(analysis, name, stated);
+    }
     let mut saved = result.map(|(analysis, _)| analysis).unwrap_or_default();
-    for (layer, path) in files {
+    for (analysis_layer, layer, path) in files {
         let origin = Origin {
             layer,
             name: path
@@ -1002,10 +1020,24 @@ fn stated_by_files(
                 });
             }
         }
-        for (key, value, origin) in own.analysis {
-            if layer == Layer::Project {
+        let Some(analysis_layer) = analysis_layer else {
+            own.analysis.clear();
+            for (value, origin) in own.sources {
+                if !stated
+                    .sources
+                    .iter()
+                    .any(|(stated, _)| stated.key() == value.key())
+                {
+                    stated.sources.push((value, origin));
+                }
+            }
+            continue;
+        };
+        for (key, value, mut origin) in own.analysis {
+            if analysis_layer == Layer::Project && layer == Layer::Project {
                 save(&mut saved, key, value);
             }
+            origin.layer = analysis_layer;
             if !stated.analysis.iter().any(|(stated, _, _)| *stated == key) {
                 stated.analysis.push((key, value, origin));
             }
@@ -1023,6 +1055,65 @@ fn stated_by_files(
 
     Ok(saved)
 }
+
+/// The saved result standing as the project layer, if any, and each file read: the layer
+/// its `analysis` stands at (`None` where it is not read for `analysis`), the layer it is
+/// named by, and its path.
+fn files_read<'a>(
+    sources: &Sources,
+    reading: Reading<'a>,
+    named: Option<PathBuf>,
+) -> (Option<(SavedAnalysis, &'a str)>, Vec<FileLayer>) {
+    let user_file = || {
+        user_config_directory(sources)
+            .map(|directory| directory.join(USER_FILE[0]).join(USER_FILE[1]))
+            .filter(|path| path.is_file())
+    };
+    match reading {
+        Reading::Here => (
+            None,
+            match named {
+                Some(path) => vec![(Some(Layer::Project), Layer::Project, path)],
+                None => [
+                    project_file(&sources.working_directory)
+                        .map(|path| (Some(Layer::Project), Layer::Project, path)),
+                    user_file().map(|path| (Some(Layer::User), Layer::User, path)),
+                ]
+                .into_iter()
+                .flatten()
+                .collect(),
+            },
+        ),
+        Reading::Result(analysis, name) => match named {
+            Some(path) => (None, vec![(Some(Layer::Project), Layer::Project, path)]),
+            None => (
+                Some((analysis, name)),
+                user_file()
+                    .map(|path| (Some(Layer::User), Layer::User, path))
+                    .into_iter()
+                    .collect(),
+            ),
+        },
+        Reading::Unit(analysis, name) => (
+            Some((analysis, name)),
+            match named {
+                Some(path) => vec![(Some(Layer::User), Layer::Project, path)],
+                None => [
+                    project_file(&sources.working_directory)
+                        .map(|path| (None, Layer::Project, path)),
+                    user_file().map(|path| (Some(Layer::User), Layer::User, path)),
+                ]
+                .into_iter()
+                .flatten()
+                .collect(),
+            },
+        ),
+    }
+}
+
+/// A file read for settings: the layer its `analysis` stands at, `None` where its
+/// `analysis` is not read; the layer it is named by; and its path.
+type FileLayer = (Option<Layer>, Layer, PathBuf);
 
 /// The keys a saved result's `analysis`, named `name`, states at the project layer.
 fn stated_by_result(analysis: &SavedAnalysis, name: &str, stated: &mut StatedKeys) {

@@ -12,6 +12,12 @@ import type { CheckReport } from "./generated/check-report.ts";
 import type { ComparisonReport } from "./generated/comparison-report.ts";
 import type { ConfigShow } from "./generated/config-show.ts";
 import type { FigureDocument, Figures } from "./generated/figures.ts";
+import type { HistoryBudget } from "./generated/history-budget.ts";
+import type { HistoryChange } from "./generated/history-change.ts";
+import type { HistoryIndex } from "./generated/history-index.ts";
+import type { BudgetRow, HistoryList } from "./generated/history-list.ts";
+import type { HistoryShifts } from "./generated/history-shifts.ts";
+import type { HistoryTree } from "./generated/history-tree.ts";
 import type { ListReport } from "./generated/list-report.ts";
 import { BUNDLE_ROOTS, reportSchemas } from "./generated/schemas.ts";
 import type { Subjects } from "./generated/subjects.ts";
@@ -26,7 +32,10 @@ export const BINARY_ENV = "ONEBUDGETSPEC_BIN";
 export const CLI_PACKAGE = "@onebudgetspec/cli";
 /** The statuses whose stdout is a report: within, over and error. A verdict is in the
  * report, so none of them rejects. */
-const REPORTED = new Set([0, 1, 3]);
+const REPORTED: ReadonlySet<number> = new Set([0, 1, 3]);
+/** The one status whose stdout answers `config show` or a history question: an invalid
+ * question or setting (2) or a failed cache or provider (3) prints nothing on stdout. */
+const ANSWERED: ReadonlySet<number> = new Set([0]);
 
 /** Where the budgets files are, how to find the binary, and where to run it. */
 export type FileOptions = {
@@ -81,6 +90,9 @@ export type ConfigShowOptions = SettingsOptions & {
   cwd?: string | undefined;
   /** The binary to run; see {@link resolveBinary}. */
   binary?: string | undefined;
+  /** Show the `analysis` this repository's history is judged by, as every history call
+   * reads it: its newest saved result's, at the project layer. */
+  unit?: string | undefined;
 };
 
 /** The subjects to check, the selection applied to each, and how to run the binary. */
@@ -263,13 +275,15 @@ function saved(saveResults: string | undefined): string[] {
   return path === undefined ? [] : [`--save-results=${path}`];
 }
 
-/** Run the binary with `args` and resolve its stdout, or reject with its message. `input`
- * is written to its standard input; without it, the binary reads none. */
+/** Run the binary with `args` and resolve its stdout when it exits with one of `statuses`,
+ * or reject with its message. `input` is written to its standard input; without it, the
+ * binary reads none. */
 function run(
   binary: string | undefined,
   args: string[],
   cwd: string | undefined,
   input?: string,
+  statuses: ReadonlySet<number> = REPORTED,
 ): Promise<string> {
   const [program, ...prefix] = resolveBinary(optionalString("binary", binary));
   optionalString("cwd", cwd);
@@ -294,7 +308,7 @@ function run(
       );
     });
     child.on("close", (status, signal) => {
-      if (status !== null && REPORTED.has(status)) {
+      if (status !== null && statuses.has(status)) {
         resolve(Buffer.concat(stdout).toString("utf8"));
         return;
       }
@@ -313,17 +327,19 @@ function run(
 function isDateTime(value: string): boolean {
   return dateTimeProblem(value) === undefined;
 }
-/** Each integer property the report schemas declare, by name, with its width in bits: the
- * `uint32` and `uint64` formats the binary's Rust types carry. */
+/** The width in bits of each unsigned integer format the binary's Rust types carry. `uint` is
+ * a `usize`, 64 bits on every platform the binary ships for. */
+const UNSIGNED_WIDTHS: Readonly<Record<string, bigint>> = { uint32: 32n, uint64: 64n, uint: 64n };
+
+/** Each integer property the report schemas declare, by name, with its width in bits. */
 function integerFields(schema: unknown, found = new Map<string, bigint>()): Map<string, bigint> {
   if (Array.isArray(schema)) {
     for (const item of schema) integerFields(item, found);
   } else if (isObject(schema)) {
     const properties = isObject(schema.properties) ? schema.properties : {};
     for (const [name, property] of Object.entries(properties)) {
-      if (isObject(property) && (property.format === "uint32" || property.format === "uint64")) {
-        found.set(name, BigInt(property.format.slice("uint".length)));
-      }
+      const bits = isObject(property) ? UNSIGNED_WIDTHS[String(property.format)] : undefined;
+      if (bits !== undefined) found.set(name, bits);
     }
     for (const value of Object.values(schema)) integerFields(value, found);
   }
@@ -417,12 +433,19 @@ const ajv = new Ajv2020({
     // Checked exactly on each integer field's literal while parsing (see parseReport).
     uint32: true,
     uint64: true,
+    uint: true,
   },
 });
 const checkReport = ajv.compile<CheckReport>(reportSchemas["check-report"]);
 const listReport = ajv.compile<ListReport>(reportSchemas["list-report"]);
 const subjectsReport = ajv.compile<SubjectsReport>(reportSchemas["subjects-report"]);
 const configShowReport = ajv.compile<ConfigShow>(reportSchemas["config-show"]);
+const historyListReport = ajv.compile<HistoryList>(reportSchemas["history-list"]);
+const historyTreeReport = ajv.compile<HistoryTree>(reportSchemas["history-tree"]);
+const historyBudgetReport = ajv.compile<HistoryBudget>(reportSchemas["history-budget"]);
+const historyShiftsReport = ajv.compile<HistoryShifts>(reportSchemas["history-shifts"]);
+const historyChangeReport = ajv.compile<HistoryChange>(reportSchemas["history-change"]);
+const historyIndexReport = ajv.compile<HistoryIndex>(reportSchemas["history-index"]);
 
 /** `stdout` as the report `validator` accepts, or the reason it is not one. */
 function report<T>(validator: ValidateFunction<T>, root: string, stdout: string): T {
@@ -560,11 +583,23 @@ export async function record(options: RecordOptions): Promise<CheckReport> {
  * with each setting's value, its layer (`flag`, `environment`, `project`, `user` or
  * `default`) and the flag's path, variable or file's name that stated it; rejects with the
  * binary's message naming the key and its layer when a setting is unknown, of the wrong type
- * or out of range (exit status 2).
+ * or out of range (exit status 2). With `unit`, `analysis` is the one that repository's
+ * history is judged by, and a history that cannot be read rejects (exit status 3).
  */
 export async function configShow(options: ConfigShowOptions = {}): Promise<ConfigShow> {
-  const args = ["config", "show", "--json", ...settings(options)];
-  return report(configShowReport, "config-show", await run(options.binary, args, options.cwd));
+  const unit = optionalString("unit", options.unit);
+  const args = [
+    "config",
+    "show",
+    "--json",
+    ...settings(options),
+    ...(unit === undefined ? [] : [`--unit=${unit}`]),
+  ];
+  return report(
+    configShowReport,
+    "config-show",
+    await run(options.binary, args, options.cwd, undefined, ANSWERED),
+  );
 }
 
 /**
@@ -701,4 +736,359 @@ function requiredInput(value: string): string {
   const input = optionalString("input", value);
   if (input === undefined) throw new TypeError("input must be a saved ComparisonInput path");
   return input;
+}
+
+/** A budget's state in a history: `worse`, `fixed`, `accepted`, `better`, `normal`,
+ * `learning` or `unmeasured`. */
+export type HistoryState = BudgetRow["state"];
+// Keyed by every generated state, so a state the schema adds fails the type check until
+// it is accepted here too.
+const HISTORY_STATE_KEYS: Record<HistoryState, true> = {
+  worse: true,
+  fixed: true,
+  accepted: true,
+  better: true,
+  normal: true,
+  learning: true,
+  unmeasured: true,
+};
+const HISTORY_STATES = Object.keys(HISTORY_STATE_KEYS) as HistoryState[];
+/** Each order of rows the binary's `--sort` takes; `history.test.ts` holds it to `--help`. */
+export const HISTORY_SORTS = ["change", "name"] as const;
+/** The order of rows: by the change in standard deviations, largest first, or by name. */
+export type HistorySort = (typeof HISTORY_SORTS)[number];
+/** A time a history window starts or ends at: a `Date`, or an RFC 3339 date-time with an
+ * offset, as `2026-12-01T09:00:00Z`, or a date, as `2026-12-01`, read as its midnight UTC. */
+export type HistoryTime = Date | string;
+
+/** Where to run the binary, the settings given, and whether to look for newer results. */
+export type HistoryOptions = SettingsOptions & {
+  /** The directory the project file is found from; the current one when omitted. */
+  cwd?: string | undefined;
+  /** The binary to run; see {@link resolveBinary}. */
+  binary?: string | undefined;
+  /** Look for newer results before answering, as `--refresh`; otherwise the cache answers. */
+  refresh?: boolean | undefined;
+};
+/** The window a history call answers for. */
+export type HistoryWindowOptions = {
+  /** Its start; 7 days before its end when omitted. */
+  since?: HistoryTime | undefined;
+  /** Its end; now when omitted. */
+  until?: HistoryTime | undefined;
+};
+/** Which budgets a history call keeps; every filter applies. */
+export type HistoryFilterOptions = {
+  /** Keep budgets whose budgets file is this file or under this folder. */
+  path?: string | undefined;
+  /** Keep budgets carrying at least one of these labels. */
+  labels?: readonly string[] | undefined;
+  /** Keep budgets whose id, budgets file or description contains this, ignoring case. */
+  search?: string | undefined;
+};
+/** Which rows a page holds, and in what order. */
+export type HistoryPageOptions = {
+  /** Keep only rows in these states; the totals still count every state. */
+  states?: readonly HistoryState[] | undefined;
+  /** The order of rows; `change` when omitted. */
+  sort?: HistorySort | undefined;
+  /** The rows a page holds; 50 when omitted. */
+  limit?: number | undefined;
+  /** Where the page starts: the `next_cursor` of the page before. */
+  cursor?: string | undefined;
+};
+export type HistoryListOptions = HistoryOptions &
+  HistoryWindowOptions &
+  HistoryFilterOptions &
+  HistoryPageOptions & {
+    /** Only these repositories; the configured ones, else the checkout's, when omitted. */
+    units?: readonly string[] | undefined;
+  };
+export type HistoryTreeOptions = HistoryOptions &
+  HistoryWindowOptions &
+  HistoryFilterOptions & {
+    /** The repository. */
+    unit: string;
+  };
+export type HistoryBudgetOptions = HistoryOptions &
+  HistoryWindowOptions & {
+    /** The repository. */
+    unit: string;
+    /** Its budgets file, where the id is in several. */
+    file?: string | undefined;
+  };
+export type HistoryShiftsOptions = HistoryOptions &
+  HistoryWindowOptions & {
+    /** Only these repositories. */
+    units?: readonly string[] | undefined;
+  };
+export type HistoryChangeOptions = HistoryOptions &
+  HistoryPageOptions & {
+    /** The repository. */
+    unit: string;
+    /** Its head commit, whose newest result is judged. */
+    head?: string | undefined;
+    /** The base commit it landed as, to follow it after landing. */
+    commit?: string | undefined;
+    /** Keep rows whose id, budgets file or description contains this, ignoring case. */
+    search?: string | undefined;
+  };
+export type HistoryRefreshOptions = SettingsOptions & {
+  /** The directory the project file is found from; the current one when omitted. */
+  cwd?: string | undefined;
+  /** The binary to run; see {@link resolveBinary}. */
+  binary?: string | undefined;
+  /** Refresh only these repositories; every configured one when omitted. */
+  units?: readonly string[] | undefined;
+};
+/** A change an export holds: its repository and reference, and its head commit when named. */
+export type HistoryExportChange = readonly [string, string] | readonly [string, string, string];
+export type HistoryExportOptions = HistoryOptions & {
+  /** The directory written. */
+  out: string;
+  /** Only these repositories. */
+  units?: readonly string[] | undefined;
+  /** The changes to hold, each written as `changes/<key>.json`. */
+  changes?: readonly HistoryExportChange[] | undefined;
+};
+
+function flag(name: string, flagName: string, value: string | undefined): string[] {
+  const given = optionalString(name, value);
+  return given === undefined ? [] : [`--${flagName}=${given}`];
+}
+
+function repeated(name: string, flagName: string, values: readonly string[] | undefined) {
+  return strings(name, values).map((value) => `--${flagName}=${value}`);
+}
+
+/** `time` as `--since` or `--until`, refusing what the binary would not read. */
+function windowFlag(name: string, time: HistoryTime | undefined): string[] {
+  if (time === undefined) return [];
+  if (time instanceof Date) {
+    if (Number.isNaN(time.getTime())) throw new RangeError(`${name} is an invalid Date`);
+    return [`--${name}=${time.toISOString()}`];
+  }
+  const day = typeof time === "string" && /^\d{4}-\d{2}-\d{2}$/.test(time);
+  if (typeof time !== "string" || dateTimeProblem(day ? `${time}T00:00:00Z` : time) !== undefined) {
+    throw new RangeError(
+      `${name} must be a Date, an RFC 3339 date-time with an offset such as ` +
+        `2026-12-01T09:00:00Z, or a date such as 2026-12-01, not ${JSON.stringify(time)}`,
+    );
+  }
+  return [`--${name}=${time}`];
+}
+
+function windowFlags(options: HistoryWindowOptions): string[] {
+  return [...windowFlag("since", options.since), ...windowFlag("until", options.until)];
+}
+
+function refreshFlag(refresh: boolean | undefined): string[] {
+  if (refresh !== undefined && typeof refresh !== "boolean") {
+    throw new TypeError(`refresh must be true or false, not ${JSON.stringify(refresh)}`);
+  }
+  return refresh ? ["--refresh"] : [];
+}
+
+function filterFlags(options: HistoryFilterOptions): string[] {
+  return [
+    ...flag("path", "path", options.path),
+    ...repeated("labels", "label", options.labels),
+    ...flag("search", "search", options.search),
+  ];
+}
+
+/** The largest `limit` the binary reads, a non-zero 32-bit unsigned integer;
+ * `history.test.ts` holds it, and the smallest, 1, to what the binary refuses. */
+export const HISTORY_LIMIT_MAX = 2 ** 32 - 1;
+
+function pageFlags(options: HistoryPageOptions): string[] {
+  const states = strings("states", options.states);
+  const unknown = states.find((state) => !HISTORY_STATES.some((known) => known === state));
+  if (unknown !== undefined) {
+    throw new TypeError(
+      `states must each be one of ${HISTORY_STATES.join(", ")}, not ${JSON.stringify(unknown)}`,
+    );
+  }
+  const { sort, limit } = options;
+  if (sort !== undefined && !HISTORY_SORTS.some((known) => known === sort)) {
+    throw new TypeError(
+      `sort must be one of ${HISTORY_SORTS.join(", ")}, not ${JSON.stringify(sort)}`,
+    );
+  }
+  if (
+    limit !== undefined &&
+    !(Number.isInteger(limit) && limit >= 1 && limit <= HISTORY_LIMIT_MAX)
+  ) {
+    throw new RangeError(
+      `limit must be an integer from 1 to ${HISTORY_LIMIT_MAX}, not ${JSON.stringify(limit)}`,
+    );
+  }
+  return [
+    ...states.map((state) => `--state=${state}`),
+    ...(sort === undefined ? [] : [`--sort=${sort}`]),
+    ...(limit === undefined ? [] : [`--limit=${limit}`]),
+    ...flag("cursor", "cursor", options.cursor),
+  ];
+}
+
+function requiredString(name: string, value: string): string {
+  if (typeof value !== "string" || value === "") {
+    throw new TypeError(`${name} must be a non-empty string, not ${JSON.stringify(value)}`);
+  }
+  return value;
+}
+
+/** Each change as `--change=UNIT:REF[:HEAD]`. Neither a repository nor a reference holds a
+ * colon, so a part with one, or a blank part, could not be read back and is refused. */
+function exportChanges(changes: readonly HistoryExportChange[] | undefined): string[] {
+  if (changes === undefined) return [];
+  if (!Array.isArray(changes)) {
+    throw new TypeError(`changes must be an array, not ${JSON.stringify(changes)}`);
+  }
+  return Array.from(changes, (change: unknown, index) => {
+    const parts = Array.isArray(change) ? Array.from(change) : [];
+    if (
+      (parts.length !== 2 && parts.length !== 3) ||
+      !parts.every((part) => typeof part === "string" && part.trim() !== "" && !part.includes(":"))
+    ) {
+      throw new TypeError(
+        `changes[${index}] must be [unit, reference] or [unit, reference, head], each a ` +
+          `non-empty string without a colon, not ${JSON.stringify(change)}`,
+      );
+    }
+    return `--change=${parts.join(":")}`;
+  });
+}
+
+/** Ask the binary a history question and resolve its answer as `validator` accepts it; any
+ * status but 0 rejects with the binary's message and status. An `operand`, a budget's id or
+ * a change's reference, goes last, after `--`, so none can read as a flag. */
+async function history<T>(
+  validator: ValidateFunction<T>,
+  root: string,
+  args: string[],
+  options: HistoryOptions,
+  operand?: string,
+): Promise<T> {
+  const argv = [
+    "history",
+    ...args,
+    "--json",
+    ...refreshFlag(options.refresh),
+    ...settings(options),
+    ...(operand === undefined ? [] : ["--", operand]),
+  ];
+  return report(validator, root, await run(options.binary, argv, options.cwd, undefined, ANSWERED));
+}
+
+/**
+ * Every budget's row across the repositories, ranked, a page at a time: `onebudgetspec
+ * history list`. Resolves with the page's rows, the totals in each state, each repository's
+ * own totals, and `next_cursor` when another page follows; rejects with the binary's message
+ * and status when the question or a setting is invalid (2) or the history cannot be read (3).
+ */
+export async function historyList(options: HistoryListOptions = {}): Promise<HistoryList> {
+  const args = [
+    "list",
+    ...repeated("units", "unit", options.units),
+    ...filterFlags(options),
+    ...pageFlags(options),
+    ...windowFlags(options),
+  ];
+  return history(historyListReport, "history-list", args, options);
+}
+
+/**
+ * One level of a repository's folders and budgets files under `path`, each with its totals
+ * in each state: `onebudgetspec history tree`. Rejects as {@link historyList} does.
+ */
+export async function historyTree(options: HistoryTreeOptions): Promise<HistoryTree> {
+  const args = [
+    "tree",
+    `--unit=${requiredString("unit", options.unit)}`,
+    ...filterFlags(options),
+    ...windowFlags(options),
+  ];
+  return history(historyTreeReport, "history-tree", args, options);
+}
+
+/**
+ * One budget's story, by its `id`: its row, measurements, baseline steps, stretches,
+ * regressions and limits: `onebudgetspec history budget`. Rejects as {@link historyList}
+ * does, with status 2 for an id the repository's history does not hold.
+ */
+export async function historyBudget(
+  id: string,
+  options: HistoryBudgetOptions,
+): Promise<HistoryBudget> {
+  const args = [
+    "budget",
+    `--unit=${requiredString("unit", options.unit)}`,
+    ...flag("file", "file", options.file),
+    ...windowFlags(options),
+  ];
+  const operand = requiredString("id", id);
+  return history(historyBudgetReport, "history-budget", args, options, operand);
+}
+
+/**
+ * Every substantial lasting shift and gradual move that began in the window, largest first:
+ * `onebudgetspec history shifts`. Rejects as {@link historyList} does.
+ */
+export async function historyShifts(options: HistoryShiftsOptions = {}): Promise<HistoryShifts> {
+  const args = ["shifts", ...repeated("units", "unit", options.units), ...windowFlags(options)];
+  return history(historyShiftsReport, "history-shifts", args, options);
+}
+
+/**
+ * One change's result, by the `reference` it is known by (such as `pull/7`), judged against
+ * its base, and followed after landing when `commit` names the base commit it landed as:
+ * `onebudgetspec history change`. Its totals are the whole change's, whatever the page
+ * holds. Rejects as {@link historyList} does.
+ */
+export async function historyChange(
+  reference: string,
+  options: HistoryChangeOptions,
+): Promise<HistoryChange> {
+  const args = [
+    "change",
+    `--unit=${requiredString("unit", options.unit)}`,
+    ...flag("head", "head", options.head),
+    ...flag("commit", "commit", options.commit),
+    ...flag("search", "search", options.search),
+    ...pageFlags(options),
+  ];
+  const operand = requiredString("reference", reference);
+  return history(historyChangeReport, "history-change", args, options, operand);
+}
+
+/**
+ * Look for newer results of each repository and store them in the cache: `onebudgetspec
+ * history refresh`. Resolves with the text it printed, one line per repository: the runs
+ * held, the requests made, and the changes found and still waiting. Rejects as
+ * {@link historyList} does.
+ */
+export async function historyRefresh(options: HistoryRefreshOptions = {}): Promise<string> {
+  const args = [
+    "history",
+    "refresh",
+    ...repeated("units", "unit", options.units),
+    ...settings(options),
+  ];
+  return run(options.binary, args, options.cwd, undefined, ANSWERED);
+}
+
+/**
+ * Write the history as static files under `out`: `index.json`, `budgets/<key>.json`,
+ * `shifts.json`, and `changes/<key>.json` for each of `changes`: `onebudgetspec history
+ * export`. Resolves with the index it wrote. Rejects as {@link historyList} does.
+ */
+export async function historyExport(options: HistoryExportOptions): Promise<HistoryIndex> {
+  const args = [
+    "export",
+    `--out=${requiredString("out", options.out)}`,
+    ...repeated("units", "unit", options.units),
+    ...exportChanges(options.changes),
+  ];
+  return history(historyIndexReport, "history-index", args, options);
 }

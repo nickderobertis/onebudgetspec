@@ -1,0 +1,6 @@
+{
+  "clean": true,
+  "head_ref": "feature/seven",
+  "head_sha": "7777777777777777777777777777777777777777",
+  "repository": "example.test/owner/widgets"
+}

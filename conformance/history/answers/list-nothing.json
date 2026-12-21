@@ -1,0 +1,67 @@
+{
+  "notes": [],
+  "rows": [],
+  "schema_version": 1,
+  "totals": {
+    "accepted": 0,
+    "better": 0,
+    "budgets": 0,
+    "fixed": 0,
+    "learning": 0,
+    "normal": 0,
+    "over_limit": 0,
+    "unmeasured": 0,
+    "worse": 0
+  },
+  "units": [
+    {
+      "analysis": {
+        "confidence": { "layer": "default", "value": 0.997 },
+        "min_measurements": { "layer": "default", "value": 5 },
+        "min_measurements_after": { "layer": "default", "value": 3 },
+        "min_noise_ratio": { "layer": "project", "name": "run 1000059", "value": 3.5 },
+        "noise_floor_percent": { "layer": "default", "value": 1.0 }
+      },
+      "label": "owner/widgets",
+      "limited": false,
+      "runs": 60,
+      "totals": {
+        "accepted": 0,
+        "better": 0,
+        "budgets": 0,
+        "fixed": 0,
+        "learning": 0,
+        "normal": 0,
+        "over_limit": 0,
+        "unmeasured": 0,
+        "worse": 0
+      },
+      "unit": "example.test/owner/widgets"
+    },
+    {
+      "analysis": {
+        "confidence": { "layer": "default", "value": 0.997 },
+        "min_measurements": { "layer": "default", "value": 5 },
+        "min_measurements_after": { "layer": "default", "value": 3 },
+        "min_noise_ratio": { "layer": "default", "value": 3.0 },
+        "noise_floor_percent": { "layer": "default", "value": 1.0 }
+      },
+      "label": "owner/gadgets",
+      "limited": false,
+      "runs": 40,
+      "totals": {
+        "accepted": 0,
+        "better": 0,
+        "budgets": 0,
+        "fixed": 0,
+        "learning": 0,
+        "normal": 0,
+        "over_limit": 0,
+        "unmeasured": 0,
+        "worse": 0
+      },
+      "unit": "example.test/owner/gadgets"
+    }
+  ],
+  "window": { "since": "2026-01-01T00:00:00Z", "until": "2026-01-04T00:00:00Z" }
+}

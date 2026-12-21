@@ -1,0 +1,78 @@
+{
+  "$schema": "../../node_modules/nx/schemas/project-schema.json",
+  "name": "onebudgetspec-history-query",
+  "projectType": "library",
+  "tags": ["lang:rust", "type:e2e"],
+  "namedInputs": {
+    "default": ["{projectRoot}/**/*", "rust"],
+    "sources": [
+      "{projectRoot}/**/*",
+      "rust",
+      "{workspaceRoot}/crates/onebudgetspec/Cargo.toml",
+      "{workspaceRoot}/crates/onebudgetspec/src/**/*",
+      "{workspaceRoot}/crates/onebudgetspec-core/Cargo.toml",
+      "{workspaceRoot}/crates/onebudgetspec-core/src/history.rs",
+      "{workspaceRoot}/crates/onebudgetspec-core/src/history/**/*",
+      "{workspaceRoot}/crates/onebudgetspec-core/src/config.rs",
+      "{workspaceRoot}/crates/onebudgetspec-core/src/measured.rs",
+      "{workspaceRoot}/crates/onebudgetspec-core/src/measured/**/*",
+      "{workspaceRoot}/crates/onebudgetspec-core/src/model.rs",
+      "{workspaceRoot}/crates/onebudgetspec-core/src/testing.rs",
+      "{workspaceRoot}/crates/onebudgetspec-e2e/Cargo.toml",
+      "{workspaceRoot}/crates/onebudgetspec-e2e/src/history.rs",
+      "{workspaceRoot}/crates/onebudgetspec-e2e/src/peak.rs",
+      "{workspaceRoot}/crates/onebudgetspec-e2e/src/bin/onebudgetspec-e2e-scale.rs",
+      "{workspaceRoot}/crates/onebudgetspec-e2e/tests/fixtures/history/provider.mjs",
+      "{workspaceRoot}/crates/onebudgetspec-e2e/budgets.yaml",
+      "{workspaceRoot}/crates/onebudgetspec-e2e/budgets/history-query.mjs"
+    ]
+  },
+  "//": "Ranked budgets over ten times today's data, listed from a filled cache by the release binary, recording what the history-query-seconds budget in crates/onebudgetspec-e2e/budgets.yaml reads. It has no edge to onebudgetspec-e2e or the crates under it, which would run release builds and a two-million-point workload for every change there: its targets name as inputs the sources of the history query, the binary that answers it, and the workload's writer and provider, so a change to one of those, and no other, selects it. tools/src/repo_checks/graph.py accepts its Cargo dependency without the edge for that reason. Its test takes the timings, so it runs with no other task of the same Nx run beside it.",
+  "targets": {
+    "format": {
+      "executor": "nx:run-commands",
+      "options": {
+        "command": "cargo fmt -p onebudgetspec-history-query"
+      }
+    },
+    "format-check": {
+      "executor": "nx:run-commands",
+      "options": {
+        "command": "cargo fmt -p onebudgetspec-history-query -- --check"
+      }
+    },
+    "lint": {
+      "executor": "nx:run-commands",
+      "options": {
+        "command": "cargo clippy --quiet -p onebudgetspec-history-query --all-targets --locked -- -D warnings"
+      },
+      "inputs": ["sources"]
+    },
+    "typecheck": {
+      "executor": "nx:run-commands",
+      "options": {
+        "command": "cargo check --quiet -p onebudgetspec-history-query --all-targets --locked"
+      },
+      "inputs": ["sources"]
+    },
+    "test": {
+      "executor": "nx:run-commands",
+      "options": {
+        "command": "cargo test --quiet -p onebudgetspec-history-query --locked"
+      },
+      "inputs": ["sources"],
+      "outputs": ["{workspaceRoot}/crates/onebudgetspec-e2e/telemetry/history-query.json"],
+      "cache": false,
+      "parallelism": false
+    },
+    "budgets": {
+      "executor": "nx:run-commands",
+      "options": {
+        "command": "cargo run --quiet --locked -p onebudgetspec -- check crates/onebudgetspec-e2e/budgets.yaml --id history-query-seconds"
+      },
+      "inputs": ["sources"],
+      "dependsOn": ["test"],
+      "cache": false
+    }
+  }
+}

@@ -1,0 +1,7 @@
+{
+  "confidence": { "layer": "default", "value": 0.997 },
+  "min_measurements": { "layer": "default", "value": 5 },
+  "min_measurements_after": { "layer": "default", "value": 3 },
+  "min_noise_ratio": { "layer": "user", "name": "config.yaml", "value": 4.5 },
+  "noise_floor_percent": { "layer": "default", "value": 1.0 }
+}

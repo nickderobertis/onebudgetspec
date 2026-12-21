@@ -6,7 +6,7 @@
   "namedInputs": {
     "default": ["{projectRoot}/**/*", "rust", "{workspaceRoot}/README.md"]
   },
-  "//": "The journeys: the built binary driven over real budgets files, and a program of its own that reports through the Rust SDK under it. Behind its own edge, so only a change that can reach the binary or the SDK runs them. The README is an input because the history journeys run the cache program it gives and resolve the settings example it shows.",
+  "//": "The journeys: the built binary driven over real budgets files, and a program of its own that reports through the Rust SDK under it. Behind its own edge, so only a change that can reach the binary or the SDK runs them. The budget history-query-seconds is registered here and measured by onebudgetspec-history-query, whose own budgets target checks it. The README is an input because the history journeys run the cache program it gives and resolve the settings example it shows.",
   "implicitDependencies": ["onebudgetspec", "onebudgetspec-core"],
   "targets": {
     "format": {
@@ -48,7 +48,7 @@
     "budgets": {
       "executor": "nx:run-commands",
       "options": {
-        "command": "cargo run --quiet --locked -p onebudgetspec -- check crates/onebudgetspec-e2e/budgets.yaml"
+        "command": "cargo run --quiet --locked -p onebudgetspec -- check crates/onebudgetspec-e2e/budgets.yaml --id onebudgetspec-check-output-peak-memory"
       },
       "dependsOn": ["test"],
       "cache": false

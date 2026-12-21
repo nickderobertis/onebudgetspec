@@ -2,7 +2,8 @@
 //! `@onebudgetspec/cli` launcher and this host's carrier, checks, validates and lists a
 //! conformance case and prints the schema through that launcher, with type declarations a
 //! consumer compiles against; and a measurement written in JavaScript reports through it to
-//! that launcher's check.
+//! that launcher's check. Every history call answers the shared history questions as the
+//! binary does, and its types are among those the consumer compiles against.
 
 use std::fs;
 use std::path::Path;
@@ -11,10 +12,43 @@ use std::process::Command;
 use serde_json::Value;
 
 use crate::common::{
-    SDK_CASE, VERSION, artifact, assert_reports, assert_sampled, assert_sdk_answers,
-    comparison_consumer, conformance_case, npm_project_with, root, saved_comparison, succeed,
-    write_reporting_budgets, write_sampled_budget,
+    SDK_CASE, VERSION, artifact, assert_history_answers, assert_reports, assert_sampled,
+    assert_sdk_answers, comparison_consumer, conformance_case, history_reader, npm_project_with,
+    root, saved_comparison, succeed, write_reporting_budgets, write_sampled_budget,
 };
+
+/// Every history call over the history fixture's reader named by argv[1].
+const HISTORY: &str = r#"
+import { readFileSync, readdirSync, statSync } from "node:fs";
+import { join, relative } from "node:path";
+import * as sdk from "@onebudgetspec/sdk";
+
+const cwd = process.argv[1];
+const widgets = "example.test/owner/widgets";
+const window = { since: "2026-01-01T00:00:00Z", until: "2026-01-04T00:00:00Z" };
+const refresh = await sdk.historyRefresh({ cwd });
+const out = join(cwd, "export");
+await sdk.historyExport({ cwd, out, changes: [[widgets, "pull/7", "7".repeat(40)], [widgets, "feature/six"], [widgets, "pull/8", "8".repeat(40)]] });
+const files = {};
+const walk = (directory) => {
+  for (const name of readdirSync(directory)) {
+    const path = join(directory, name);
+    if (statSync(path).isDirectory()) walk(path);
+    else if (name.endsWith(".json")) files[relative(out, path).split("\\").join("/")] = JSON.parse(readFileSync(path, "utf8"));
+  }
+};
+walk(out);
+console.log(JSON.stringify({
+  refresh,
+  list: await sdk.historyList({ cwd, ...window }),
+  tree: await sdk.historyTree({ cwd, unit: widgets, ...window }),
+  budget: await sdk.historyBudget("build-seconds", { cwd, unit: widgets, since: "2026-01-02T00:00:00Z", until: "2026-01-04T00:00:00Z" }),
+  shifts: await sdk.historyShifts({ cwd, ...window }),
+  change: await sdk.historyChange("pull/7", { cwd, unit: widgets, head: "7".repeat(40) }),
+  config: (await sdk.configShow({ cwd, unit: widgets })).analysis,
+  export: files,
+}));
+"#;
 
 /// Each call over the case named by argv[1], with the selection its case.json gives.
 const DRIVE: &str = r#"
@@ -85,7 +119,18 @@ import {
   report,
   schema,
   validate,
+  historyList,
+  type HistoryList,
+  historyBudget,
+  type HistoryBudget,
+  historyExport,
+  type HistoryIndex,
 } from "@onebudgetspec/sdk";
+
+const ranked: HistoryList = await historyList({ units: ["owner/repo"], states: ["worse"], sort: "name", limit: 10 });
+const story: HistoryBudget = await historyBudget("a", { unit: "owner/repo", since: new Date() });
+const exported: HistoryIndex = await historyExport({ out: "export", changes: [["owner/repo", "pull/1"]] });
+console.log(ranked.rows[0]?.change?.noise_ratio, story.points[0]?.samples, exported.exported_changes);
 
 const history: RollingHistory = { schema_version: 1, repository: "owner/repo", base_ref: "main", runs: [] };
 function inputFromHistory(history: RollingHistory): ComparisonInput | undefined {
@@ -273,4 +318,27 @@ fn a_javascript_measurement_s_samples_time_and_link_reach_the_saved_report_and_r
         &["node_modules/@onebudgetspec/cli/bin/onebudgetspec.js"],
         &project,
     );
+}
+
+#[test]
+fn the_installed_sdk_answers_every_history_question_as_the_binary_does() {
+    let sdk = artifact("sdk-typescript");
+    let launcher = artifact("npm-launcher");
+    let carrier = artifact("npm-carrier");
+    let dir = tempfile::tempdir().unwrap();
+    let project = npm_project_with(dir.path(), &[&carrier, &launcher, &sdk]);
+    let (work, environment) = history_reader(dir.path());
+    let output = Command::new("node")
+        .args(["--input-type=module", "-e", HISTORY, work.to_str().unwrap()])
+        .env_remove("ONEBUDGETSPEC_BIN")
+        .envs(environment)
+        .current_dir(&project)
+        .output()
+        .expect("node runs");
+    assert!(
+        output.status.success(),
+        "the SDK failed:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_history_answers(&serde_json::from_slice(&output.stdout).expect("one JSON document"));
 }

@@ -12,8 +12,9 @@ import os
 import shutil
 import subprocess
 from collections.abc import Callable, Mapping, Sequence
+from datetime import datetime
 from pathlib import Path
-from typing import Any, TypeVar
+from typing import Any, Literal, NamedTuple, TypeVar
 
 from jsonschema import Draft202012Validator, FormatChecker
 from pydantic import BaseModel, JsonValue, ValidationError
@@ -23,6 +24,12 @@ from ._generated.check_report import CheckReport
 from ._generated.comparison_report import ComparisonReport
 from ._generated.config_show import ConfigShow
 from ._generated.figures import FigureDocument, Figures
+from ._generated.history_budget import HistoryBudget
+from ._generated.history_change import HistoryChange
+from ._generated.history_index import HistoryIndex
+from ._generated.history_list import BudgetState, HistoryList
+from ._generated.history_shifts import HistoryShifts
+from ._generated.history_tree import HistoryTree
 from ._generated.list_report import ListReport
 from ._generated.schemas import REPORT_SCHEMAS
 from ._generated.subjects import Subjects
@@ -41,6 +48,10 @@ _WHEEL_SCRIPTS = frozenset({("bin", _EXECUTABLE), ("Scripts", f"{_EXECUTABLE}.ex
 #: The statuses whose stdout is a report: within, over and error. A verdict is in the
 #: report, so none of them is an exception.
 _REPORTED = frozenset({0, 1, 3})
+#: The one status whose stdout is an answer to a question that measures nothing, such as
+#: ``config show`` or a ``history`` question: 2 refuses the question and 3 is a cache or
+#: provider that failed, each with only a message.
+_ANSWERED = frozenset({0})
 
 #: A filesystem path, as a string or a path object.
 StrPath = str | os.PathLike[str]
@@ -166,11 +177,17 @@ def _settings(config: StrPath | None, settings: Mapping[str, JsonValue] | None) 
 
 
 def _run(
-    binary: StrPath | None, args: list[str], cwd: StrPath | None, stdin: bytes | None = None
+    binary: StrPath | None,
+    args: list[str],
+    cwd: StrPath | None,
+    stdin: bytes | None = None,
+    *,
+    reported: frozenset[int] = _REPORTED,
 ) -> bytes:
     """Run the binary with ``args`` and return its stdout, or raise with its message.
 
     ``stdin`` is written to the binary's standard input; without it, the binary reads none.
+    ``reported`` are the statuses whose stdout is the answer; any other raises.
     """
     program = resolve_binary(binary)
     try:
@@ -186,7 +203,7 @@ def _run(
         raise OnebudgetspecError(
             f"onebudgetspec: cannot run {program}: {error}", exit_code=None
         ) from error
-    if completed.returncode in _REPORTED:
+    if completed.returncode in reported:
         return completed.stdout
     status = completed.returncode
     message = completed.stderr.decode(errors="replace").strip()
@@ -225,6 +242,8 @@ def _is_unsigned(bits: int) -> Callable[[object], bool]:
 
 _FORMATS.checks("uint32")(_is_unsigned(32))
 _FORMATS.checks("uint64")(_is_unsigned(64))
+# Rust's `usize`, 64 bits on every platform the binary is built for.
+_FORMATS.checks("uint")(_is_unsigned(64))
 
 
 @_FORMATS.checks("double")
@@ -435,6 +454,7 @@ def record(
 def config_show(
     cwd: StrPath | None = None,
     *,
+    unit: str | None = None,
     config: StrPath | None = None,
     set: Mapping[str, JsonValue] | None = None,
     binary: StrPath | None = None,
@@ -443,6 +463,8 @@ def config_show(
 
     Args:
         cwd: the directory the project file is found from; the current one when omitted.
+        unit: show instead the ``analysis`` this repository's history is judged by, its
+            newest saved result's at the project layer, as every ``history_*`` call reads it.
         config: as for :func:`check`.
         set: as for :func:`check`.
         binary: as for :func:`check`.
@@ -453,10 +475,441 @@ def config_show(
 
     Raises:
         OnebudgetspecError: a setting is unknown, of the wrong type or out of range (exit
-            status 2), with the binary's message naming the key and its layer.
+            status 2), with the binary's message naming the key and its layer, or with
+            ``unit`` the history could not be read (exit status 3).
     """
-    args = ["config", "show", "--json", *_settings(config, set)]
-    return _report(ConfigShow, "config-show", _run(binary, args, cwd))
+    args = ["config", "show", "--json", *_options(unit=unit), *_settings(config, set)]
+    return _report(ConfigShow, "config-show", _run(binary, args, cwd, reported=_ANSWERED))
+
+
+#: How a page of rows is ordered: by the change in standard deviations, largest first, or
+#: alphabetically.
+Sort = Literal["change", "name"]
+#: A window's end: a timezone-aware time, or the binary's own ``2026-12-01`` or RFC 3339 text.
+When = datetime | str
+
+
+def _text(name: str, value: object) -> str:
+    if not isinstance(value, str):
+        raise TypeError(f"{name} must be a string, not {value!r}")
+    return value
+
+
+def _options(**options: str | None) -> list[str]:
+    """One ``--name=value`` flag per option given, each value joined so none reads as a flag."""
+    return [
+        f"--{name}={_text(name, value)}" for name, value in options.items() if value is not None
+    ]
+
+
+def _repeated(name: str, flag: str, values: Sequence[str] | None) -> list[str]:
+    return [f"--{flag}={value}" for value in _values(name, values)]
+
+
+def _when(name: str, value: When | None) -> list[str]:
+    """``--since`` or ``--until``, refusing a time with no timezone, which names no instant."""
+    match value:
+        case None:
+            return []
+        case datetime() if value.utcoffset() is None:
+            raise ValueError(f"{name} must carry a timezone, not {value!r}")
+        case datetime():
+            return [f"--{name}={value.isoformat()}"]
+        case str():
+            return [f"--{name}={value}"]
+        case _:
+            raise TypeError(f"{name} must be a datetime or a string, not {value!r}")
+
+
+def _window(since: When | None, until: When | None) -> list[str]:
+    return [*_when("since", since), *_when("until", until)]
+
+
+def _flag(name: str, value: bool) -> list[str]:
+    if not isinstance(value, bool):
+        raise TypeError(f"{name} must be True or False, not {value!r}")
+    return [f"--{name}"] if value else []
+
+
+def _rows(
+    states: Sequence[BudgetState] | None, sort: Sort | None, limit: int | None, cursor: str | None
+) -> list[str]:
+    """The flags choosing a page of rows."""
+    if limit is not None and (isinstance(limit, bool) or not isinstance(limit, int)):
+        raise TypeError(f"limit must be an integer, not {limit!r}")
+    return [
+        *_repeated("states", "state", states),
+        *_options(sort=sort, cursor=cursor),
+        *([] if limit is None else [f"--limit={limit}"]),
+    ]
+
+
+def _history(
+    model: type[_Report],
+    root: str,
+    verb: str,
+    flags: list[str],
+    cwd: StrPath | None,
+    binary: StrPath | None,
+    operands: Sequence[str] = (),
+) -> _Report:
+    args = ["history", verb, "--json", *flags, "--", *operands]
+    return _report(model, root, _run(binary, args, cwd, reported=_ANSWERED))
+
+
+def history_list(
+    cwd: StrPath | None = None,
+    *,
+    units: Sequence[str] | None = None,
+    path: str | None = None,
+    labels: Sequence[str] | None = None,
+    search: str | None = None,
+    states: Sequence[BudgetState] | None = None,
+    sort: Sort | None = None,
+    since: When | None = None,
+    until: When | None = None,
+    limit: int | None = None,
+    cursor: str | None = None,
+    refresh: bool = False,
+    config: StrPath | None = None,
+    set: Mapping[str, JsonValue] | None = None,
+    binary: StrPath | None = None,
+) -> HistoryList:
+    """Every budget's row across the repositories, a page at a time: ``history list``.
+
+    Args:
+        cwd: the directory the settings are found from; the current one when omitted.
+        units: only these repositories; the configured ones, else this checkout's.
+        path: keep budgets whose budgets file is this file or under this folder.
+        labels: keep budgets carrying at least one of these labels.
+        search: keep budgets whose id, budgets file or description contains this,
+            ignoring case.
+        states: keep only rows in these states; the totals still count every state.
+        sort: ``change`` (the binary's default), by the change in standard deviations,
+            largest first, or ``name``.
+        since: the window's start; 7 days before its end by default. A ``datetime`` must
+            carry a timezone; a string is ``2026-12-01`` or an RFC 3339 time.
+        until: the window's end, as ``since``; now by default.
+        limit: the rows a page holds; 50 by default.
+        cursor: where the page starts: the ``next_cursor`` of the page before.
+        refresh: look for newer results before answering.
+        config: as for :func:`check`.
+        set: as for :func:`check`.
+        binary: as for :func:`check`.
+
+    Returns:
+        The page of rows, the totals in each state and notes on each saved run left out.
+
+    Raises:
+        ValueError: ``since`` or ``until`` is a ``datetime`` with no timezone; nothing ran.
+        OnebudgetspecError: the question or a setting is invalid (exit status 2), or the
+            cache or provider failed (exit status 3), with the binary's message.
+    """
+    flags = [
+        *_repeated("units", "unit", units),
+        *_options(path=path, search=search),
+        *_repeated("labels", "label", labels),
+        *_rows(states, sort, limit, cursor),
+        *_window(since, until),
+        *_flag("refresh", refresh),
+        *_settings(config, set),
+    ]
+    return _history(HistoryList, "history-list", "list", flags, cwd, binary)
+
+
+def history_tree(
+    cwd: StrPath | None = None,
+    *,
+    unit: str,
+    path: str | None = None,
+    labels: Sequence[str] | None = None,
+    search: str | None = None,
+    since: When | None = None,
+    until: When | None = None,
+    refresh: bool = False,
+    config: StrPath | None = None,
+    set: Mapping[str, JsonValue] | None = None,
+    binary: StrPath | None = None,
+) -> HistoryTree:
+    """One level of a repository's folders and budgets files under ``path``: ``history tree``.
+
+    Args:
+        cwd: as for :func:`history_list`.
+        unit: the repository.
+        path: the folder whose level is shown; the repository's root when omitted.
+        labels: as for :func:`history_list`.
+        search: as for :func:`history_list`.
+        since: as for :func:`history_list`.
+        until: as for :func:`history_list`.
+        refresh: as for :func:`history_list`.
+        config: as for :func:`check`.
+        set: as for :func:`check`.
+        binary: as for :func:`check`.
+
+    Returns:
+        Each folder and budgets file at that level, with its totals in each state.
+
+    Raises:
+        ValueError: as for :func:`history_list`.
+        OnebudgetspecError: as for :func:`history_list`.
+    """
+    flags = [
+        *_options(unit=_text("unit", unit), path=path, search=search),
+        *_repeated("labels", "label", labels),
+        *_window(since, until),
+        *_flag("refresh", refresh),
+        *_settings(config, set),
+    ]
+    return _history(HistoryTree, "history-tree", "tree", flags, cwd, binary)
+
+
+def history_budget(
+    id: str,
+    cwd: StrPath | None = None,
+    *,
+    unit: str,
+    file: str | None = None,
+    since: When | None = None,
+    until: When | None = None,
+    refresh: bool = False,
+    config: StrPath | None = None,
+    set: Mapping[str, JsonValue] | None = None,
+    binary: StrPath | None = None,
+) -> HistoryBudget:
+    """One budget's story: ``history budget``.
+
+    Args:
+        id: the budget's id.
+        cwd: as for :func:`history_list`.
+        unit: the repository.
+        file: its budgets file, where the id is in several.
+        since: as for :func:`history_list`.
+        until: as for :func:`history_list`.
+        refresh: as for :func:`history_list`.
+        config: as for :func:`check`.
+        set: as for :func:`check`.
+        binary: as for :func:`check`.
+
+    Returns:
+        Its row, measurements, baseline steps, stretches, regressions and limits.
+
+    Raises:
+        ValueError: as for :func:`history_list`.
+        OnebudgetspecError: as for :func:`history_list`; an id the repository's history
+            never held is exit status 2.
+    """
+    flags = [
+        *_options(unit=_text("unit", unit), file=file),
+        *_window(since, until),
+        *_flag("refresh", refresh),
+        *_settings(config, set),
+    ]
+    operands = [_text("id", id)]
+    return _history(HistoryBudget, "history-budget", "budget", flags, cwd, binary, operands)
+
+
+def history_shifts(
+    cwd: StrPath | None = None,
+    *,
+    units: Sequence[str] | None = None,
+    since: When | None = None,
+    until: When | None = None,
+    refresh: bool = False,
+    config: StrPath | None = None,
+    set: Mapping[str, JsonValue] | None = None,
+    binary: StrPath | None = None,
+) -> HistoryShifts:
+    """Every substantial lasting shift and gradual move that began in the window.
+
+    ``onebudgetspec history shifts``, largest first.
+
+    Args:
+        cwd: as for :func:`history_list`.
+        units: as for :func:`history_list`.
+        since: as for :func:`history_list`.
+        until: as for :func:`history_list`.
+        refresh: as for :func:`history_list`.
+        config: as for :func:`check`.
+        set: as for :func:`check`.
+        binary: as for :func:`check`.
+
+    Raises:
+        ValueError: as for :func:`history_list`.
+        OnebudgetspecError: as for :func:`history_list`.
+    """
+    flags = [
+        *_repeated("units", "unit", units),
+        *_window(since, until),
+        *_flag("refresh", refresh),
+        *_settings(config, set),
+    ]
+    return _history(HistoryShifts, "history-shifts", "shifts", flags, cwd, binary)
+
+
+def history_change(
+    reference: str,
+    cwd: StrPath | None = None,
+    *,
+    unit: str,
+    head: str | None = None,
+    commit: str | None = None,
+    search: str | None = None,
+    states: Sequence[BudgetState] | None = None,
+    sort: Sort | None = None,
+    limit: int | None = None,
+    cursor: str | None = None,
+    refresh: bool = False,
+    config: StrPath | None = None,
+    set: Mapping[str, JsonValue] | None = None,
+    binary: StrPath | None = None,
+) -> HistoryChange:
+    """One change's result judged against its base: ``history change``.
+
+    Args:
+        reference: what the change is known by, such as its pull request (``pull/7``).
+        cwd: as for :func:`history_list`.
+        unit: the repository.
+        head: its head commit, whose newest result is judged.
+        commit: the base commit it landed as, to follow it after landing.
+        search: keep rows whose id, budgets file or description contains this, ignoring
+            case.
+        states: as for :func:`history_list`.
+        sort: as for :func:`history_list`.
+        limit: as for :func:`history_list`.
+        cursor: as for :func:`history_list`.
+        refresh: as for :func:`history_list`.
+        config: as for :func:`check`.
+        set: as for :func:`check`.
+        binary: as for :func:`check`.
+
+    Returns:
+        The change's rows, a page at a time, and its totals, the whole change's.
+
+    Raises:
+        OnebudgetspecError: as for :func:`history_list`.
+    """
+    flags = [
+        *_options(unit=_text("unit", unit), head=head, commit=commit, search=search),
+        *_rows(states, sort, limit, cursor),
+        *_flag("refresh", refresh),
+        *_settings(config, set),
+    ]
+    operands = [_text("reference", reference)]
+    return _history(HistoryChange, "history-change", "change", flags, cwd, binary, operands)
+
+
+def history_refresh(
+    cwd: StrPath | None = None,
+    *,
+    units: Sequence[str] | None = None,
+    config: StrPath | None = None,
+    set: Mapping[str, JsonValue] | None = None,
+    binary: StrPath | None = None,
+) -> str:
+    """Look for newer results of each repository and store them: ``history refresh``.
+
+    Args:
+        cwd: as for :func:`history_list`.
+        units: only these repositories; the configured ones, else this checkout's.
+        config: as for :func:`check`.
+        set: as for :func:`check`.
+        binary: as for :func:`check`.
+
+    Returns:
+        The text the binary printed: one line per repository, with the runs held, the
+        requests made, and the changes found and still waiting. It has no JSON form.
+
+    Raises:
+        OnebudgetspecError: as for :func:`history_list`.
+    """
+    args = [
+        "history",
+        "refresh",
+        *_repeated("units", "unit", units),
+        *_settings(config, set),
+    ]
+    return _run(binary, args, cwd, reported=_ANSWERED).decode("utf-8")
+
+
+class ExportChange(NamedTuple):
+    """A change an export holds, as :func:`history_change` is asked about it."""
+
+    unit: str
+    """Its repository."""
+    reference: str
+    """What it is known by: with no ``head``, the branch whose newest result is judged."""
+    head: str | None = None
+    """Its head commit, whose newest result is judged."""
+
+
+def _export_change(
+    index: int, change: ExportChange | tuple[str, str] | tuple[str, str, str]
+) -> str:
+    """``--change=UNIT:REF[:HEAD]``, refusing a part the binary would split differently."""
+    match change:
+        case ExportChange(str(), str(), str() | None):
+            named = change
+        case (str() as unit, str() as reference):
+            named = ExportChange(unit, reference)
+        case (str() as unit, str() as reference, str() as head):
+            named = ExportChange(unit, reference, head)
+        case _:
+            raise TypeError(
+                f"changes[{index}] must be an ExportChange, or a (unit, reference) or "
+                f"(unit, reference, head) tuple of strings, not {change!r}"
+            )
+    parts = [named.unit, named.reference, *([] if named.head is None else [named.head])]
+    if any(":" in part for part in parts):
+        raise ValueError(f"changes[{index}]: no part of {change!r} may contain ':'")
+    return f"--change={':'.join(parts)}"
+
+
+def history_export(
+    out: StrPath,
+    cwd: StrPath | None = None,
+    *,
+    units: Sequence[str] | None = None,
+    changes: Sequence[ExportChange | tuple[str, str] | tuple[str, str, str]] | None = None,
+    refresh: bool = False,
+    config: StrPath | None = None,
+    set: Mapping[str, JsonValue] | None = None,
+    binary: StrPath | None = None,
+) -> HistoryIndex:
+    """Write the history as static files under ``out``: ``history export``.
+
+    ``out`` gets ``index.json``, ``budgets/<key>.json``, ``shifts.json`` and
+    ``changes/<key>.json`` for each change held.
+
+    Args:
+        out: the directory written; relative to ``cwd``.
+        cwd: as for :func:`history_list`.
+        units: as for :func:`history_list`.
+        changes: the changes to hold, each an :class:`ExportChange`, or a
+            ``(unit, reference)`` or ``(unit, reference, head)`` tuple.
+        refresh: as for :func:`history_list`.
+        config: as for :func:`check`.
+        set: as for :func:`check`.
+        binary: as for :func:`check`.
+
+    Returns:
+        The index it wrote to ``out/index.json``.
+
+    Raises:
+        TypeError: a change is no ExportChange of strings, nor a tuple of two or three
+            strings; nothing ran.
+        ValueError: a change's part contains ``:``; nothing ran.
+        OnebudgetspecError: as for :func:`history_list`.
+    """
+    if changes is not None and (isinstance(changes, str) or not isinstance(changes, Sequence)):
+        raise TypeError(f"changes must be a sequence of tuples, not {changes!r}")
+    flags = [
+        f"--out={os.fspath(out)}",
+        *_repeated("units", "unit", units),
+        *(_export_change(index, change) for index, change in enumerate(changes or ())),
+        *_flag("refresh", refresh),
+        *_settings(config, set),
+    ]
+    return _history(HistoryIndex, "history-index", "export", flags, cwd, binary)
 
 
 def check_subjects(

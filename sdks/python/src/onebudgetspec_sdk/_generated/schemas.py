@@ -4243,4 +4243,4825 @@ REPORT_SCHEMAS: dict[str, dict[str, object]] = {
         "title": "config-show",
         "type": "object",
     },
+    "history-list": {
+        "$defs": {
+            "Analysis": {
+                "additionalProperties": False,
+                "dependentSchemas": {
+                    "confidence": {
+                        "properties": {
+                            "confidence": {
+                                "properties": {
+                                    "value": {
+                                        "exclusiveMaximum": 1,
+                                        "exclusiveMinimum": 0,
+                                        "type": "number",
+                                    }
+                                },
+                                "type": "object",
+                            }
+                        },
+                        "type": "object",
+                    },
+                    "min_measurements": {
+                        "properties": {
+                            "min_measurements": {
+                                "properties": {
+                                    "value": {
+                                        "maximum": 4294967295,
+                                        "minimum": 2,
+                                        "type": "integer",
+                                    }
+                                },
+                                "type": "object",
+                            }
+                        },
+                        "type": "object",
+                    },
+                    "min_measurements_after": {
+                        "properties": {
+                            "min_measurements_after": {
+                                "properties": {
+                                    "value": {
+                                        "maximum": 4294967295,
+                                        "minimum": 2,
+                                        "type": "integer",
+                                    }
+                                },
+                                "type": "object",
+                            }
+                        },
+                        "type": "object",
+                    },
+                    "min_noise_ratio": {
+                        "properties": {
+                            "min_noise_ratio": {
+                                "properties": {"value": {"exclusiveMinimum": 0, "type": "number"}},
+                                "type": "object",
+                            }
+                        },
+                        "type": "object",
+                    },
+                    "noise_floor_percent": {
+                        "properties": {
+                            "noise_floor_percent": {
+                                "properties": {"value": {"exclusiveMinimum": 0, "type": "number"}},
+                                "type": "object",
+                            }
+                        },
+                        "type": "object",
+                    },
+                },
+                "description": "The `analysis` section, resolved: the numbers history is judged by. Read back only with\nevery value in its key's range.",
+                "properties": {
+                    "confidence": {
+                        "$ref": "#/$defs/Setting",
+                        "description": "The confidence of the expected range; between 0 and 1. Moves no rank.",
+                    },
+                    "min_measurements": {
+                        "$ref": "#/$defs/CountSetting",
+                        "description": "Distinct measurements before a budget has a baseline; at least 2. Can move a rank,\nby where a step is found.",
+                    },
+                    "min_measurements_after": {
+                        "$ref": "#/$defs/CountSetting",
+                        "description": "Distinct measurements on the new side of a shift; at least 2. Can move a rank, by\nwhere a step is found.",
+                    },
+                    "min_noise_ratio": {
+                        "$ref": "#/$defs/Setting",
+                        "description": "The smallest shift, in multiples of noise; above 0. Can move a rank, by where a step\nis found.",
+                    },
+                    "noise_floor_percent": {
+                        "$ref": "#/$defs/Setting",
+                        "description": "The least noise, as a percentage of the mean; above 0. Can move a rank: it divides\nthe change of a budget at the floor.",
+                    },
+                },
+                "required": [
+                    "min_noise_ratio",
+                    "confidence",
+                    "min_measurements",
+                    "min_measurements_after",
+                    "noise_floor_percent",
+                ],
+                "type": "object",
+            },
+            "BudgetRow": {
+                "additionalProperties": False,
+                "description": "One budget's row: one state and the one change it shows.",
+                "properties": {
+                    "baseline": {
+                        "anyOf": [{"$ref": "#/$defs/Step"}, {"type": "null"}],
+                        "description": "The newest step.",
+                    },
+                    "change": {
+                        "anyOf": [{"$ref": "#/$defs/Change"}, {"type": "null"}],
+                        "description": "The one change it shows: its open regression's, else the largest substantial change\nthat began inside the window, the newest on a tie.",
+                    },
+                    "commit_related": {
+                        "description": "Whether commits cause its figure.",
+                        "type": "boolean",
+                    },
+                    "current": {
+                        "description": "Its latest figure inside the window, else its latest.",
+                        "format": "double",
+                        "type": ["number", "null"],
+                    },
+                    "description": {"description": "Its description.", "type": ["string", "null"]},
+                    "direction": {"$ref": "#/$defs/Direction", "description": "Its direction."},
+                    "file": {"description": "Its budgets file.", "type": "string"},
+                    "id": {"description": "Its id.", "type": "string"},
+                    "labels": {
+                        "description": "Its labels.",
+                        "items": {"type": "string"},
+                        "type": "array",
+                    },
+                    "limit": {"description": "Its limit.", "format": "double", "type": "number"},
+                    "link": {
+                        "anyOf": [{"$ref": "#/$defs/Link"}, {"type": "null"}],
+                        "description": "Its own link.",
+                    },
+                    "measure_unit": {"description": "The unit of its figure.", "type": "string"},
+                    "measured_at": {
+                        "description": "The time of `current`.",
+                        "format": "date-time",
+                        "type": ["string", "null"],
+                    },
+                    "over_limit": {
+                        "description": "Whether `current` is over its limit.",
+                        "type": ["boolean", "null"],
+                    },
+                    "path": {
+                        "description": "The folder segments of its budgets file.",
+                        "items": {"type": "string"},
+                        "type": "array",
+                    },
+                    "position": {
+                        "description": "`current` from the baseline in signed multiples of its noise, positive meaning worse\nwhatever the unit or direction.",
+                        "format": "double",
+                        "type": ["number", "null"],
+                    },
+                    "previous": {
+                        "anyOf": [{"$ref": "#/$defs/Step"}, {"type": "null"}],
+                        "description": "The step before it.",
+                    },
+                    "reason": {
+                        "description": "Why, for one learning or unmeasured.",
+                        "type": ["string", "null"],
+                    },
+                    "regression": {
+                        "anyOf": [{"$ref": "#/$defs/Regression"}, {"type": "null"}],
+                        "description": "Its open regression, or the one fixed or accepted inside the window that gives its\nstate.",
+                    },
+                    "remeasured": {
+                        "anyOf": [{"$ref": "#/$defs/Remeasured"}, {"type": "null"}],
+                        "description": "The newest change of what it measures in the analysed history, whatever the window.",
+                    },
+                    "removed": {
+                        "anyOf": [{"$ref": "#/$defs/Removed"}, {"type": "null"}],
+                        "description": "Where it was removed, for a budget asked about by file and id.",
+                    },
+                    "result_link": {
+                        "anyOf": [{"$ref": "#/$defs/Link"}, {"type": "null"}],
+                        "description": "`current`'s own link.",
+                    },
+                    "samples": {
+                        "anyOf": [{"$ref": "#/$defs/SampleRange"}, {"type": "null"}],
+                        "description": "`current`'s samples.",
+                    },
+                    "state": {"$ref": "#/$defs/BudgetState", "description": "Its state."},
+                    "suspects": {
+                        "anyOf": [{"$ref": "#/$defs/Suspects"}, {"type": "null"}],
+                        "description": "The commits suspected of `change`; `None` for a budget that is not commit related.",
+                    },
+                    "trend": {
+                        "description": "Its figures inside the window and the newest stretch, at most [`TREND_POINTS`].",
+                        "items": {"$ref": "#/$defs/TrendPoint"},
+                        "type": "array",
+                    },
+                    "unconfirmed": {
+                        "anyOf": [{"$ref": "#/$defs/Unconfirmed"}, {"type": "null"}],
+                        "description": "Filled in by a later part; `None` here.",
+                    },
+                    "unit": {
+                        "description": "What it is a budget of, such as its repository: the first tie-break of the rank.",
+                        "type": "string",
+                    },
+                },
+                "required": [
+                    "unit",
+                    "file",
+                    "id",
+                    "path",
+                    "labels",
+                    "measure_unit",
+                    "direction",
+                    "limit",
+                    "state",
+                    "commit_related",
+                    "trend",
+                ],
+                "type": "object",
+            },
+            "BudgetState": {
+                "description": "A budget's one state. Only [`BudgetState::Worse`] asks for attention.",
+                "oneOf": [
+                    {
+                        "const": "worse",
+                        "description": "A regression is open, whatever its age.",
+                        "type": "string",
+                    },
+                    {
+                        "const": "fixed",
+                        "description": "Its latest regression was fixed inside the window.",
+                        "type": "string",
+                    },
+                    {
+                        "const": "accepted",
+                        "description": "Its latest regression was accepted inside the window.",
+                        "type": "string",
+                    },
+                    {
+                        "const": "better",
+                        "description": "Its change inside the window is an improvement.",
+                        "type": "string",
+                    },
+                    {"const": "normal", "description": "Anything else.", "type": "string"},
+                    {
+                        "const": "learning",
+                        "description": "Too few measurements for a baseline, or statistics past the finite range.",
+                        "type": "string",
+                    },
+                    {
+                        "const": "unmeasured",
+                        "description": "No result in the analysed history.",
+                        "type": "string",
+                    },
+                ],
+            },
+            "Change": {
+                "additionalProperties": False,
+                "description": "A substantial change.",
+                "properties": {
+                    "amount": {
+                        "description": "The signed move, in the budget's unit.",
+                        "format": "double",
+                        "type": "number",
+                    },
+                    "began_at": {
+                        "description": "The time of the first measurement at the new level.",
+                        "format": "date-time",
+                        "type": "string",
+                    },
+                    "from_zero": {
+                        "description": "Whether the earlier level was exactly 0 with no spread.",
+                        "type": "boolean",
+                    },
+                    "kind": {"$ref": "#/$defs/ChangeKind", "description": "What kind of change."},
+                    "noise_ratio": {
+                        "description": "The move in multiples of the earlier level's noise, at most [`LARGEST_RATIO`].",
+                        "format": "double",
+                        "type": "number",
+                    },
+                    "percent": {
+                        "description": "The move as a percentage of the level it left; `None` from 0 or past the finite\nrange.",
+                        "format": "double",
+                        "type": ["number", "null"],
+                    },
+                },
+                "required": ["amount", "noise_ratio", "kind", "began_at", "from_zero"],
+                "type": "object",
+            },
+            "ChangeKind": {
+                "description": "What kind of change.",
+                "oneOf": [
+                    {
+                        "const": "shift",
+                        "description": "A lasting shift between two steps.",
+                        "type": "string",
+                    },
+                    {
+                        "const": "gradual",
+                        "description": "A gradual move no single commit explains.",
+                        "type": "string",
+                    },
+                    {
+                        "const": "result",
+                        "description": "One new result outside the expected range.",
+                        "type": "string",
+                    },
+                ],
+            },
+            "Commit": {
+                "additionalProperties": False,
+                "description": "A commit of the base branch, as its version control system describes it.",
+                "properties": {
+                    "author": {"description": "Who wrote it.", "type": "string"},
+                    "committed_at": {
+                        "description": "When it was committed.",
+                        "format": "date-time",
+                        "type": "string",
+                    },
+                    "sha": {"description": "Its full hash.", "type": "string"},
+                    "summary": {"description": "The first line of its message.", "type": "string"},
+                    "url": {
+                        "description": "Where its host shows it, when it has one.",
+                        "type": ["string", "null"],
+                    },
+                },
+                "required": ["sha", "summary", "author", "committed_at"],
+                "type": "object",
+            },
+            "CountSetting": {
+                "additionalProperties": False,
+                "description": "A resolved count: its value, its layer, and what stated it, as a `Setting` holds them.",
+                "not": {
+                    "anyOf": [
+                        {
+                            "properties": {
+                                "layer": {"const": "default"},
+                                "name": {"type": "string"},
+                            },
+                            "required": ["layer", "name"],
+                            "type": "object",
+                        },
+                        {
+                            "not": {
+                                "properties": {"name": {"minLength": 1, "type": "string"}},
+                                "required": ["name"],
+                                "type": "object",
+                            },
+                            "properties": {"layer": {"not": {"const": "default"}}},
+                            "required": ["layer"],
+                            "type": "object",
+                        },
+                    ]
+                },
+                "properties": {
+                    "layer": {"$ref": "#/$defs/Layer", "description": "The layer it came from."},
+                    "name": {
+                        "description": "The flag's path, the variable or the file's name, never a directory; absent for a\ndefault.",
+                        "type": ["string", "null"],
+                    },
+                    "value": {
+                        "description": "The value in force.",
+                        "format": "uint32",
+                        "minimum": 0,
+                        "type": "integer",
+                    },
+                },
+                "required": ["value", "layer"],
+                "type": "object",
+            },
+            "Direction": {
+                "description": "Which side of the threshold is within.",
+                "oneOf": [
+                    {
+                        "const": "max",
+                        "description": "Within when `actual <= threshold`.",
+                        "type": "string",
+                    },
+                    {
+                        "const": "min",
+                        "description": "Within when `actual >= threshold`.",
+                        "type": "string",
+                    },
+                ],
+            },
+            "Layer": {
+                "description": "Where a setting's value came from.",
+                "oneOf": [
+                    {"const": "flag", "description": "`--set PATH=VALUE`.", "type": "string"},
+                    {
+                        "const": "environment",
+                        "description": "An `ONEBUDGETSPEC_` variable.",
+                        "type": "string",
+                    },
+                    {
+                        "const": "project",
+                        "description": "The project file, or the file `--config` or `ONEBUDGETSPEC_CONFIG` names.",
+                        "type": "string",
+                    },
+                    {"const": "user", "description": "The user file.", "type": "string"},
+                    {"const": "default", "description": "No layer stated it.", "type": "string"},
+                ],
+            },
+            "Level": {
+                "additionalProperties": False,
+                "description": "The normal level a regression is held against.",
+                "properties": {
+                    "mean": {
+                        "description": "Its step's mean.",
+                        "format": "double",
+                        "type": "number",
+                    },
+                    "measurements": {
+                        "description": "Its step's distinct measurements.",
+                        "format": "uint32",
+                        "minimum": 0,
+                        "type": "integer",
+                    },
+                    "noise": {
+                        "description": "Its step's noise.",
+                        "format": "double",
+                        "type": "number",
+                    },
+                },
+                "required": ["mean", "noise", "measurements"],
+                "type": "object",
+            },
+            "LimitChange": {
+                "additionalProperties": False,
+                "description": "The limit a regression was accepted under: the one before and the loosened one.",
+                "properties": {
+                    "from": {
+                        "description": "The limit before.",
+                        "format": "double",
+                        "type": "number",
+                    },
+                    "to": {
+                        "description": "The loosened limit.",
+                        "format": "double",
+                        "type": "number",
+                    },
+                },
+                "required": ["from", "to"],
+                "type": "object",
+            },
+            "Link": {
+                "additionalProperties": False,
+                "description": "Something to open other than the commit and time, such as a dashboard: an http or https `url` and a short `label`.",
+                "properties": {
+                    "label": {
+                        "description": "What the link is shown as, at most 40 characters.",
+                        "maxLength": 40,
+                        "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*[^\\s\\u0000-\\u001F\\u007F-\\u009F][^\\u0000-\\u001F\\u007F-\\u009F]*$",
+                        "type": "string",
+                    },
+                    "url": {
+                        "description": "An http or https address, at most 2,048 characters.",
+                        "maxLength": 2048,
+                        "pattern": "^[Hh][Tt][Tt][Pp][Ss]?://(?:[^/?#@\\s\\u0000-\\u001F\\u007F-\\u009F]*@)?(?:\\[[^\\[\\]/?#@\\s\\u0000-\\u001F\\u007F-\\u009F]+\\]|[^\\[\\]/?#@:\\s\\u0000-\\u001F\\u007F-\\u009F]+)(?::[0-9]*)?(?:[/?#][^\\s\\u0000-\\u001F\\u007F-\\u009F]*)?$",
+                        "type": "string",
+                    },
+                },
+                "required": ["url", "label"],
+                "type": "object",
+            },
+            "ListedUnit": {
+                "additionalProperties": False,
+                "description": "One repository answered for in a list, and how many of its budgets are in each state.",
+                "properties": {
+                    "analysis": {
+                        "$ref": "#/$defs/Analysis",
+                        "description": "The settings it is judged by: its own, as its newest saved result states them.",
+                    },
+                    "label": {
+                        "description": "Its short name: the repository without its host.",
+                        "type": "string",
+                    },
+                    "limited": {
+                        "description": "Whether only its newest 20-commit file could be read.",
+                        "type": "boolean",
+                    },
+                    "refreshed_at": {
+                        "description": "When the cache last looked for its newer results; absent when it never looked.",
+                        "format": "date-time",
+                        "type": ["string", "null"],
+                    },
+                    "runs": {
+                        "description": "The base runs held.",
+                        "format": "uint32",
+                        "minimum": 0,
+                        "type": "integer",
+                    },
+                    "totals": {
+                        "$ref": "#/$defs/Totals",
+                        "description": "Its budgets passing the path, search and label asked for, by state.",
+                    },
+                    "unit": {"description": "The repository.", "type": "string"},
+                },
+                "required": ["unit", "label", "runs", "limited", "analysis", "totals"],
+                "type": "object",
+            },
+            "MeasuredAs": {
+                "additionalProperties": False,
+                "description": "What a budget measured before a change.",
+                "properties": {
+                    "direction": {"$ref": "#/$defs/Direction", "description": "Its direction."},
+                    "measure_unit": {"description": "Its unit.", "type": "string"},
+                },
+                "required": ["measure_unit", "direction"],
+                "type": "object",
+            },
+            "Noise": {
+                "description": "How a step's noise was found.",
+                "oneOf": [
+                    {
+                        "const": "measured",
+                        "description": "The deviation of its distinct measurements.",
+                        "type": "string",
+                    },
+                    {
+                        "const": "floor",
+                        "description": "The floor, `noise_floor_percent` of its absolute mean, which was larger.",
+                        "type": "string",
+                    },
+                    {
+                        "const": "zero",
+                        "description": "Its mean is exactly 0 with no spread, so there is no floor to take.",
+                        "type": "string",
+                    },
+                ],
+            },
+            "Regression": {
+                "additionalProperties": False,
+                "description": "A regression: a time its budget was worse than its normal level by a substantial\nchange, followed to its end.",
+                "properties": {
+                    "amount": {
+                        "description": "Its signed size, in the budget's unit.",
+                        "format": "double",
+                        "type": "number",
+                    },
+                    "closed_at": {
+                        "description": "When it closed; `None` while open.",
+                        "format": "date-time",
+                        "type": ["string", "null"],
+                    },
+                    "closed_by": {
+                        "anyOf": [{"$ref": "#/$defs/Suspects"}, {"type": "null"}],
+                        "description": "What closed it: the step that fixed it, the commits that loosened its limit, or the\ncommits that changed what is measured. A fix names none for a budget that is not\ncommit related.",
+                    },
+                    "gradual": {
+                        "description": "Whether no one step explains it: a gradual move, or worsening steps each too small\nto count alone.",
+                        "type": "boolean",
+                    },
+                    "limit": {
+                        "anyOf": [{"$ref": "#/$defs/LimitChange"}, {"type": "null"}],
+                        "description": "The limits it was accepted under.",
+                    },
+                    "noise_ratio": {
+                        "description": "Its size in multiples of the normal level's noise, at most\n[`LARGEST_RATIO`](super::LARGEST_RATIO).",
+                        "format": "double",
+                        "type": "number",
+                    },
+                    "normal": {
+                        "$ref": "#/$defs/Level",
+                        "description": "The normal level it is held against.",
+                    },
+                    "opened_at": {
+                        "description": "When it began: the commit time of its first commit, or, for a budget that is not\ncommit related, the time of its first measurement.",
+                        "format": "date-time",
+                        "type": "string",
+                    },
+                    "percent": {
+                        "description": "Its size as a percentage of the normal level; `None` from 0 or past the finite range.",
+                        "format": "double",
+                        "type": ["number", "null"],
+                    },
+                    "saved_steps": {
+                        "description": "Whether it opened before the oldest saved run while the reader's settings differ;\nfilled in by a later part, `None` here.",
+                        "type": ["boolean", "null"],
+                    },
+                    "state": {"$ref": "#/$defs/RegressionState", "description": "Where it stands."},
+                    "suspects": {
+                        "anyOf": [{"$ref": "#/$defs/Suspects"}, {"type": "null"}],
+                        "description": "The commits suspected of opening it, or a gradual one's span; `None` for a budget\nthat is not commit related.",
+                    },
+                },
+                "required": ["state", "opened_at", "gradual", "normal", "noise_ratio", "amount"],
+                "type": "object",
+            },
+            "RegressionState": {
+                "description": "Where a regression stands.",
+                "oneOf": [
+                    {
+                        "const": "open",
+                        "description": "Still worse than its normal level: the one state that asks for attention.",
+                        "type": "string",
+                    },
+                    {
+                        "const": "fixed",
+                        "description": "A later step came back within reach of the normal level.",
+                        "type": "string",
+                    },
+                    {
+                        "const": "accepted",
+                        "description": "The limit was loosened to take it in, with the baseline within the new limit.",
+                        "type": "string",
+                    },
+                    {
+                        "const": "measured_differently",
+                        "description": "What is measured changed while it was open, so nothing can be compared with it.",
+                        "type": "string",
+                    },
+                ],
+            },
+            "Remeasure": {
+                "description": "What a change of what is measured changed.",
+                "oneOf": [
+                    {"const": "unit", "description": "The unit.", "type": "string"},
+                    {"const": "direction", "description": "The direction.", "type": "string"},
+                    {"const": "measure", "description": "The way of measuring.", "type": "string"},
+                    {"const": "command", "description": "The command.", "type": "string"},
+                ],
+            },
+            "Remeasured": {
+                "additionalProperties": False,
+                "description": "A change of what a budget measures, which begins a stretch.",
+                "properties": {
+                    "at": {
+                        "description": "When: the commit time of the first run that measures the new way.",
+                        "format": "date-time",
+                        "type": "string",
+                    },
+                    "changed": {
+                        "description": "What changed.",
+                        "items": {"$ref": "#/$defs/Remeasure"},
+                        "type": "array",
+                    },
+                    "commits": {
+                        "anyOf": [{"$ref": "#/$defs/Suspects"}, {"type": "null"}],
+                        "description": "The commits that changed it; `None` for a change not yet landed.",
+                    },
+                    "from": {
+                        "$ref": "#/$defs/MeasuredAs",
+                        "description": "What it measured before.",
+                    },
+                    "regression": {
+                        "anyOf": [{"$ref": "#/$defs/Regression"}, {"type": "null"}],
+                        "description": "The regression that was open then, which it closed.",
+                    },
+                },
+                "required": ["at", "changed", "from"],
+                "type": "object",
+            },
+            "Removed": {
+                "additionalProperties": False,
+                "description": "Where the newest base run no longer declares a budget.",
+                "properties": {
+                    "at": {
+                        "description": "The commit time of the first commit that no longer declares it.",
+                        "format": "date-time",
+                        "type": "string",
+                    },
+                    "commits": {
+                        "$ref": "#/$defs/Suspects",
+                        "description": "The commits since the last run that declared it, up to that one.",
+                    },
+                },
+                "required": ["at", "commits"],
+                "type": "object",
+            },
+            "SampleRange": {
+                "additionalProperties": False,
+                "description": "The smallest and largest of a measurement's samples, and how many it took.",
+                "properties": {
+                    "count": {
+                        "description": "How many samples.",
+                        "format": "uint32",
+                        "minimum": 0,
+                        "type": "integer",
+                    },
+                    "high": {"description": "The largest.", "format": "double", "type": "number"},
+                    "low": {"description": "The smallest.", "format": "double", "type": "number"},
+                },
+                "required": ["count", "low", "high"],
+                "type": "object",
+            },
+            "Setting": {
+                "additionalProperties": False,
+                "description": "A resolved number: its value, its layer, and the flag's path, the variable or the file's\nname that stated it.",
+                "not": {
+                    "anyOf": [
+                        {
+                            "properties": {
+                                "layer": {"const": "default"},
+                                "name": {"type": "string"},
+                            },
+                            "required": ["layer", "name"],
+                            "type": "object",
+                        },
+                        {
+                            "not": {
+                                "properties": {"name": {"minLength": 1, "type": "string"}},
+                                "required": ["name"],
+                                "type": "object",
+                            },
+                            "properties": {"layer": {"not": {"const": "default"}}},
+                            "required": ["layer"],
+                            "type": "object",
+                        },
+                    ]
+                },
+                "properties": {
+                    "layer": {"$ref": "#/$defs/Layer", "description": "The layer it came from."},
+                    "name": {
+                        "description": "The flag's path, the variable or the file's name, never a directory; absent for a\ndefault.",
+                        "type": ["string", "null"],
+                    },
+                    "value": {
+                        "description": "The value in force.",
+                        "format": "double",
+                        "type": "number",
+                    },
+                },
+                "required": ["value", "layer"],
+                "type": "object",
+            },
+            "Span": {
+                "additionalProperties": False,
+                "description": "The first and last commit a gradual move covers.",
+                "properties": {
+                    "first": {
+                        "$ref": "#/$defs/Commit",
+                        "description": "The commit of its first distinct measurement.",
+                    },
+                    "last": {
+                        "$ref": "#/$defs/Commit",
+                        "description": "The commit of its last distinct measurement.",
+                    },
+                },
+                "required": ["first", "last"],
+                "type": "object",
+            },
+            "Step": {
+                "additionalProperties": False,
+                "description": "A baseline step.",
+                "properties": {
+                    "first": {
+                        "anyOf": [{"$ref": "#/$defs/Commit"}, {"type": "null"}],
+                        "description": "The commit of its first distinct measurement.",
+                    },
+                    "from": {
+                        "description": "The time of its first distinct measurement.",
+                        "format": "date-time",
+                        "type": "string",
+                    },
+                    "high": {
+                        "description": "Its expected range's upper end.",
+                        "format": "double",
+                        "type": "number",
+                    },
+                    "last": {
+                        "anyOf": [{"$ref": "#/$defs/Commit"}, {"type": "null"}],
+                        "description": "The commit of its last distinct measurement.",
+                    },
+                    "low": {
+                        "description": "Its expected range's lower end.",
+                        "format": "double",
+                        "type": "number",
+                    },
+                    "mean": {
+                        "description": "The mean of its distinct measurements.",
+                        "format": "double",
+                        "type": "number",
+                    },
+                    "measurements": {
+                        "description": "How many distinct measurements it holds.",
+                        "format": "uint32",
+                        "minimum": 0,
+                        "type": "integer",
+                    },
+                    "noise": {"$ref": "#/$defs/Noise", "description": "How its noise was found."},
+                    "sd": {
+                        "description": "Its noise: the deviation, or the floor where [`Step::noise`] says so.",
+                        "format": "double",
+                        "type": "number",
+                    },
+                    "to": {
+                        "description": "The time of its last distinct measurement.",
+                        "format": "date-time",
+                        "type": "string",
+                    },
+                },
+                "required": ["from", "to", "mean", "low", "high", "sd", "noise", "measurements"],
+                "type": "object",
+            },
+            "Suspects": {
+                "additionalProperties": False,
+                "description": "The commits a change, or a stretch's beginning, is suspected of.",
+                "properties": {
+                    "commits": {
+                        "description": "At most [`SUSPECTS_LISTED`] of them, the newest, oldest first: one named commit, or\nthe unmeasured commits since the last measurement and the one that measured it.",
+                        "items": {"$ref": "#/$defs/Commit"},
+                        "type": "array",
+                    },
+                    "span": {
+                        "anyOf": [{"$ref": "#/$defs/Span"}, {"type": "null"}],
+                        "description": "For a gradual move, which names none, the span it covers.",
+                    },
+                    "total": {
+                        "description": "How many there are.",
+                        "format": "uint32",
+                        "minimum": 0,
+                        "type": "integer",
+                    },
+                },
+                "required": ["commits", "total"],
+                "type": "object",
+            },
+            "Totals": {
+                "additionalProperties": False,
+                "description": "How many budgets are in each state, and over their limit.",
+                "properties": {
+                    "accepted": {
+                        "description": "Accepted.",
+                        "format": "uint32",
+                        "minimum": 0,
+                        "type": "integer",
+                    },
+                    "better": {
+                        "description": "Better.",
+                        "format": "uint32",
+                        "minimum": 0,
+                        "type": "integer",
+                    },
+                    "budgets": {
+                        "description": "Every budget.",
+                        "format": "uint32",
+                        "minimum": 0,
+                        "type": "integer",
+                    },
+                    "fixed": {
+                        "description": "Fixed.",
+                        "format": "uint32",
+                        "minimum": 0,
+                        "type": "integer",
+                    },
+                    "learning": {
+                        "description": "Learning.",
+                        "format": "uint32",
+                        "minimum": 0,
+                        "type": "integer",
+                    },
+                    "normal": {
+                        "description": "Normal.",
+                        "format": "uint32",
+                        "minimum": 0,
+                        "type": "integer",
+                    },
+                    "over_limit": {
+                        "description": "Over their limit now.",
+                        "format": "uint32",
+                        "minimum": 0,
+                        "type": "integer",
+                    },
+                    "unmeasured": {
+                        "description": "Unmeasured.",
+                        "format": "uint32",
+                        "minimum": 0,
+                        "type": "integer",
+                    },
+                    "worse": {
+                        "description": "Worse.",
+                        "format": "uint32",
+                        "minimum": 0,
+                        "type": "integer",
+                    },
+                },
+                "required": [
+                    "budgets",
+                    "worse",
+                    "fixed",
+                    "accepted",
+                    "better",
+                    "normal",
+                    "learning",
+                    "unmeasured",
+                    "over_limit",
+                ],
+                "type": "object",
+            },
+            "TrendPoint": {
+                "additionalProperties": False,
+                "description": "One point of a row's trend.",
+                "properties": {
+                    "at": {"description": "Its time.", "format": "date-time", "type": "string"},
+                    "step": {
+                        "description": "The index of its step in the newest stretch; `None` before a baseline.",
+                        "format": "uint",
+                        "minimum": 0,
+                        "type": ["integer", "null"],
+                    },
+                    "value": {"description": "Its figure.", "format": "double", "type": "number"},
+                },
+                "required": ["at", "value"],
+                "type": "object",
+            },
+            "Unconfirmed": {
+                "additionalProperties": False,
+                "description": "A new result outside its expected range that later ones have not confirmed. Filled in by\na later part; `None` here.",
+                "properties": {
+                    "later": {
+                        "$ref": "#/$defs/Level",
+                        "description": "The level of the results after it.",
+                    },
+                    "measured_at": {
+                        "description": "Its time.",
+                        "format": "date-time",
+                        "type": "string",
+                    },
+                    "value": {"description": "The figure.", "format": "double", "type": "number"},
+                },
+                "required": ["value", "measured_at", "later"],
+                "type": "object",
+            },
+            "Window": {
+                "additionalProperties": False,
+                "description": "What a row shows, sends and counts: `since` to `until`, both included. It never limits\nwhat is analysed.",
+                "properties": {
+                    "since": {"description": "Its start.", "format": "date-time", "type": "string"},
+                    "until": {"description": "Its end.", "format": "date-time", "type": "string"},
+                },
+                "required": ["since", "until"],
+                "type": "object",
+            },
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": False,
+        "description": "The `history-list` document: every budget's row across the repositories asked about,\nranked, a page at a time.",
+        "properties": {
+            "next_cursor": {
+                "description": "Where the next page starts; absent on the last.",
+                "type": ["string", "null"],
+            },
+            "notes": {
+                "description": "Each saved run left out and why, and what a compact file left out for size.",
+                "items": {"type": "string"},
+                "type": "array",
+            },
+            "observed_at": {
+                "description": "When it was answered.",
+                "format": "date-time",
+                "type": "string",
+            },
+            "rows": {
+                "description": "This page's rows.",
+                "items": {"$ref": "#/$defs/BudgetRow"},
+                "type": "array",
+            },
+            "schema_version": {"const": 1, "description": "Always `1`.", "type": "integer"},
+            "totals": {
+                "$ref": "#/$defs/Totals",
+                "description": "Every budget passing the path, search and label asked for, by state; `--state`\nnarrows the rows alone.",
+            },
+            "units": {
+                "description": "Each repository asked about, in the order asked.",
+                "items": {"$ref": "#/$defs/ListedUnit"},
+                "type": "array",
+            },
+            "window": {"$ref": "#/$defs/Window", "description": "What its rows show and count."},
+        },
+        "required": ["schema_version", "observed_at", "window", "units", "totals", "rows", "notes"],
+        "title": "history-list",
+        "type": "object",
+    },
+    "history-tree": {
+        "$defs": {
+            "Analysis": {
+                "additionalProperties": False,
+                "dependentSchemas": {
+                    "confidence": {
+                        "properties": {
+                            "confidence": {
+                                "properties": {
+                                    "value": {
+                                        "exclusiveMaximum": 1,
+                                        "exclusiveMinimum": 0,
+                                        "type": "number",
+                                    }
+                                },
+                                "type": "object",
+                            }
+                        },
+                        "type": "object",
+                    },
+                    "min_measurements": {
+                        "properties": {
+                            "min_measurements": {
+                                "properties": {
+                                    "value": {
+                                        "maximum": 4294967295,
+                                        "minimum": 2,
+                                        "type": "integer",
+                                    }
+                                },
+                                "type": "object",
+                            }
+                        },
+                        "type": "object",
+                    },
+                    "min_measurements_after": {
+                        "properties": {
+                            "min_measurements_after": {
+                                "properties": {
+                                    "value": {
+                                        "maximum": 4294967295,
+                                        "minimum": 2,
+                                        "type": "integer",
+                                    }
+                                },
+                                "type": "object",
+                            }
+                        },
+                        "type": "object",
+                    },
+                    "min_noise_ratio": {
+                        "properties": {
+                            "min_noise_ratio": {
+                                "properties": {"value": {"exclusiveMinimum": 0, "type": "number"}},
+                                "type": "object",
+                            }
+                        },
+                        "type": "object",
+                    },
+                    "noise_floor_percent": {
+                        "properties": {
+                            "noise_floor_percent": {
+                                "properties": {"value": {"exclusiveMinimum": 0, "type": "number"}},
+                                "type": "object",
+                            }
+                        },
+                        "type": "object",
+                    },
+                },
+                "description": "The `analysis` section, resolved: the numbers history is judged by. Read back only with\nevery value in its key's range.",
+                "properties": {
+                    "confidence": {
+                        "$ref": "#/$defs/Setting",
+                        "description": "The confidence of the expected range; between 0 and 1. Moves no rank.",
+                    },
+                    "min_measurements": {
+                        "$ref": "#/$defs/CountSetting",
+                        "description": "Distinct measurements before a budget has a baseline; at least 2. Can move a rank,\nby where a step is found.",
+                    },
+                    "min_measurements_after": {
+                        "$ref": "#/$defs/CountSetting",
+                        "description": "Distinct measurements on the new side of a shift; at least 2. Can move a rank, by\nwhere a step is found.",
+                    },
+                    "min_noise_ratio": {
+                        "$ref": "#/$defs/Setting",
+                        "description": "The smallest shift, in multiples of noise; above 0. Can move a rank, by where a step\nis found.",
+                    },
+                    "noise_floor_percent": {
+                        "$ref": "#/$defs/Setting",
+                        "description": "The least noise, as a percentage of the mean; above 0. Can move a rank: it divides\nthe change of a budget at the floor.",
+                    },
+                },
+                "required": [
+                    "min_noise_ratio",
+                    "confidence",
+                    "min_measurements",
+                    "min_measurements_after",
+                    "noise_floor_percent",
+                ],
+                "type": "object",
+            },
+            "CountSetting": {
+                "additionalProperties": False,
+                "description": "A resolved count: its value, its layer, and what stated it, as a `Setting` holds them.",
+                "not": {
+                    "anyOf": [
+                        {
+                            "properties": {
+                                "layer": {"const": "default"},
+                                "name": {"type": "string"},
+                            },
+                            "required": ["layer", "name"],
+                            "type": "object",
+                        },
+                        {
+                            "not": {
+                                "properties": {"name": {"minLength": 1, "type": "string"}},
+                                "required": ["name"],
+                                "type": "object",
+                            },
+                            "properties": {"layer": {"not": {"const": "default"}}},
+                            "required": ["layer"],
+                            "type": "object",
+                        },
+                    ]
+                },
+                "properties": {
+                    "layer": {"$ref": "#/$defs/Layer", "description": "The layer it came from."},
+                    "name": {
+                        "description": "The flag's path, the variable or the file's name, never a directory; absent for a\ndefault.",
+                        "type": ["string", "null"],
+                    },
+                    "value": {
+                        "description": "The value in force.",
+                        "format": "uint32",
+                        "minimum": 0,
+                        "type": "integer",
+                    },
+                },
+                "required": ["value", "layer"],
+                "type": "object",
+            },
+            "Layer": {
+                "description": "Where a setting's value came from.",
+                "oneOf": [
+                    {"const": "flag", "description": "`--set PATH=VALUE`.", "type": "string"},
+                    {
+                        "const": "environment",
+                        "description": "An `ONEBUDGETSPEC_` variable.",
+                        "type": "string",
+                    },
+                    {
+                        "const": "project",
+                        "description": "The project file, or the file `--config` or `ONEBUDGETSPEC_CONFIG` names.",
+                        "type": "string",
+                    },
+                    {"const": "user", "description": "The user file.", "type": "string"},
+                    {"const": "default", "description": "No layer stated it.", "type": "string"},
+                ],
+            },
+            "Setting": {
+                "additionalProperties": False,
+                "description": "A resolved number: its value, its layer, and the flag's path, the variable or the file's\nname that stated it.",
+                "not": {
+                    "anyOf": [
+                        {
+                            "properties": {
+                                "layer": {"const": "default"},
+                                "name": {"type": "string"},
+                            },
+                            "required": ["layer", "name"],
+                            "type": "object",
+                        },
+                        {
+                            "not": {
+                                "properties": {"name": {"minLength": 1, "type": "string"}},
+                                "required": ["name"],
+                                "type": "object",
+                            },
+                            "properties": {"layer": {"not": {"const": "default"}}},
+                            "required": ["layer"],
+                            "type": "object",
+                        },
+                    ]
+                },
+                "properties": {
+                    "layer": {"$ref": "#/$defs/Layer", "description": "The layer it came from."},
+                    "name": {
+                        "description": "The flag's path, the variable or the file's name, never a directory; absent for a\ndefault.",
+                        "type": ["string", "null"],
+                    },
+                    "value": {
+                        "description": "The value in force.",
+                        "format": "double",
+                        "type": "number",
+                    },
+                },
+                "required": ["value", "layer"],
+                "type": "object",
+            },
+            "Totals": {
+                "additionalProperties": False,
+                "description": "How many budgets are in each state, and over their limit.",
+                "properties": {
+                    "accepted": {
+                        "description": "Accepted.",
+                        "format": "uint32",
+                        "minimum": 0,
+                        "type": "integer",
+                    },
+                    "better": {
+                        "description": "Better.",
+                        "format": "uint32",
+                        "minimum": 0,
+                        "type": "integer",
+                    },
+                    "budgets": {
+                        "description": "Every budget.",
+                        "format": "uint32",
+                        "minimum": 0,
+                        "type": "integer",
+                    },
+                    "fixed": {
+                        "description": "Fixed.",
+                        "format": "uint32",
+                        "minimum": 0,
+                        "type": "integer",
+                    },
+                    "learning": {
+                        "description": "Learning.",
+                        "format": "uint32",
+                        "minimum": 0,
+                        "type": "integer",
+                    },
+                    "normal": {
+                        "description": "Normal.",
+                        "format": "uint32",
+                        "minimum": 0,
+                        "type": "integer",
+                    },
+                    "over_limit": {
+                        "description": "Over their limit now.",
+                        "format": "uint32",
+                        "minimum": 0,
+                        "type": "integer",
+                    },
+                    "unmeasured": {
+                        "description": "Unmeasured.",
+                        "format": "uint32",
+                        "minimum": 0,
+                        "type": "integer",
+                    },
+                    "worse": {
+                        "description": "Worse.",
+                        "format": "uint32",
+                        "minimum": 0,
+                        "type": "integer",
+                    },
+                },
+                "required": [
+                    "budgets",
+                    "worse",
+                    "fixed",
+                    "accepted",
+                    "better",
+                    "normal",
+                    "learning",
+                    "unmeasured",
+                    "over_limit",
+                ],
+                "type": "object",
+            },
+            "TreeChild": {
+                "additionalProperties": False,
+                "description": "One folder or budgets file under the path a tree answers for.",
+                "properties": {
+                    "kind": {"$ref": "#/$defs/TreeKind", "description": "A folder or a file."},
+                    "name": {"description": "Its own name.", "type": "string"},
+                    "path": {
+                        "description": "Its path from the repository's root, as `--path` takes it.",
+                        "type": "string",
+                    },
+                    "totals": {
+                        "$ref": "#/$defs/Totals",
+                        "description": "Its budgets passing the search and label asked for, by state.",
+                    },
+                },
+                "required": ["name", "path", "kind", "totals"],
+                "type": "object",
+            },
+            "TreeKind": {
+                "description": "What one child of a tree is.",
+                "oneOf": [
+                    {
+                        "const": "folder",
+                        "description": "A folder holding budgets files.",
+                        "type": "string",
+                    },
+                    {"const": "file", "description": "A budgets file.", "type": "string"},
+                ],
+            },
+            "Window": {
+                "additionalProperties": False,
+                "description": "What a row shows, sends and counts: `since` to `until`, both included. It never limits\nwhat is analysed.",
+                "properties": {
+                    "since": {"description": "Its start.", "format": "date-time", "type": "string"},
+                    "until": {"description": "Its end.", "format": "date-time", "type": "string"},
+                },
+                "required": ["since", "until"],
+                "type": "object",
+            },
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": False,
+        "description": "The `history-tree` document: one level of a repository's folders and budgets files.",
+        "properties": {
+            "analysis": {
+                "$ref": "#/$defs/Analysis",
+                "description": "The settings it is judged by.",
+            },
+            "children": {
+                "description": "The folders and files directly under `path` with a budget that passes, by name.",
+                "items": {"$ref": "#/$defs/TreeChild"},
+                "type": "array",
+            },
+            "path": {
+                "description": "The folder it answers for; empty for the repository's root.",
+                "type": "string",
+            },
+            "schema_version": {"const": 1, "description": "Always `1`.", "type": "integer"},
+            "totals": {
+                "$ref": "#/$defs/Totals",
+                "description": "Every budget under `path` passing the search and label asked for, by state.",
+            },
+            "unit": {"description": "The repository.", "type": "string"},
+            "window": {"$ref": "#/$defs/Window", "description": "What it counts."},
+        },
+        "required": ["schema_version", "unit", "path", "window", "analysis", "totals", "children"],
+        "title": "history-tree",
+        "type": "object",
+    },
+    "history-budget": {
+        "$defs": {
+            "Analysis": {
+                "additionalProperties": False,
+                "dependentSchemas": {
+                    "confidence": {
+                        "properties": {
+                            "confidence": {
+                                "properties": {
+                                    "value": {
+                                        "exclusiveMaximum": 1,
+                                        "exclusiveMinimum": 0,
+                                        "type": "number",
+                                    }
+                                },
+                                "type": "object",
+                            }
+                        },
+                        "type": "object",
+                    },
+                    "min_measurements": {
+                        "properties": {
+                            "min_measurements": {
+                                "properties": {
+                                    "value": {
+                                        "maximum": 4294967295,
+                                        "minimum": 2,
+                                        "type": "integer",
+                                    }
+                                },
+                                "type": "object",
+                            }
+                        },
+                        "type": "object",
+                    },
+                    "min_measurements_after": {
+                        "properties": {
+                            "min_measurements_after": {
+                                "properties": {
+                                    "value": {
+                                        "maximum": 4294967295,
+                                        "minimum": 2,
+                                        "type": "integer",
+                                    }
+                                },
+                                "type": "object",
+                            }
+                        },
+                        "type": "object",
+                    },
+                    "min_noise_ratio": {
+                        "properties": {
+                            "min_noise_ratio": {
+                                "properties": {"value": {"exclusiveMinimum": 0, "type": "number"}},
+                                "type": "object",
+                            }
+                        },
+                        "type": "object",
+                    },
+                    "noise_floor_percent": {
+                        "properties": {
+                            "noise_floor_percent": {
+                                "properties": {"value": {"exclusiveMinimum": 0, "type": "number"}},
+                                "type": "object",
+                            }
+                        },
+                        "type": "object",
+                    },
+                },
+                "description": "The `analysis` section, resolved: the numbers history is judged by. Read back only with\nevery value in its key's range.",
+                "properties": {
+                    "confidence": {
+                        "$ref": "#/$defs/Setting",
+                        "description": "The confidence of the expected range; between 0 and 1. Moves no rank.",
+                    },
+                    "min_measurements": {
+                        "$ref": "#/$defs/CountSetting",
+                        "description": "Distinct measurements before a budget has a baseline; at least 2. Can move a rank,\nby where a step is found.",
+                    },
+                    "min_measurements_after": {
+                        "$ref": "#/$defs/CountSetting",
+                        "description": "Distinct measurements on the new side of a shift; at least 2. Can move a rank, by\nwhere a step is found.",
+                    },
+                    "min_noise_ratio": {
+                        "$ref": "#/$defs/Setting",
+                        "description": "The smallest shift, in multiples of noise; above 0. Can move a rank, by where a step\nis found.",
+                    },
+                    "noise_floor_percent": {
+                        "$ref": "#/$defs/Setting",
+                        "description": "The least noise, as a percentage of the mean; above 0. Can move a rank: it divides\nthe change of a budget at the floor.",
+                    },
+                },
+                "required": [
+                    "min_noise_ratio",
+                    "confidence",
+                    "min_measurements",
+                    "min_measurements_after",
+                    "noise_floor_percent",
+                ],
+                "type": "object",
+            },
+            "BudgetLeftOut": {
+                "additionalProperties": False,
+                "description": "What a compact file no longer holds of a budget, and in `links` how many result links of\nits whole repository.",
+                "properties": {
+                    "history": {
+                        "description": "Whether all its earlier history went.",
+                        "type": "boolean",
+                    },
+                    "limits": {
+                        "description": "Its changes of limit.",
+                        "format": "uint32",
+                        "minimum": 0,
+                        "type": "integer",
+                    },
+                    "links": {
+                        "description": "Results of its repository whose own link was left out.",
+                        "format": "uint32",
+                        "minimum": 0,
+                        "type": "integer",
+                    },
+                    "remeasured": {
+                        "description": "Its changes of what is measured.",
+                        "format": "uint32",
+                        "minimum": 0,
+                        "type": "integer",
+                    },
+                    "steps": {
+                        "description": "Its older steps.",
+                        "format": "uint32",
+                        "minimum": 0,
+                        "type": "integer",
+                    },
+                },
+                "required": ["links", "steps", "limits", "remeasured", "history"],
+                "type": "object",
+            },
+            "BudgetLimit": {
+                "additionalProperties": False,
+                "description": "A change of a budget's limit, or the limit it was first held under.",
+                "properties": {
+                    "at": {
+                        "description": "The time of the first measurement under it.",
+                        "format": "date-time",
+                        "type": "string",
+                    },
+                    "commits": {
+                        "$ref": "#/$defs/Suspects",
+                        "description": "The commits that changed it: those since the measurement before, up to the first\nunder it.",
+                    },
+                    "from": {
+                        "description": "The limit before; absent for the first held.",
+                        "format": "double",
+                        "type": ["number", "null"],
+                    },
+                    "to": {
+                        "description": "The limit from then on.",
+                        "format": "double",
+                        "type": "number",
+                    },
+                },
+                "required": ["to", "at", "commits"],
+                "type": "object",
+            },
+            "BudgetPoint": {
+                "additionalProperties": False,
+                "description": "One measurement of a budget.",
+                "properties": {
+                    "commit": {
+                        "anyOf": [{"$ref": "#/$defs/Commit"}, {"type": "null"}],
+                        "description": "The base commit it measured; absent for a budget that is not commit related.",
+                    },
+                    "high": {
+                        "description": "The largest sample.",
+                        "format": "double",
+                        "type": ["number", "null"],
+                    },
+                    "limit": {
+                        "description": "The budget's limit then.",
+                        "format": "double",
+                        "type": ["number", "null"],
+                    },
+                    "link": {
+                        "anyOf": [{"$ref": "#/$defs/Link"}, {"type": "null"}],
+                        "description": "Its result's own link, else its budget's.",
+                    },
+                    "low": {
+                        "description": "The smallest sample.",
+                        "format": "double",
+                        "type": ["number", "null"],
+                    },
+                    "measured_at": {
+                        "description": "Its time: its stated `measured_at`, else when it ended.",
+                        "format": "date-time",
+                        "type": "string",
+                    },
+                    "replayed": {
+                        "description": "Whether it is the measurement of the commit before, replayed.",
+                        "type": "boolean",
+                    },
+                    "run_url": {
+                        "description": "Where its run's results are shown.",
+                        "type": ["string", "null"],
+                    },
+                    "samples": {
+                        "description": "Its samples, in the order taken; absent for a measurement without samples.",
+                        "items": {"format": "double", "type": "number"},
+                        "type": ["array", "null"],
+                    },
+                    "step": {
+                        "description": "The index in `steps` of the step it belongs to.",
+                        "format": "uint",
+                        "minimum": 0,
+                        "type": ["integer", "null"],
+                    },
+                    "stretch": {
+                        "description": "The index in `stretches` of its stretch.",
+                        "format": "uint",
+                        "minimum": 0,
+                        "type": "integer",
+                    },
+                    "value": {"description": "The figure.", "format": "double", "type": "number"},
+                },
+                "required": ["value", "measured_at", "replayed", "stretch"],
+                "type": "object",
+            },
+            "BudgetRow": {
+                "additionalProperties": False,
+                "description": "One budget's row: one state and the one change it shows.",
+                "properties": {
+                    "baseline": {
+                        "anyOf": [{"$ref": "#/$defs/Step"}, {"type": "null"}],
+                        "description": "The newest step.",
+                    },
+                    "change": {
+                        "anyOf": [{"$ref": "#/$defs/Change"}, {"type": "null"}],
+                        "description": "The one change it shows: its open regression's, else the largest substantial change\nthat began inside the window, the newest on a tie.",
+                    },
+                    "commit_related": {
+                        "description": "Whether commits cause its figure.",
+                        "type": "boolean",
+                    },
+                    "current": {
+                        "description": "Its latest figure inside the window, else its latest.",
+                        "format": "double",
+                        "type": ["number", "null"],
+                    },
+                    "description": {"description": "Its description.", "type": ["string", "null"]},
+                    "direction": {"$ref": "#/$defs/Direction", "description": "Its direction."},
+                    "file": {"description": "Its budgets file.", "type": "string"},
+                    "id": {"description": "Its id.", "type": "string"},
+                    "labels": {
+                        "description": "Its labels.",
+                        "items": {"type": "string"},
+                        "type": "array",
+                    },
+                    "limit": {"description": "Its limit.", "format": "double", "type": "number"},
+                    "link": {
+                        "anyOf": [{"$ref": "#/$defs/Link"}, {"type": "null"}],
+                        "description": "Its own link.",
+                    },
+                    "measure_unit": {"description": "The unit of its figure.", "type": "string"},
+                    "measured_at": {
+                        "description": "The time of `current`.",
+                        "format": "date-time",
+                        "type": ["string", "null"],
+                    },
+                    "over_limit": {
+                        "description": "Whether `current` is over its limit.",
+                        "type": ["boolean", "null"],
+                    },
+                    "path": {
+                        "description": "The folder segments of its budgets file.",
+                        "items": {"type": "string"},
+                        "type": "array",
+                    },
+                    "position": {
+                        "description": "`current` from the baseline in signed multiples of its noise, positive meaning worse\nwhatever the unit or direction.",
+                        "format": "double",
+                        "type": ["number", "null"],
+                    },
+                    "previous": {
+                        "anyOf": [{"$ref": "#/$defs/Step"}, {"type": "null"}],
+                        "description": "The step before it.",
+                    },
+                    "reason": {
+                        "description": "Why, for one learning or unmeasured.",
+                        "type": ["string", "null"],
+                    },
+                    "regression": {
+                        "anyOf": [{"$ref": "#/$defs/Regression"}, {"type": "null"}],
+                        "description": "Its open regression, or the one fixed or accepted inside the window that gives its\nstate.",
+                    },
+                    "remeasured": {
+                        "anyOf": [{"$ref": "#/$defs/Remeasured"}, {"type": "null"}],
+                        "description": "The newest change of what it measures in the analysed history, whatever the window.",
+                    },
+                    "removed": {
+                        "anyOf": [{"$ref": "#/$defs/Removed"}, {"type": "null"}],
+                        "description": "Where it was removed, for a budget asked about by file and id.",
+                    },
+                    "result_link": {
+                        "anyOf": [{"$ref": "#/$defs/Link"}, {"type": "null"}],
+                        "description": "`current`'s own link.",
+                    },
+                    "samples": {
+                        "anyOf": [{"$ref": "#/$defs/SampleRange"}, {"type": "null"}],
+                        "description": "`current`'s samples.",
+                    },
+                    "state": {"$ref": "#/$defs/BudgetState", "description": "Its state."},
+                    "suspects": {
+                        "anyOf": [{"$ref": "#/$defs/Suspects"}, {"type": "null"}],
+                        "description": "The commits suspected of `change`; `None` for a budget that is not commit related.",
+                    },
+                    "trend": {
+                        "description": "Its figures inside the window and the newest stretch, at most [`TREND_POINTS`].",
+                        "items": {"$ref": "#/$defs/TrendPoint"},
+                        "type": "array",
+                    },
+                    "unconfirmed": {
+                        "anyOf": [{"$ref": "#/$defs/Unconfirmed"}, {"type": "null"}],
+                        "description": "Filled in by a later part; `None` here.",
+                    },
+                    "unit": {
+                        "description": "What it is a budget of, such as its repository: the first tie-break of the rank.",
+                        "type": "string",
+                    },
+                },
+                "required": [
+                    "unit",
+                    "file",
+                    "id",
+                    "path",
+                    "labels",
+                    "measure_unit",
+                    "direction",
+                    "limit",
+                    "state",
+                    "commit_related",
+                    "trend",
+                ],
+                "type": "object",
+            },
+            "BudgetState": {
+                "description": "A budget's one state. Only [`BudgetState::Worse`] asks for attention.",
+                "oneOf": [
+                    {
+                        "const": "worse",
+                        "description": "A regression is open, whatever its age.",
+                        "type": "string",
+                    },
+                    {
+                        "const": "fixed",
+                        "description": "Its latest regression was fixed inside the window.",
+                        "type": "string",
+                    },
+                    {
+                        "const": "accepted",
+                        "description": "Its latest regression was accepted inside the window.",
+                        "type": "string",
+                    },
+                    {
+                        "const": "better",
+                        "description": "Its change inside the window is an improvement.",
+                        "type": "string",
+                    },
+                    {"const": "normal", "description": "Anything else.", "type": "string"},
+                    {
+                        "const": "learning",
+                        "description": "Too few measurements for a baseline, or statistics past the finite range.",
+                        "type": "string",
+                    },
+                    {
+                        "const": "unmeasured",
+                        "description": "No result in the analysed history.",
+                        "type": "string",
+                    },
+                ],
+            },
+            "BudgetStep": {
+                "additionalProperties": False,
+                "description": "A baseline step, and the stretch it belongs to.",
+                "properties": {
+                    "first": {
+                        "anyOf": [{"$ref": "#/$defs/Commit"}, {"type": "null"}],
+                        "description": "The commit of its first distinct measurement.",
+                    },
+                    "from": {
+                        "description": "The time of its first distinct measurement.",
+                        "format": "date-time",
+                        "type": "string",
+                    },
+                    "high": {
+                        "description": "Its expected range's upper end.",
+                        "format": "double",
+                        "type": "number",
+                    },
+                    "last": {
+                        "anyOf": [{"$ref": "#/$defs/Commit"}, {"type": "null"}],
+                        "description": "The commit of its last distinct measurement.",
+                    },
+                    "low": {
+                        "description": "Its expected range's lower end.",
+                        "format": "double",
+                        "type": "number",
+                    },
+                    "mean": {
+                        "description": "The mean of its distinct measurements.",
+                        "format": "double",
+                        "type": "number",
+                    },
+                    "measurements": {
+                        "description": "How many distinct measurements it holds.",
+                        "format": "uint32",
+                        "minimum": 0,
+                        "type": "integer",
+                    },
+                    "noise": {"$ref": "#/$defs/Noise", "description": "How its noise was found."},
+                    "sd": {"description": "Its noise.", "format": "double", "type": "number"},
+                    "stretch": {
+                        "description": "The index in `stretches` of its stretch.",
+                        "format": "uint",
+                        "minimum": 0,
+                        "type": "integer",
+                    },
+                    "to": {
+                        "description": "The time of its last distinct measurement.",
+                        "format": "date-time",
+                        "type": "string",
+                    },
+                },
+                "required": [
+                    "from",
+                    "to",
+                    "mean",
+                    "low",
+                    "high",
+                    "sd",
+                    "noise",
+                    "measurements",
+                    "stretch",
+                ],
+                "type": "object",
+            },
+            "BudgetStretch": {
+                "additionalProperties": False,
+                "description": "A run of base commits over which a budget is comparable.",
+                "properties": {
+                    "command": {
+                        "description": "Its command.",
+                        "items": {"type": "string"},
+                        "type": "array",
+                    },
+                    "commit_related": {
+                        "description": "Whether commits cause its figure.",
+                        "type": "boolean",
+                    },
+                    "direction": {"$ref": "#/$defs/Direction", "description": "Its direction."},
+                    "from": {
+                        "description": "The time of its first point.",
+                        "format": "date-time",
+                        "type": "string",
+                    },
+                    "learning": {
+                        "description": "Why it has no baseline yet; absent once it has one.",
+                        "type": ["string", "null"],
+                    },
+                    "measure": {"$ref": "#/$defs/Measure", "description": "Its way of measuring."},
+                    "measure_unit": {"description": "The unit of its figure.", "type": "string"},
+                    "remeasured": {
+                        "anyOf": [{"$ref": "#/$defs/Remeasured"}, {"type": "null"}],
+                        "description": "The change of what is measured that began it; absent for the oldest held.",
+                    },
+                    "to": {
+                        "description": "The time of its last point.",
+                        "format": "date-time",
+                        "type": "string",
+                    },
+                },
+                "required": [
+                    "from",
+                    "to",
+                    "measure_unit",
+                    "direction",
+                    "measure",
+                    "command",
+                    "commit_related",
+                ],
+                "type": "object",
+            },
+            "Change": {
+                "additionalProperties": False,
+                "description": "A substantial change.",
+                "properties": {
+                    "amount": {
+                        "description": "The signed move, in the budget's unit.",
+                        "format": "double",
+                        "type": "number",
+                    },
+                    "began_at": {
+                        "description": "The time of the first measurement at the new level.",
+                        "format": "date-time",
+                        "type": "string",
+                    },
+                    "from_zero": {
+                        "description": "Whether the earlier level was exactly 0 with no spread.",
+                        "type": "boolean",
+                    },
+                    "kind": {"$ref": "#/$defs/ChangeKind", "description": "What kind of change."},
+                    "noise_ratio": {
+                        "description": "The move in multiples of the earlier level's noise, at most [`LARGEST_RATIO`].",
+                        "format": "double",
+                        "type": "number",
+                    },
+                    "percent": {
+                        "description": "The move as a percentage of the level it left; `None` from 0 or past the finite\nrange.",
+                        "format": "double",
+                        "type": ["number", "null"],
+                    },
+                },
+                "required": ["amount", "noise_ratio", "kind", "began_at", "from_zero"],
+                "type": "object",
+            },
+            "ChangeKind": {
+                "description": "What kind of change.",
+                "oneOf": [
+                    {
+                        "const": "shift",
+                        "description": "A lasting shift between two steps.",
+                        "type": "string",
+                    },
+                    {
+                        "const": "gradual",
+                        "description": "A gradual move no single commit explains.",
+                        "type": "string",
+                    },
+                    {
+                        "const": "result",
+                        "description": "One new result outside the expected range.",
+                        "type": "string",
+                    },
+                ],
+            },
+            "Commit": {
+                "additionalProperties": False,
+                "description": "A commit of the base branch, as its version control system describes it.",
+                "properties": {
+                    "author": {"description": "Who wrote it.", "type": "string"},
+                    "committed_at": {
+                        "description": "When it was committed.",
+                        "format": "date-time",
+                        "type": "string",
+                    },
+                    "sha": {"description": "Its full hash.", "type": "string"},
+                    "summary": {"description": "The first line of its message.", "type": "string"},
+                    "url": {
+                        "description": "Where its host shows it, when it has one.",
+                        "type": ["string", "null"],
+                    },
+                },
+                "required": ["sha", "summary", "author", "committed_at"],
+                "type": "object",
+            },
+            "CountSetting": {
+                "additionalProperties": False,
+                "description": "A resolved count: its value, its layer, and what stated it, as a `Setting` holds them.",
+                "not": {
+                    "anyOf": [
+                        {
+                            "properties": {
+                                "layer": {"const": "default"},
+                                "name": {"type": "string"},
+                            },
+                            "required": ["layer", "name"],
+                            "type": "object",
+                        },
+                        {
+                            "not": {
+                                "properties": {"name": {"minLength": 1, "type": "string"}},
+                                "required": ["name"],
+                                "type": "object",
+                            },
+                            "properties": {"layer": {"not": {"const": "default"}}},
+                            "required": ["layer"],
+                            "type": "object",
+                        },
+                    ]
+                },
+                "properties": {
+                    "layer": {"$ref": "#/$defs/Layer", "description": "The layer it came from."},
+                    "name": {
+                        "description": "The flag's path, the variable or the file's name, never a directory; absent for a\ndefault.",
+                        "type": ["string", "null"],
+                    },
+                    "value": {
+                        "description": "The value in force.",
+                        "format": "uint32",
+                        "minimum": 0,
+                        "type": "integer",
+                    },
+                },
+                "required": ["value", "layer"],
+                "type": "object",
+            },
+            "Direction": {
+                "description": "Which side of the threshold is within.",
+                "oneOf": [
+                    {
+                        "const": "max",
+                        "description": "Within when `actual <= threshold`.",
+                        "type": "string",
+                    },
+                    {
+                        "const": "min",
+                        "description": "Within when `actual >= threshold`.",
+                        "type": "string",
+                    },
+                ],
+            },
+            "Layer": {
+                "description": "Where a setting's value came from.",
+                "oneOf": [
+                    {"const": "flag", "description": "`--set PATH=VALUE`.", "type": "string"},
+                    {
+                        "const": "environment",
+                        "description": "An `ONEBUDGETSPEC_` variable.",
+                        "type": "string",
+                    },
+                    {
+                        "const": "project",
+                        "description": "The project file, or the file `--config` or `ONEBUDGETSPEC_CONFIG` names.",
+                        "type": "string",
+                    },
+                    {"const": "user", "description": "The user file.", "type": "string"},
+                    {"const": "default", "description": "No layer stated it.", "type": "string"},
+                ],
+            },
+            "Level": {
+                "additionalProperties": False,
+                "description": "The normal level a regression is held against.",
+                "properties": {
+                    "mean": {
+                        "description": "Its step's mean.",
+                        "format": "double",
+                        "type": "number",
+                    },
+                    "measurements": {
+                        "description": "Its step's distinct measurements.",
+                        "format": "uint32",
+                        "minimum": 0,
+                        "type": "integer",
+                    },
+                    "noise": {
+                        "description": "Its step's noise.",
+                        "format": "double",
+                        "type": "number",
+                    },
+                },
+                "required": ["mean", "noise", "measurements"],
+                "type": "object",
+            },
+            "LimitChange": {
+                "additionalProperties": False,
+                "description": "The limit a regression was accepted under: the one before and the loosened one.",
+                "properties": {
+                    "from": {
+                        "description": "The limit before.",
+                        "format": "double",
+                        "type": "number",
+                    },
+                    "to": {
+                        "description": "The loosened limit.",
+                        "format": "double",
+                        "type": "number",
+                    },
+                },
+                "required": ["from", "to"],
+                "type": "object",
+            },
+            "Link": {
+                "additionalProperties": False,
+                "description": "Something to open other than the commit and time, such as a dashboard: an http or https `url` and a short `label`.",
+                "properties": {
+                    "label": {
+                        "description": "What the link is shown as, at most 40 characters.",
+                        "maxLength": 40,
+                        "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*[^\\s\\u0000-\\u001F\\u007F-\\u009F][^\\u0000-\\u001F\\u007F-\\u009F]*$",
+                        "type": "string",
+                    },
+                    "url": {
+                        "description": "An http or https address, at most 2,048 characters.",
+                        "maxLength": 2048,
+                        "pattern": "^[Hh][Tt][Tt][Pp][Ss]?://(?:[^/?#@\\s\\u0000-\\u001F\\u007F-\\u009F]*@)?(?:\\[[^\\[\\]/?#@\\s\\u0000-\\u001F\\u007F-\\u009F]+\\]|[^\\[\\]/?#@:\\s\\u0000-\\u001F\\u007F-\\u009F]+)(?::[0-9]*)?(?:[/?#][^\\s\\u0000-\\u001F\\u007F-\\u009F]*)?$",
+                        "type": "string",
+                    },
+                },
+                "required": ["url", "label"],
+                "type": "object",
+            },
+            "Measure": {
+                "description": "How a budget's value is measured.",
+                "oneOf": [
+                    {
+                        "const": "elapsed",
+                        "description": "The command's wall clock, in seconds; a non-zero exit is an error.",
+                        "type": "string",
+                    },
+                    {
+                        "const": "reported",
+                        "description": "The value the command writes to the file `ONEBUDGETSPEC_RESULT` names.",
+                        "type": "string",
+                    },
+                ],
+            },
+            "MeasuredAs": {
+                "additionalProperties": False,
+                "description": "What a budget measured before a change.",
+                "properties": {
+                    "direction": {"$ref": "#/$defs/Direction", "description": "Its direction."},
+                    "measure_unit": {"description": "Its unit.", "type": "string"},
+                },
+                "required": ["measure_unit", "direction"],
+                "type": "object",
+            },
+            "Noise": {
+                "description": "How a step's noise was found.",
+                "oneOf": [
+                    {
+                        "const": "measured",
+                        "description": "The deviation of its distinct measurements.",
+                        "type": "string",
+                    },
+                    {
+                        "const": "floor",
+                        "description": "The floor, `noise_floor_percent` of its absolute mean, which was larger.",
+                        "type": "string",
+                    },
+                    {
+                        "const": "zero",
+                        "description": "Its mean is exactly 0 with no spread, so there is no floor to take.",
+                        "type": "string",
+                    },
+                ],
+            },
+            "Regression": {
+                "additionalProperties": False,
+                "description": "A regression: a time its budget was worse than its normal level by a substantial\nchange, followed to its end.",
+                "properties": {
+                    "amount": {
+                        "description": "Its signed size, in the budget's unit.",
+                        "format": "double",
+                        "type": "number",
+                    },
+                    "closed_at": {
+                        "description": "When it closed; `None` while open.",
+                        "format": "date-time",
+                        "type": ["string", "null"],
+                    },
+                    "closed_by": {
+                        "anyOf": [{"$ref": "#/$defs/Suspects"}, {"type": "null"}],
+                        "description": "What closed it: the step that fixed it, the commits that loosened its limit, or the\ncommits that changed what is measured. A fix names none for a budget that is not\ncommit related.",
+                    },
+                    "gradual": {
+                        "description": "Whether no one step explains it: a gradual move, or worsening steps each too small\nto count alone.",
+                        "type": "boolean",
+                    },
+                    "limit": {
+                        "anyOf": [{"$ref": "#/$defs/LimitChange"}, {"type": "null"}],
+                        "description": "The limits it was accepted under.",
+                    },
+                    "noise_ratio": {
+                        "description": "Its size in multiples of the normal level's noise, at most\n[`LARGEST_RATIO`](super::LARGEST_RATIO).",
+                        "format": "double",
+                        "type": "number",
+                    },
+                    "normal": {
+                        "$ref": "#/$defs/Level",
+                        "description": "The normal level it is held against.",
+                    },
+                    "opened_at": {
+                        "description": "When it began: the commit time of its first commit, or, for a budget that is not\ncommit related, the time of its first measurement.",
+                        "format": "date-time",
+                        "type": "string",
+                    },
+                    "percent": {
+                        "description": "Its size as a percentage of the normal level; `None` from 0 or past the finite range.",
+                        "format": "double",
+                        "type": ["number", "null"],
+                    },
+                    "saved_steps": {
+                        "description": "Whether it opened before the oldest saved run while the reader's settings differ;\nfilled in by a later part, `None` here.",
+                        "type": ["boolean", "null"],
+                    },
+                    "state": {"$ref": "#/$defs/RegressionState", "description": "Where it stands."},
+                    "suspects": {
+                        "anyOf": [{"$ref": "#/$defs/Suspects"}, {"type": "null"}],
+                        "description": "The commits suspected of opening it, or a gradual one's span; `None` for a budget\nthat is not commit related.",
+                    },
+                },
+                "required": ["state", "opened_at", "gradual", "normal", "noise_ratio", "amount"],
+                "type": "object",
+            },
+            "RegressionState": {
+                "description": "Where a regression stands.",
+                "oneOf": [
+                    {
+                        "const": "open",
+                        "description": "Still worse than its normal level: the one state that asks for attention.",
+                        "type": "string",
+                    },
+                    {
+                        "const": "fixed",
+                        "description": "A later step came back within reach of the normal level.",
+                        "type": "string",
+                    },
+                    {
+                        "const": "accepted",
+                        "description": "The limit was loosened to take it in, with the baseline within the new limit.",
+                        "type": "string",
+                    },
+                    {
+                        "const": "measured_differently",
+                        "description": "What is measured changed while it was open, so nothing can be compared with it.",
+                        "type": "string",
+                    },
+                ],
+            },
+            "Remeasure": {
+                "description": "What a change of what is measured changed.",
+                "oneOf": [
+                    {"const": "unit", "description": "The unit.", "type": "string"},
+                    {"const": "direction", "description": "The direction.", "type": "string"},
+                    {"const": "measure", "description": "The way of measuring.", "type": "string"},
+                    {"const": "command", "description": "The command.", "type": "string"},
+                ],
+            },
+            "Remeasured": {
+                "additionalProperties": False,
+                "description": "A change of what a budget measures, which begins a stretch.",
+                "properties": {
+                    "at": {
+                        "description": "When: the commit time of the first run that measures the new way.",
+                        "format": "date-time",
+                        "type": "string",
+                    },
+                    "changed": {
+                        "description": "What changed.",
+                        "items": {"$ref": "#/$defs/Remeasure"},
+                        "type": "array",
+                    },
+                    "commits": {
+                        "anyOf": [{"$ref": "#/$defs/Suspects"}, {"type": "null"}],
+                        "description": "The commits that changed it; `None` for a change not yet landed.",
+                    },
+                    "from": {
+                        "$ref": "#/$defs/MeasuredAs",
+                        "description": "What it measured before.",
+                    },
+                    "regression": {
+                        "anyOf": [{"$ref": "#/$defs/Regression"}, {"type": "null"}],
+                        "description": "The regression that was open then, which it closed.",
+                    },
+                },
+                "required": ["at", "changed", "from"],
+                "type": "object",
+            },
+            "Removed": {
+                "additionalProperties": False,
+                "description": "Where the newest base run no longer declares a budget.",
+                "properties": {
+                    "at": {
+                        "description": "The commit time of the first commit that no longer declares it.",
+                        "format": "date-time",
+                        "type": "string",
+                    },
+                    "commits": {
+                        "$ref": "#/$defs/Suspects",
+                        "description": "The commits since the last run that declared it, up to that one.",
+                    },
+                },
+                "required": ["at", "commits"],
+                "type": "object",
+            },
+            "SampleRange": {
+                "additionalProperties": False,
+                "description": "The smallest and largest of a measurement's samples, and how many it took.",
+                "properties": {
+                    "count": {
+                        "description": "How many samples.",
+                        "format": "uint32",
+                        "minimum": 0,
+                        "type": "integer",
+                    },
+                    "high": {"description": "The largest.", "format": "double", "type": "number"},
+                    "low": {"description": "The smallest.", "format": "double", "type": "number"},
+                },
+                "required": ["count", "low", "high"],
+                "type": "object",
+            },
+            "Setting": {
+                "additionalProperties": False,
+                "description": "A resolved number: its value, its layer, and the flag's path, the variable or the file's\nname that stated it.",
+                "not": {
+                    "anyOf": [
+                        {
+                            "properties": {
+                                "layer": {"const": "default"},
+                                "name": {"type": "string"},
+                            },
+                            "required": ["layer", "name"],
+                            "type": "object",
+                        },
+                        {
+                            "not": {
+                                "properties": {"name": {"minLength": 1, "type": "string"}},
+                                "required": ["name"],
+                                "type": "object",
+                            },
+                            "properties": {"layer": {"not": {"const": "default"}}},
+                            "required": ["layer"],
+                            "type": "object",
+                        },
+                    ]
+                },
+                "properties": {
+                    "layer": {"$ref": "#/$defs/Layer", "description": "The layer it came from."},
+                    "name": {
+                        "description": "The flag's path, the variable or the file's name, never a directory; absent for a\ndefault.",
+                        "type": ["string", "null"],
+                    },
+                    "value": {
+                        "description": "The value in force.",
+                        "format": "double",
+                        "type": "number",
+                    },
+                },
+                "required": ["value", "layer"],
+                "type": "object",
+            },
+            "Span": {
+                "additionalProperties": False,
+                "description": "The first and last commit a gradual move covers.",
+                "properties": {
+                    "first": {
+                        "$ref": "#/$defs/Commit",
+                        "description": "The commit of its first distinct measurement.",
+                    },
+                    "last": {
+                        "$ref": "#/$defs/Commit",
+                        "description": "The commit of its last distinct measurement.",
+                    },
+                },
+                "required": ["first", "last"],
+                "type": "object",
+            },
+            "Step": {
+                "additionalProperties": False,
+                "description": "A baseline step.",
+                "properties": {
+                    "first": {
+                        "anyOf": [{"$ref": "#/$defs/Commit"}, {"type": "null"}],
+                        "description": "The commit of its first distinct measurement.",
+                    },
+                    "from": {
+                        "description": "The time of its first distinct measurement.",
+                        "format": "date-time",
+                        "type": "string",
+                    },
+                    "high": {
+                        "description": "Its expected range's upper end.",
+                        "format": "double",
+                        "type": "number",
+                    },
+                    "last": {
+                        "anyOf": [{"$ref": "#/$defs/Commit"}, {"type": "null"}],
+                        "description": "The commit of its last distinct measurement.",
+                    },
+                    "low": {
+                        "description": "Its expected range's lower end.",
+                        "format": "double",
+                        "type": "number",
+                    },
+                    "mean": {
+                        "description": "The mean of its distinct measurements.",
+                        "format": "double",
+                        "type": "number",
+                    },
+                    "measurements": {
+                        "description": "How many distinct measurements it holds.",
+                        "format": "uint32",
+                        "minimum": 0,
+                        "type": "integer",
+                    },
+                    "noise": {"$ref": "#/$defs/Noise", "description": "How its noise was found."},
+                    "sd": {
+                        "description": "Its noise: the deviation, or the floor where [`Step::noise`] says so.",
+                        "format": "double",
+                        "type": "number",
+                    },
+                    "to": {
+                        "description": "The time of its last distinct measurement.",
+                        "format": "date-time",
+                        "type": "string",
+                    },
+                },
+                "required": ["from", "to", "mean", "low", "high", "sd", "noise", "measurements"],
+                "type": "object",
+            },
+            "Suspects": {
+                "additionalProperties": False,
+                "description": "The commits a change, or a stretch's beginning, is suspected of.",
+                "properties": {
+                    "commits": {
+                        "description": "At most [`SUSPECTS_LISTED`] of them, the newest, oldest first: one named commit, or\nthe unmeasured commits since the last measurement and the one that measured it.",
+                        "items": {"$ref": "#/$defs/Commit"},
+                        "type": "array",
+                    },
+                    "span": {
+                        "anyOf": [{"$ref": "#/$defs/Span"}, {"type": "null"}],
+                        "description": "For a gradual move, which names none, the span it covers.",
+                    },
+                    "total": {
+                        "description": "How many there are.",
+                        "format": "uint32",
+                        "minimum": 0,
+                        "type": "integer",
+                    },
+                },
+                "required": ["commits", "total"],
+                "type": "object",
+            },
+            "TrendPoint": {
+                "additionalProperties": False,
+                "description": "One point of a row's trend.",
+                "properties": {
+                    "at": {"description": "Its time.", "format": "date-time", "type": "string"},
+                    "step": {
+                        "description": "The index of its step in the newest stretch; `None` before a baseline.",
+                        "format": "uint",
+                        "minimum": 0,
+                        "type": ["integer", "null"],
+                    },
+                    "value": {"description": "Its figure.", "format": "double", "type": "number"},
+                },
+                "required": ["at", "value"],
+                "type": "object",
+            },
+            "Unconfirmed": {
+                "additionalProperties": False,
+                "description": "A new result outside its expected range that later ones have not confirmed. Filled in by\na later part; `None` here.",
+                "properties": {
+                    "later": {
+                        "$ref": "#/$defs/Level",
+                        "description": "The level of the results after it.",
+                    },
+                    "measured_at": {
+                        "description": "Its time.",
+                        "format": "date-time",
+                        "type": "string",
+                    },
+                    "value": {"description": "The figure.", "format": "double", "type": "number"},
+                },
+                "required": ["value", "measured_at", "later"],
+                "type": "object",
+            },
+            "Window": {
+                "additionalProperties": False,
+                "description": "What a row shows, sends and counts: `since` to `until`, both included. It never limits\nwhat is analysed.",
+                "properties": {
+                    "since": {"description": "Its start.", "format": "date-time", "type": "string"},
+                    "until": {"description": "Its end.", "format": "date-time", "type": "string"},
+                },
+                "required": ["since", "until"],
+                "type": "object",
+            },
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": False,
+        "description": "The `history-budget` document: one budget's whole story over the analysed history.",
+        "properties": {
+            "analysis": {
+                "$ref": "#/$defs/Analysis",
+                "description": "The settings it is judged by.",
+            },
+            "left_out": {
+                "anyOf": [{"$ref": "#/$defs/BudgetLeftOut"}, {"type": "null"}],
+                "description": "What the compact file no longer holds of it; absent where its repository's file left\nnothing out.",
+            },
+            "limit_known_from": {
+                "anyOf": [{"$ref": "#/$defs/Commit"}, {"type": "null"}],
+                "description": "Where its limit is known from, when a regression opened at its stretch's first run.",
+            },
+            "limits": {
+                "description": "Its limits, oldest first: the first held, then each change.",
+                "items": {"$ref": "#/$defs/BudgetLimit"},
+                "type": "array",
+            },
+            "points": {
+                "description": "Its measurements inside the window, oldest first.",
+                "items": {"$ref": "#/$defs/BudgetPoint"},
+                "type": "array",
+            },
+            "regressions": {
+                "description": "Its regressions, oldest first, each followed to its end.",
+                "items": {"$ref": "#/$defs/Regression"},
+                "type": "array",
+            },
+            "row": {"$ref": "#/$defs/BudgetRow", "description": "Its row."},
+            "schema_version": {"const": 1, "description": "Always `1`.", "type": "integer"},
+            "steps": {
+                "description": "Its baseline steps, oldest first, every one, also a shift that settled under the\nsmallest size.",
+                "items": {"$ref": "#/$defs/BudgetStep"},
+                "type": "array",
+            },
+            "stretches": {
+                "description": "Its stretches, oldest first.",
+                "items": {"$ref": "#/$defs/BudgetStretch"},
+                "type": "array",
+            },
+            "unmeasured_commits": {
+                "description": "The base commits inside the window since its first measurement with no value of it.",
+                "items": {"$ref": "#/$defs/Commit"},
+                "type": "array",
+            },
+            "window": {
+                "$ref": "#/$defs/Window",
+                "description": "What its row shows, and the points it holds.",
+            },
+        },
+        "required": [
+            "schema_version",
+            "window",
+            "analysis",
+            "row",
+            "points",
+            "steps",
+            "stretches",
+            "regressions",
+            "limits",
+            "unmeasured_commits",
+        ],
+        "title": "history-budget",
+        "type": "object",
+    },
+    "history-shifts": {
+        "$defs": {
+            "Analysis": {
+                "additionalProperties": False,
+                "dependentSchemas": {
+                    "confidence": {
+                        "properties": {
+                            "confidence": {
+                                "properties": {
+                                    "value": {
+                                        "exclusiveMaximum": 1,
+                                        "exclusiveMinimum": 0,
+                                        "type": "number",
+                                    }
+                                },
+                                "type": "object",
+                            }
+                        },
+                        "type": "object",
+                    },
+                    "min_measurements": {
+                        "properties": {
+                            "min_measurements": {
+                                "properties": {
+                                    "value": {
+                                        "maximum": 4294967295,
+                                        "minimum": 2,
+                                        "type": "integer",
+                                    }
+                                },
+                                "type": "object",
+                            }
+                        },
+                        "type": "object",
+                    },
+                    "min_measurements_after": {
+                        "properties": {
+                            "min_measurements_after": {
+                                "properties": {
+                                    "value": {
+                                        "maximum": 4294967295,
+                                        "minimum": 2,
+                                        "type": "integer",
+                                    }
+                                },
+                                "type": "object",
+                            }
+                        },
+                        "type": "object",
+                    },
+                    "min_noise_ratio": {
+                        "properties": {
+                            "min_noise_ratio": {
+                                "properties": {"value": {"exclusiveMinimum": 0, "type": "number"}},
+                                "type": "object",
+                            }
+                        },
+                        "type": "object",
+                    },
+                    "noise_floor_percent": {
+                        "properties": {
+                            "noise_floor_percent": {
+                                "properties": {"value": {"exclusiveMinimum": 0, "type": "number"}},
+                                "type": "object",
+                            }
+                        },
+                        "type": "object",
+                    },
+                },
+                "description": "The `analysis` section, resolved: the numbers history is judged by. Read back only with\nevery value in its key's range.",
+                "properties": {
+                    "confidence": {
+                        "$ref": "#/$defs/Setting",
+                        "description": "The confidence of the expected range; between 0 and 1. Moves no rank.",
+                    },
+                    "min_measurements": {
+                        "$ref": "#/$defs/CountSetting",
+                        "description": "Distinct measurements before a budget has a baseline; at least 2. Can move a rank,\nby where a step is found.",
+                    },
+                    "min_measurements_after": {
+                        "$ref": "#/$defs/CountSetting",
+                        "description": "Distinct measurements on the new side of a shift; at least 2. Can move a rank, by\nwhere a step is found.",
+                    },
+                    "min_noise_ratio": {
+                        "$ref": "#/$defs/Setting",
+                        "description": "The smallest shift, in multiples of noise; above 0. Can move a rank, by where a step\nis found.",
+                    },
+                    "noise_floor_percent": {
+                        "$ref": "#/$defs/Setting",
+                        "description": "The least noise, as a percentage of the mean; above 0. Can move a rank: it divides\nthe change of a budget at the floor.",
+                    },
+                },
+                "required": [
+                    "min_noise_ratio",
+                    "confidence",
+                    "min_measurements",
+                    "min_measurements_after",
+                    "noise_floor_percent",
+                ],
+                "type": "object",
+            },
+            "BudgetState": {
+                "description": "A budget's one state. Only [`BudgetState::Worse`] asks for attention.",
+                "oneOf": [
+                    {
+                        "const": "worse",
+                        "description": "A regression is open, whatever its age.",
+                        "type": "string",
+                    },
+                    {
+                        "const": "fixed",
+                        "description": "Its latest regression was fixed inside the window.",
+                        "type": "string",
+                    },
+                    {
+                        "const": "accepted",
+                        "description": "Its latest regression was accepted inside the window.",
+                        "type": "string",
+                    },
+                    {
+                        "const": "better",
+                        "description": "Its change inside the window is an improvement.",
+                        "type": "string",
+                    },
+                    {"const": "normal", "description": "Anything else.", "type": "string"},
+                    {
+                        "const": "learning",
+                        "description": "Too few measurements for a baseline, or statistics past the finite range.",
+                        "type": "string",
+                    },
+                    {
+                        "const": "unmeasured",
+                        "description": "No result in the analysed history.",
+                        "type": "string",
+                    },
+                ],
+            },
+            "Commit": {
+                "additionalProperties": False,
+                "description": "A commit of the base branch, as its version control system describes it.",
+                "properties": {
+                    "author": {"description": "Who wrote it.", "type": "string"},
+                    "committed_at": {
+                        "description": "When it was committed.",
+                        "format": "date-time",
+                        "type": "string",
+                    },
+                    "sha": {"description": "Its full hash.", "type": "string"},
+                    "summary": {"description": "The first line of its message.", "type": "string"},
+                    "url": {
+                        "description": "Where its host shows it, when it has one.",
+                        "type": ["string", "null"],
+                    },
+                },
+                "required": ["sha", "summary", "author", "committed_at"],
+                "type": "object",
+            },
+            "CountSetting": {
+                "additionalProperties": False,
+                "description": "A resolved count: its value, its layer, and what stated it, as a `Setting` holds them.",
+                "not": {
+                    "anyOf": [
+                        {
+                            "properties": {
+                                "layer": {"const": "default"},
+                                "name": {"type": "string"},
+                            },
+                            "required": ["layer", "name"],
+                            "type": "object",
+                        },
+                        {
+                            "not": {
+                                "properties": {"name": {"minLength": 1, "type": "string"}},
+                                "required": ["name"],
+                                "type": "object",
+                            },
+                            "properties": {"layer": {"not": {"const": "default"}}},
+                            "required": ["layer"],
+                            "type": "object",
+                        },
+                    ]
+                },
+                "properties": {
+                    "layer": {"$ref": "#/$defs/Layer", "description": "The layer it came from."},
+                    "name": {
+                        "description": "The flag's path, the variable or the file's name, never a directory; absent for a\ndefault.",
+                        "type": ["string", "null"],
+                    },
+                    "value": {
+                        "description": "The value in force.",
+                        "format": "uint32",
+                        "minimum": 0,
+                        "type": "integer",
+                    },
+                },
+                "required": ["value", "layer"],
+                "type": "object",
+            },
+            "Layer": {
+                "description": "Where a setting's value came from.",
+                "oneOf": [
+                    {"const": "flag", "description": "`--set PATH=VALUE`.", "type": "string"},
+                    {
+                        "const": "environment",
+                        "description": "An `ONEBUDGETSPEC_` variable.",
+                        "type": "string",
+                    },
+                    {
+                        "const": "project",
+                        "description": "The project file, or the file `--config` or `ONEBUDGETSPEC_CONFIG` names.",
+                        "type": "string",
+                    },
+                    {"const": "user", "description": "The user file.", "type": "string"},
+                    {"const": "default", "description": "No layer stated it.", "type": "string"},
+                ],
+            },
+            "Setting": {
+                "additionalProperties": False,
+                "description": "A resolved number: its value, its layer, and the flag's path, the variable or the file's\nname that stated it.",
+                "not": {
+                    "anyOf": [
+                        {
+                            "properties": {
+                                "layer": {"const": "default"},
+                                "name": {"type": "string"},
+                            },
+                            "required": ["layer", "name"],
+                            "type": "object",
+                        },
+                        {
+                            "not": {
+                                "properties": {"name": {"minLength": 1, "type": "string"}},
+                                "required": ["name"],
+                                "type": "object",
+                            },
+                            "properties": {"layer": {"not": {"const": "default"}}},
+                            "required": ["layer"],
+                            "type": "object",
+                        },
+                    ]
+                },
+                "properties": {
+                    "layer": {"$ref": "#/$defs/Layer", "description": "The layer it came from."},
+                    "name": {
+                        "description": "The flag's path, the variable or the file's name, never a directory; absent for a\ndefault.",
+                        "type": ["string", "null"],
+                    },
+                    "value": {
+                        "description": "The value in force.",
+                        "format": "double",
+                        "type": "number",
+                    },
+                },
+                "required": ["value", "layer"],
+                "type": "object",
+            },
+            "Shift": {
+                "additionalProperties": False,
+                "description": "One substantial lasting shift or gradual move.",
+                "properties": {
+                    "at": {
+                        "description": "When it began.",
+                        "format": "date-time",
+                        "type": "string",
+                    },
+                    "commit": {
+                        "anyOf": [{"$ref": "#/$defs/Commit"}, {"type": "null"}],
+                        "description": "The commit suspected of it, where one is named: never for a gradual move or a budget\nthat is not commit related.",
+                    },
+                    "file": {"description": "The budgets file.", "type": "string"},
+                    "gradual": {"description": "Whether it is a gradual move.", "type": "boolean"},
+                    "id": {"description": "The budget's id.", "type": "string"},
+                    "noise_ratio": {
+                        "description": "Its size in multiples of the noise before it.",
+                        "format": "double",
+                        "type": "number",
+                    },
+                    "state": {
+                        "$ref": "#/$defs/BudgetState",
+                        "description": "What became of it: `worse` while the regression it opened is open, `fixed` or\n`accepted` once that closed so, `better` for an improvement, else `normal`.",
+                    },
+                    "unit": {"description": "The repository.", "type": "string"},
+                },
+                "required": ["unit", "file", "id", "at", "gradual", "state", "noise_ratio"],
+                "type": "object",
+            },
+            "ShiftsUnit": {
+                "additionalProperties": False,
+                "description": "The settings of one repository a list of shifts was found under.",
+                "properties": {
+                    "analysis": {
+                        "$ref": "#/$defs/Analysis",
+                        "description": "The settings it is judged by.",
+                    },
+                    "unit": {"description": "The repository.", "type": "string"},
+                },
+                "required": ["unit", "analysis"],
+                "type": "object",
+            },
+            "Window": {
+                "additionalProperties": False,
+                "description": "What a row shows, sends and counts: `since` to `until`, both included. It never limits\nwhat is analysed.",
+                "properties": {
+                    "since": {"description": "Its start.", "format": "date-time", "type": "string"},
+                    "until": {"description": "Its end.", "format": "date-time", "type": "string"},
+                },
+                "required": ["since", "until"],
+                "type": "object",
+            },
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": False,
+        "description": "The `history-shifts` document: every substantial shift that began inside the window.",
+        "properties": {
+            "schema_version": {"const": 1, "description": "Always `1`.", "type": "integer"},
+            "shifts": {
+                "description": "The shifts, largest first.",
+                "items": {"$ref": "#/$defs/Shift"},
+                "type": "array",
+            },
+            "units": {
+                "description": "Each repository asked about, and its settings.",
+                "items": {"$ref": "#/$defs/ShiftsUnit"},
+                "type": "array",
+            },
+            "window": {"$ref": "#/$defs/Window", "description": "What it holds."},
+        },
+        "required": ["schema_version", "window", "units", "shifts"],
+        "title": "history-shifts",
+        "type": "object",
+    },
+    "history-change": {
+        "$defs": {
+            "Analysis": {
+                "additionalProperties": False,
+                "dependentSchemas": {
+                    "confidence": {
+                        "properties": {
+                            "confidence": {
+                                "properties": {
+                                    "value": {
+                                        "exclusiveMaximum": 1,
+                                        "exclusiveMinimum": 0,
+                                        "type": "number",
+                                    }
+                                },
+                                "type": "object",
+                            }
+                        },
+                        "type": "object",
+                    },
+                    "min_measurements": {
+                        "properties": {
+                            "min_measurements": {
+                                "properties": {
+                                    "value": {
+                                        "maximum": 4294967295,
+                                        "minimum": 2,
+                                        "type": "integer",
+                                    }
+                                },
+                                "type": "object",
+                            }
+                        },
+                        "type": "object",
+                    },
+                    "min_measurements_after": {
+                        "properties": {
+                            "min_measurements_after": {
+                                "properties": {
+                                    "value": {
+                                        "maximum": 4294967295,
+                                        "minimum": 2,
+                                        "type": "integer",
+                                    }
+                                },
+                                "type": "object",
+                            }
+                        },
+                        "type": "object",
+                    },
+                    "min_noise_ratio": {
+                        "properties": {
+                            "min_noise_ratio": {
+                                "properties": {"value": {"exclusiveMinimum": 0, "type": "number"}},
+                                "type": "object",
+                            }
+                        },
+                        "type": "object",
+                    },
+                    "noise_floor_percent": {
+                        "properties": {
+                            "noise_floor_percent": {
+                                "properties": {"value": {"exclusiveMinimum": 0, "type": "number"}},
+                                "type": "object",
+                            }
+                        },
+                        "type": "object",
+                    },
+                },
+                "description": "The `analysis` section, resolved: the numbers history is judged by. Read back only with\nevery value in its key's range.",
+                "properties": {
+                    "confidence": {
+                        "$ref": "#/$defs/Setting",
+                        "description": "The confidence of the expected range; between 0 and 1. Moves no rank.",
+                    },
+                    "min_measurements": {
+                        "$ref": "#/$defs/CountSetting",
+                        "description": "Distinct measurements before a budget has a baseline; at least 2. Can move a rank,\nby where a step is found.",
+                    },
+                    "min_measurements_after": {
+                        "$ref": "#/$defs/CountSetting",
+                        "description": "Distinct measurements on the new side of a shift; at least 2. Can move a rank, by\nwhere a step is found.",
+                    },
+                    "min_noise_ratio": {
+                        "$ref": "#/$defs/Setting",
+                        "description": "The smallest shift, in multiples of noise; above 0. Can move a rank, by where a step\nis found.",
+                    },
+                    "noise_floor_percent": {
+                        "$ref": "#/$defs/Setting",
+                        "description": "The least noise, as a percentage of the mean; above 0. Can move a rank: it divides\nthe change of a budget at the floor.",
+                    },
+                },
+                "required": [
+                    "min_noise_ratio",
+                    "confidence",
+                    "min_measurements",
+                    "min_measurements_after",
+                    "noise_floor_percent",
+                ],
+                "type": "object",
+            },
+            "BudgetRow": {
+                "additionalProperties": False,
+                "description": "One budget's row: one state and the one change it shows.",
+                "properties": {
+                    "baseline": {
+                        "anyOf": [{"$ref": "#/$defs/Step"}, {"type": "null"}],
+                        "description": "The newest step.",
+                    },
+                    "change": {
+                        "anyOf": [{"$ref": "#/$defs/Change"}, {"type": "null"}],
+                        "description": "The one change it shows: its open regression's, else the largest substantial change\nthat began inside the window, the newest on a tie.",
+                    },
+                    "commit_related": {
+                        "description": "Whether commits cause its figure.",
+                        "type": "boolean",
+                    },
+                    "current": {
+                        "description": "Its latest figure inside the window, else its latest.",
+                        "format": "double",
+                        "type": ["number", "null"],
+                    },
+                    "description": {"description": "Its description.", "type": ["string", "null"]},
+                    "direction": {"$ref": "#/$defs/Direction", "description": "Its direction."},
+                    "file": {"description": "Its budgets file.", "type": "string"},
+                    "id": {"description": "Its id.", "type": "string"},
+                    "labels": {
+                        "description": "Its labels.",
+                        "items": {"type": "string"},
+                        "type": "array",
+                    },
+                    "limit": {"description": "Its limit.", "format": "double", "type": "number"},
+                    "link": {
+                        "anyOf": [{"$ref": "#/$defs/Link"}, {"type": "null"}],
+                        "description": "Its own link.",
+                    },
+                    "measure_unit": {"description": "The unit of its figure.", "type": "string"},
+                    "measured_at": {
+                        "description": "The time of `current`.",
+                        "format": "date-time",
+                        "type": ["string", "null"],
+                    },
+                    "over_limit": {
+                        "description": "Whether `current` is over its limit.",
+                        "type": ["boolean", "null"],
+                    },
+                    "path": {
+                        "description": "The folder segments of its budgets file.",
+                        "items": {"type": "string"},
+                        "type": "array",
+                    },
+                    "position": {
+                        "description": "`current` from the baseline in signed multiples of its noise, positive meaning worse\nwhatever the unit or direction.",
+                        "format": "double",
+                        "type": ["number", "null"],
+                    },
+                    "previous": {
+                        "anyOf": [{"$ref": "#/$defs/Step"}, {"type": "null"}],
+                        "description": "The step before it.",
+                    },
+                    "reason": {
+                        "description": "Why, for one learning or unmeasured.",
+                        "type": ["string", "null"],
+                    },
+                    "regression": {
+                        "anyOf": [{"$ref": "#/$defs/Regression"}, {"type": "null"}],
+                        "description": "Its open regression, or the one fixed or accepted inside the window that gives its\nstate.",
+                    },
+                    "remeasured": {
+                        "anyOf": [{"$ref": "#/$defs/Remeasured"}, {"type": "null"}],
+                        "description": "The newest change of what it measures in the analysed history, whatever the window.",
+                    },
+                    "removed": {
+                        "anyOf": [{"$ref": "#/$defs/Removed"}, {"type": "null"}],
+                        "description": "Where it was removed, for a budget asked about by file and id.",
+                    },
+                    "result_link": {
+                        "anyOf": [{"$ref": "#/$defs/Link"}, {"type": "null"}],
+                        "description": "`current`'s own link.",
+                    },
+                    "samples": {
+                        "anyOf": [{"$ref": "#/$defs/SampleRange"}, {"type": "null"}],
+                        "description": "`current`'s samples.",
+                    },
+                    "state": {"$ref": "#/$defs/BudgetState", "description": "Its state."},
+                    "suspects": {
+                        "anyOf": [{"$ref": "#/$defs/Suspects"}, {"type": "null"}],
+                        "description": "The commits suspected of `change`; `None` for a budget that is not commit related.",
+                    },
+                    "trend": {
+                        "description": "Its figures inside the window and the newest stretch, at most [`TREND_POINTS`].",
+                        "items": {"$ref": "#/$defs/TrendPoint"},
+                        "type": "array",
+                    },
+                    "unconfirmed": {
+                        "anyOf": [{"$ref": "#/$defs/Unconfirmed"}, {"type": "null"}],
+                        "description": "Filled in by a later part; `None` here.",
+                    },
+                    "unit": {
+                        "description": "What it is a budget of, such as its repository: the first tie-break of the rank.",
+                        "type": "string",
+                    },
+                },
+                "required": [
+                    "unit",
+                    "file",
+                    "id",
+                    "path",
+                    "labels",
+                    "measure_unit",
+                    "direction",
+                    "limit",
+                    "state",
+                    "commit_related",
+                    "trend",
+                ],
+                "type": "object",
+            },
+            "BudgetState": {
+                "description": "A budget's one state. Only [`BudgetState::Worse`] asks for attention.",
+                "oneOf": [
+                    {
+                        "const": "worse",
+                        "description": "A regression is open, whatever its age.",
+                        "type": "string",
+                    },
+                    {
+                        "const": "fixed",
+                        "description": "Its latest regression was fixed inside the window.",
+                        "type": "string",
+                    },
+                    {
+                        "const": "accepted",
+                        "description": "Its latest regression was accepted inside the window.",
+                        "type": "string",
+                    },
+                    {
+                        "const": "better",
+                        "description": "Its change inside the window is an improvement.",
+                        "type": "string",
+                    },
+                    {"const": "normal", "description": "Anything else.", "type": "string"},
+                    {
+                        "const": "learning",
+                        "description": "Too few measurements for a baseline, or statistics past the finite range.",
+                        "type": "string",
+                    },
+                    {
+                        "const": "unmeasured",
+                        "description": "No result in the analysed history.",
+                        "type": "string",
+                    },
+                ],
+            },
+            "Change": {
+                "additionalProperties": False,
+                "description": "A substantial change.",
+                "properties": {
+                    "amount": {
+                        "description": "The signed move, in the budget's unit.",
+                        "format": "double",
+                        "type": "number",
+                    },
+                    "began_at": {
+                        "description": "The time of the first measurement at the new level.",
+                        "format": "date-time",
+                        "type": "string",
+                    },
+                    "from_zero": {
+                        "description": "Whether the earlier level was exactly 0 with no spread.",
+                        "type": "boolean",
+                    },
+                    "kind": {"$ref": "#/$defs/ChangeKind", "description": "What kind of change."},
+                    "noise_ratio": {
+                        "description": "The move in multiples of the earlier level's noise, at most [`LARGEST_RATIO`].",
+                        "format": "double",
+                        "type": "number",
+                    },
+                    "percent": {
+                        "description": "The move as a percentage of the level it left; `None` from 0 or past the finite\nrange.",
+                        "format": "double",
+                        "type": ["number", "null"],
+                    },
+                },
+                "required": ["amount", "noise_ratio", "kind", "began_at", "from_zero"],
+                "type": "object",
+            },
+            "ChangeKind": {
+                "description": "What kind of change.",
+                "oneOf": [
+                    {
+                        "const": "shift",
+                        "description": "A lasting shift between two steps.",
+                        "type": "string",
+                    },
+                    {
+                        "const": "gradual",
+                        "description": "A gradual move no single commit explains.",
+                        "type": "string",
+                    },
+                    {
+                        "const": "result",
+                        "description": "One new result outside the expected range.",
+                        "type": "string",
+                    },
+                ],
+            },
+            "ChangeState": {
+                "description": "Whether a change has a result to judge.",
+                "oneOf": [
+                    {
+                        "const": "measured",
+                        "description": "Its result holds a value for at least one budget.",
+                        "type": "string",
+                    },
+                    {
+                        "const": "pending",
+                        "description": "No result exists yet for the head it was asked about.",
+                        "type": "string",
+                    },
+                    {
+                        "const": "unmeasured",
+                        "description": "Its result holds no value for any budget.",
+                        "type": "string",
+                    },
+                    {
+                        "const": "unavailable",
+                        "description": "Its result, or the commit it was asked about, cannot be judged; `reason` says why.",
+                        "type": "string",
+                    },
+                ],
+            },
+            "Commit": {
+                "additionalProperties": False,
+                "description": "A commit of the base branch, as its version control system describes it.",
+                "properties": {
+                    "author": {"description": "Who wrote it.", "type": "string"},
+                    "committed_at": {
+                        "description": "When it was committed.",
+                        "format": "date-time",
+                        "type": "string",
+                    },
+                    "sha": {"description": "Its full hash.", "type": "string"},
+                    "summary": {"description": "The first line of its message.", "type": "string"},
+                    "url": {
+                        "description": "Where its host shows it, when it has one.",
+                        "type": ["string", "null"],
+                    },
+                },
+                "required": ["sha", "summary", "author", "committed_at"],
+                "type": "object",
+            },
+            "CountSetting": {
+                "additionalProperties": False,
+                "description": "A resolved count: its value, its layer, and what stated it, as a `Setting` holds them.",
+                "not": {
+                    "anyOf": [
+                        {
+                            "properties": {
+                                "layer": {"const": "default"},
+                                "name": {"type": "string"},
+                            },
+                            "required": ["layer", "name"],
+                            "type": "object",
+                        },
+                        {
+                            "not": {
+                                "properties": {"name": {"minLength": 1, "type": "string"}},
+                                "required": ["name"],
+                                "type": "object",
+                            },
+                            "properties": {"layer": {"not": {"const": "default"}}},
+                            "required": ["layer"],
+                            "type": "object",
+                        },
+                    ]
+                },
+                "properties": {
+                    "layer": {"$ref": "#/$defs/Layer", "description": "The layer it came from."},
+                    "name": {
+                        "description": "The flag's path, the variable or the file's name, never a directory; absent for a\ndefault.",
+                        "type": ["string", "null"],
+                    },
+                    "value": {
+                        "description": "The value in force.",
+                        "format": "uint32",
+                        "minimum": 0,
+                        "type": "integer",
+                    },
+                },
+                "required": ["value", "layer"],
+                "type": "object",
+            },
+            "Direction": {
+                "description": "Which side of the threshold is within.",
+                "oneOf": [
+                    {
+                        "const": "max",
+                        "description": "Within when `actual <= threshold`.",
+                        "type": "string",
+                    },
+                    {
+                        "const": "min",
+                        "description": "Within when `actual >= threshold`.",
+                        "type": "string",
+                    },
+                ],
+            },
+            "Layer": {
+                "description": "Where a setting's value came from.",
+                "oneOf": [
+                    {"const": "flag", "description": "`--set PATH=VALUE`.", "type": "string"},
+                    {
+                        "const": "environment",
+                        "description": "An `ONEBUDGETSPEC_` variable.",
+                        "type": "string",
+                    },
+                    {
+                        "const": "project",
+                        "description": "The project file, or the file `--config` or `ONEBUDGETSPEC_CONFIG` names.",
+                        "type": "string",
+                    },
+                    {"const": "user", "description": "The user file.", "type": "string"},
+                    {"const": "default", "description": "No layer stated it.", "type": "string"},
+                ],
+            },
+            "Level": {
+                "additionalProperties": False,
+                "description": "The normal level a regression is held against.",
+                "properties": {
+                    "mean": {
+                        "description": "Its step's mean.",
+                        "format": "double",
+                        "type": "number",
+                    },
+                    "measurements": {
+                        "description": "Its step's distinct measurements.",
+                        "format": "uint32",
+                        "minimum": 0,
+                        "type": "integer",
+                    },
+                    "noise": {
+                        "description": "Its step's noise.",
+                        "format": "double",
+                        "type": "number",
+                    },
+                },
+                "required": ["mean", "noise", "measurements"],
+                "type": "object",
+            },
+            "LimitChange": {
+                "additionalProperties": False,
+                "description": "The limit a regression was accepted under: the one before and the loosened one.",
+                "properties": {
+                    "from": {
+                        "description": "The limit before.",
+                        "format": "double",
+                        "type": "number",
+                    },
+                    "to": {
+                        "description": "The loosened limit.",
+                        "format": "double",
+                        "type": "number",
+                    },
+                },
+                "required": ["from", "to"],
+                "type": "object",
+            },
+            "Link": {
+                "additionalProperties": False,
+                "description": "Something to open other than the commit and time, such as a dashboard: an http or https `url` and a short `label`.",
+                "properties": {
+                    "label": {
+                        "description": "What the link is shown as, at most 40 characters.",
+                        "maxLength": 40,
+                        "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*[^\\s\\u0000-\\u001F\\u007F-\\u009F][^\\u0000-\\u001F\\u007F-\\u009F]*$",
+                        "type": "string",
+                    },
+                    "url": {
+                        "description": "An http or https address, at most 2,048 characters.",
+                        "maxLength": 2048,
+                        "pattern": "^[Hh][Tt][Tt][Pp][Ss]?://(?:[^/?#@\\s\\u0000-\\u001F\\u007F-\\u009F]*@)?(?:\\[[^\\[\\]/?#@\\s\\u0000-\\u001F\\u007F-\\u009F]+\\]|[^\\[\\]/?#@:\\s\\u0000-\\u001F\\u007F-\\u009F]+)(?::[0-9]*)?(?:[/?#][^\\s\\u0000-\\u001F\\u007F-\\u009F]*)?$",
+                        "type": "string",
+                    },
+                },
+                "required": ["url", "label"],
+                "type": "object",
+            },
+            "MeasuredAs": {
+                "additionalProperties": False,
+                "description": "What a budget measured before a change.",
+                "properties": {
+                    "direction": {"$ref": "#/$defs/Direction", "description": "Its direction."},
+                    "measure_unit": {"description": "Its unit.", "type": "string"},
+                },
+                "required": ["measure_unit", "direction"],
+                "type": "object",
+            },
+            "Noise": {
+                "description": "How a step's noise was found.",
+                "oneOf": [
+                    {
+                        "const": "measured",
+                        "description": "The deviation of its distinct measurements.",
+                        "type": "string",
+                    },
+                    {
+                        "const": "floor",
+                        "description": "The floor, `noise_floor_percent` of its absolute mean, which was larger.",
+                        "type": "string",
+                    },
+                    {
+                        "const": "zero",
+                        "description": "Its mean is exactly 0 with no spread, so there is no floor to take.",
+                        "type": "string",
+                    },
+                ],
+            },
+            "Regression": {
+                "additionalProperties": False,
+                "description": "A regression: a time its budget was worse than its normal level by a substantial\nchange, followed to its end.",
+                "properties": {
+                    "amount": {
+                        "description": "Its signed size, in the budget's unit.",
+                        "format": "double",
+                        "type": "number",
+                    },
+                    "closed_at": {
+                        "description": "When it closed; `None` while open.",
+                        "format": "date-time",
+                        "type": ["string", "null"],
+                    },
+                    "closed_by": {
+                        "anyOf": [{"$ref": "#/$defs/Suspects"}, {"type": "null"}],
+                        "description": "What closed it: the step that fixed it, the commits that loosened its limit, or the\ncommits that changed what is measured. A fix names none for a budget that is not\ncommit related.",
+                    },
+                    "gradual": {
+                        "description": "Whether no one step explains it: a gradual move, or worsening steps each too small\nto count alone.",
+                        "type": "boolean",
+                    },
+                    "limit": {
+                        "anyOf": [{"$ref": "#/$defs/LimitChange"}, {"type": "null"}],
+                        "description": "The limits it was accepted under.",
+                    },
+                    "noise_ratio": {
+                        "description": "Its size in multiples of the normal level's noise, at most\n[`LARGEST_RATIO`](super::LARGEST_RATIO).",
+                        "format": "double",
+                        "type": "number",
+                    },
+                    "normal": {
+                        "$ref": "#/$defs/Level",
+                        "description": "The normal level it is held against.",
+                    },
+                    "opened_at": {
+                        "description": "When it began: the commit time of its first commit, or, for a budget that is not\ncommit related, the time of its first measurement.",
+                        "format": "date-time",
+                        "type": "string",
+                    },
+                    "percent": {
+                        "description": "Its size as a percentage of the normal level; `None` from 0 or past the finite range.",
+                        "format": "double",
+                        "type": ["number", "null"],
+                    },
+                    "saved_steps": {
+                        "description": "Whether it opened before the oldest saved run while the reader's settings differ;\nfilled in by a later part, `None` here.",
+                        "type": ["boolean", "null"],
+                    },
+                    "state": {"$ref": "#/$defs/RegressionState", "description": "Where it stands."},
+                    "suspects": {
+                        "anyOf": [{"$ref": "#/$defs/Suspects"}, {"type": "null"}],
+                        "description": "The commits suspected of opening it, or a gradual one's span; `None` for a budget\nthat is not commit related.",
+                    },
+                },
+                "required": ["state", "opened_at", "gradual", "normal", "noise_ratio", "amount"],
+                "type": "object",
+            },
+            "RegressionState": {
+                "description": "Where a regression stands.",
+                "oneOf": [
+                    {
+                        "const": "open",
+                        "description": "Still worse than its normal level: the one state that asks for attention.",
+                        "type": "string",
+                    },
+                    {
+                        "const": "fixed",
+                        "description": "A later step came back within reach of the normal level.",
+                        "type": "string",
+                    },
+                    {
+                        "const": "accepted",
+                        "description": "The limit was loosened to take it in, with the baseline within the new limit.",
+                        "type": "string",
+                    },
+                    {
+                        "const": "measured_differently",
+                        "description": "What is measured changed while it was open, so nothing can be compared with it.",
+                        "type": "string",
+                    },
+                ],
+            },
+            "Remeasure": {
+                "description": "What a change of what is measured changed.",
+                "oneOf": [
+                    {"const": "unit", "description": "The unit.", "type": "string"},
+                    {"const": "direction", "description": "The direction.", "type": "string"},
+                    {"const": "measure", "description": "The way of measuring.", "type": "string"},
+                    {"const": "command", "description": "The command.", "type": "string"},
+                ],
+            },
+            "Remeasured": {
+                "additionalProperties": False,
+                "description": "A change of what a budget measures, which begins a stretch.",
+                "properties": {
+                    "at": {
+                        "description": "When: the commit time of the first run that measures the new way.",
+                        "format": "date-time",
+                        "type": "string",
+                    },
+                    "changed": {
+                        "description": "What changed.",
+                        "items": {"$ref": "#/$defs/Remeasure"},
+                        "type": "array",
+                    },
+                    "commits": {
+                        "anyOf": [{"$ref": "#/$defs/Suspects"}, {"type": "null"}],
+                        "description": "The commits that changed it; `None` for a change not yet landed.",
+                    },
+                    "from": {
+                        "$ref": "#/$defs/MeasuredAs",
+                        "description": "What it measured before.",
+                    },
+                    "regression": {
+                        "anyOf": [{"$ref": "#/$defs/Regression"}, {"type": "null"}],
+                        "description": "The regression that was open then, which it closed.",
+                    },
+                },
+                "required": ["at", "changed", "from"],
+                "type": "object",
+            },
+            "Removed": {
+                "additionalProperties": False,
+                "description": "Where the newest base run no longer declares a budget.",
+                "properties": {
+                    "at": {
+                        "description": "The commit time of the first commit that no longer declares it.",
+                        "format": "date-time",
+                        "type": "string",
+                    },
+                    "commits": {
+                        "$ref": "#/$defs/Suspects",
+                        "description": "The commits since the last run that declared it, up to that one.",
+                    },
+                },
+                "required": ["at", "commits"],
+                "type": "object",
+            },
+            "RemovedBudget": {
+                "additionalProperties": False,
+                "description": "A budget the base declared with a regression open that the change's result does not\ndeclare, because the change removed, renamed or moved it.",
+                "properties": {
+                    "direction": {"$ref": "#/$defs/Direction", "description": "Its direction."},
+                    "file": {"description": "Its budgets file.", "type": "string"},
+                    "id": {"description": "Its id.", "type": "string"},
+                    "measure_unit": {"description": "The unit of its figure.", "type": "string"},
+                    "regression": {
+                        "$ref": "#/$defs/Regression",
+                        "description": "The regression open on the base.",
+                    },
+                },
+                "required": ["file", "id", "measure_unit", "direction", "regression"],
+                "type": "object",
+            },
+            "SampleRange": {
+                "additionalProperties": False,
+                "description": "The smallest and largest of a measurement's samples, and how many it took.",
+                "properties": {
+                    "count": {
+                        "description": "How many samples.",
+                        "format": "uint32",
+                        "minimum": 0,
+                        "type": "integer",
+                    },
+                    "high": {"description": "The largest.", "format": "double", "type": "number"},
+                    "low": {"description": "The smallest.", "format": "double", "type": "number"},
+                },
+                "required": ["count", "low", "high"],
+                "type": "object",
+            },
+            "Setting": {
+                "additionalProperties": False,
+                "description": "A resolved number: its value, its layer, and the flag's path, the variable or the file's\nname that stated it.",
+                "not": {
+                    "anyOf": [
+                        {
+                            "properties": {
+                                "layer": {"const": "default"},
+                                "name": {"type": "string"},
+                            },
+                            "required": ["layer", "name"],
+                            "type": "object",
+                        },
+                        {
+                            "not": {
+                                "properties": {"name": {"minLength": 1, "type": "string"}},
+                                "required": ["name"],
+                                "type": "object",
+                            },
+                            "properties": {"layer": {"not": {"const": "default"}}},
+                            "required": ["layer"],
+                            "type": "object",
+                        },
+                    ]
+                },
+                "properties": {
+                    "layer": {"$ref": "#/$defs/Layer", "description": "The layer it came from."},
+                    "name": {
+                        "description": "The flag's path, the variable or the file's name, never a directory; absent for a\ndefault.",
+                        "type": ["string", "null"],
+                    },
+                    "value": {
+                        "description": "The value in force.",
+                        "format": "double",
+                        "type": "number",
+                    },
+                },
+                "required": ["value", "layer"],
+                "type": "object",
+            },
+            "Span": {
+                "additionalProperties": False,
+                "description": "The first and last commit a gradual move covers.",
+                "properties": {
+                    "first": {
+                        "$ref": "#/$defs/Commit",
+                        "description": "The commit of its first distinct measurement.",
+                    },
+                    "last": {
+                        "$ref": "#/$defs/Commit",
+                        "description": "The commit of its last distinct measurement.",
+                    },
+                },
+                "required": ["first", "last"],
+                "type": "object",
+            },
+            "Step": {
+                "additionalProperties": False,
+                "description": "A baseline step.",
+                "properties": {
+                    "first": {
+                        "anyOf": [{"$ref": "#/$defs/Commit"}, {"type": "null"}],
+                        "description": "The commit of its first distinct measurement.",
+                    },
+                    "from": {
+                        "description": "The time of its first distinct measurement.",
+                        "format": "date-time",
+                        "type": "string",
+                    },
+                    "high": {
+                        "description": "Its expected range's upper end.",
+                        "format": "double",
+                        "type": "number",
+                    },
+                    "last": {
+                        "anyOf": [{"$ref": "#/$defs/Commit"}, {"type": "null"}],
+                        "description": "The commit of its last distinct measurement.",
+                    },
+                    "low": {
+                        "description": "Its expected range's lower end.",
+                        "format": "double",
+                        "type": "number",
+                    },
+                    "mean": {
+                        "description": "The mean of its distinct measurements.",
+                        "format": "double",
+                        "type": "number",
+                    },
+                    "measurements": {
+                        "description": "How many distinct measurements it holds.",
+                        "format": "uint32",
+                        "minimum": 0,
+                        "type": "integer",
+                    },
+                    "noise": {"$ref": "#/$defs/Noise", "description": "How its noise was found."},
+                    "sd": {
+                        "description": "Its noise: the deviation, or the floor where [`Step::noise`] says so.",
+                        "format": "double",
+                        "type": "number",
+                    },
+                    "to": {
+                        "description": "The time of its last distinct measurement.",
+                        "format": "date-time",
+                        "type": "string",
+                    },
+                },
+                "required": ["from", "to", "mean", "low", "high", "sd", "noise", "measurements"],
+                "type": "object",
+            },
+            "Suspects": {
+                "additionalProperties": False,
+                "description": "The commits a change, or a stretch's beginning, is suspected of.",
+                "properties": {
+                    "commits": {
+                        "description": "At most [`SUSPECTS_LISTED`] of them, the newest, oldest first: one named commit, or\nthe unmeasured commits since the last measurement and the one that measured it.",
+                        "items": {"$ref": "#/$defs/Commit"},
+                        "type": "array",
+                    },
+                    "span": {
+                        "anyOf": [{"$ref": "#/$defs/Span"}, {"type": "null"}],
+                        "description": "For a gradual move, which names none, the span it covers.",
+                    },
+                    "total": {
+                        "description": "How many there are.",
+                        "format": "uint32",
+                        "minimum": 0,
+                        "type": "integer",
+                    },
+                },
+                "required": ["commits", "total"],
+                "type": "object",
+            },
+            "Totals": {
+                "additionalProperties": False,
+                "description": "How many budgets are in each state, and over their limit.",
+                "properties": {
+                    "accepted": {
+                        "description": "Accepted.",
+                        "format": "uint32",
+                        "minimum": 0,
+                        "type": "integer",
+                    },
+                    "better": {
+                        "description": "Better.",
+                        "format": "uint32",
+                        "minimum": 0,
+                        "type": "integer",
+                    },
+                    "budgets": {
+                        "description": "Every budget.",
+                        "format": "uint32",
+                        "minimum": 0,
+                        "type": "integer",
+                    },
+                    "fixed": {
+                        "description": "Fixed.",
+                        "format": "uint32",
+                        "minimum": 0,
+                        "type": "integer",
+                    },
+                    "learning": {
+                        "description": "Learning.",
+                        "format": "uint32",
+                        "minimum": 0,
+                        "type": "integer",
+                    },
+                    "normal": {
+                        "description": "Normal.",
+                        "format": "uint32",
+                        "minimum": 0,
+                        "type": "integer",
+                    },
+                    "over_limit": {
+                        "description": "Over their limit now.",
+                        "format": "uint32",
+                        "minimum": 0,
+                        "type": "integer",
+                    },
+                    "unmeasured": {
+                        "description": "Unmeasured.",
+                        "format": "uint32",
+                        "minimum": 0,
+                        "type": "integer",
+                    },
+                    "worse": {
+                        "description": "Worse.",
+                        "format": "uint32",
+                        "minimum": 0,
+                        "type": "integer",
+                    },
+                },
+                "required": [
+                    "budgets",
+                    "worse",
+                    "fixed",
+                    "accepted",
+                    "better",
+                    "normal",
+                    "learning",
+                    "unmeasured",
+                    "over_limit",
+                ],
+                "type": "object",
+            },
+            "TrendPoint": {
+                "additionalProperties": False,
+                "description": "One point of a row's trend.",
+                "properties": {
+                    "at": {"description": "Its time.", "format": "date-time", "type": "string"},
+                    "step": {
+                        "description": "The index of its step in the newest stretch; `None` before a baseline.",
+                        "format": "uint",
+                        "minimum": 0,
+                        "type": ["integer", "null"],
+                    },
+                    "value": {"description": "Its figure.", "format": "double", "type": "number"},
+                },
+                "required": ["at", "value"],
+                "type": "object",
+            },
+            "Unconfirmed": {
+                "additionalProperties": False,
+                "description": "A new result outside its expected range that later ones have not confirmed. Filled in by\na later part; `None` here.",
+                "properties": {
+                    "later": {
+                        "$ref": "#/$defs/Level",
+                        "description": "The level of the results after it.",
+                    },
+                    "measured_at": {
+                        "description": "Its time.",
+                        "format": "date-time",
+                        "type": "string",
+                    },
+                    "value": {"description": "The figure.", "format": "double", "type": "number"},
+                },
+                "required": ["value", "measured_at", "later"],
+                "type": "object",
+            },
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": False,
+        "description": "The `history-change` document: one change's result judged against the base, and,\nafter it lands, followed.",
+        "properties": {
+            "analysis": {
+                "$ref": "#/$defs/Analysis",
+                "description": "The settings it was judged by.",
+            },
+            "commit": {
+                "anyOf": [{"$ref": "#/$defs/Commit"}, {"type": "null"}],
+                "description": "The base commit it landed as.",
+            },
+            "head": {
+                "description": "The head commit whose result is judged.",
+                "type": ["string", "null"],
+            },
+            "next_cursor": {
+                "description": "Where the next page starts; `None` on the last.",
+                "type": ["string", "null"],
+            },
+            "reason": {
+                "description": "Why, for a change unavailable or pending.",
+                "type": ["string", "null"],
+            },
+            "ref": {"description": "What the change is known by.", "type": "string"},
+            "removed": {
+                "description": "The budgets worse on the base that the change's result does not declare.",
+                "items": {"$ref": "#/$defs/RemovedBudget"},
+                "type": "array",
+            },
+            "rows": {
+                "description": "One row per budget the change's result declares, ranked.",
+                "items": {"$ref": "#/$defs/BudgetRow"},
+                "type": "array",
+            },
+            "state": {
+                "$ref": "#/$defs/ChangeState",
+                "description": "Whether it has a result to judge.",
+            },
+            "totals": {"$ref": "#/$defs/Totals", "description": "How many rows are in each state."},
+            "unit": {
+                "description": "What its budgets are of, such as its repository.",
+                "type": "string",
+            },
+        },
+        "required": ["analysis", "unit", "ref", "state", "totals", "rows", "removed"],
+        "title": "history-change",
+        "type": "object",
+    },
+    "history-index": {
+        "$defs": {
+            "Analysis": {
+                "additionalProperties": False,
+                "dependentSchemas": {
+                    "confidence": {
+                        "properties": {
+                            "confidence": {
+                                "properties": {
+                                    "value": {
+                                        "exclusiveMaximum": 1,
+                                        "exclusiveMinimum": 0,
+                                        "type": "number",
+                                    }
+                                },
+                                "type": "object",
+                            }
+                        },
+                        "type": "object",
+                    },
+                    "min_measurements": {
+                        "properties": {
+                            "min_measurements": {
+                                "properties": {
+                                    "value": {
+                                        "maximum": 4294967295,
+                                        "minimum": 2,
+                                        "type": "integer",
+                                    }
+                                },
+                                "type": "object",
+                            }
+                        },
+                        "type": "object",
+                    },
+                    "min_measurements_after": {
+                        "properties": {
+                            "min_measurements_after": {
+                                "properties": {
+                                    "value": {
+                                        "maximum": 4294967295,
+                                        "minimum": 2,
+                                        "type": "integer",
+                                    }
+                                },
+                                "type": "object",
+                            }
+                        },
+                        "type": "object",
+                    },
+                    "min_noise_ratio": {
+                        "properties": {
+                            "min_noise_ratio": {
+                                "properties": {"value": {"exclusiveMinimum": 0, "type": "number"}},
+                                "type": "object",
+                            }
+                        },
+                        "type": "object",
+                    },
+                    "noise_floor_percent": {
+                        "properties": {
+                            "noise_floor_percent": {
+                                "properties": {"value": {"exclusiveMinimum": 0, "type": "number"}},
+                                "type": "object",
+                            }
+                        },
+                        "type": "object",
+                    },
+                },
+                "description": "The `analysis` section, resolved: the numbers history is judged by. Read back only with\nevery value in its key's range.",
+                "properties": {
+                    "confidence": {
+                        "$ref": "#/$defs/Setting",
+                        "description": "The confidence of the expected range; between 0 and 1. Moves no rank.",
+                    },
+                    "min_measurements": {
+                        "$ref": "#/$defs/CountSetting",
+                        "description": "Distinct measurements before a budget has a baseline; at least 2. Can move a rank,\nby where a step is found.",
+                    },
+                    "min_measurements_after": {
+                        "$ref": "#/$defs/CountSetting",
+                        "description": "Distinct measurements on the new side of a shift; at least 2. Can move a rank, by\nwhere a step is found.",
+                    },
+                    "min_noise_ratio": {
+                        "$ref": "#/$defs/Setting",
+                        "description": "The smallest shift, in multiples of noise; above 0. Can move a rank, by where a step\nis found.",
+                    },
+                    "noise_floor_percent": {
+                        "$ref": "#/$defs/Setting",
+                        "description": "The least noise, as a percentage of the mean; above 0. Can move a rank: it divides\nthe change of a budget at the floor.",
+                    },
+                },
+                "required": [
+                    "min_noise_ratio",
+                    "confidence",
+                    "min_measurements",
+                    "min_measurements_after",
+                    "noise_floor_percent",
+                ],
+                "type": "object",
+            },
+            "BudgetState": {
+                "description": "A budget's one state. Only [`BudgetState::Worse`] asks for attention.",
+                "oneOf": [
+                    {
+                        "const": "worse",
+                        "description": "A regression is open, whatever its age.",
+                        "type": "string",
+                    },
+                    {
+                        "const": "fixed",
+                        "description": "Its latest regression was fixed inside the window.",
+                        "type": "string",
+                    },
+                    {
+                        "const": "accepted",
+                        "description": "Its latest regression was accepted inside the window.",
+                        "type": "string",
+                    },
+                    {
+                        "const": "better",
+                        "description": "Its change inside the window is an improvement.",
+                        "type": "string",
+                    },
+                    {"const": "normal", "description": "Anything else.", "type": "string"},
+                    {
+                        "const": "learning",
+                        "description": "Too few measurements for a baseline, or statistics past the finite range.",
+                        "type": "string",
+                    },
+                    {
+                        "const": "unmeasured",
+                        "description": "No result in the analysed history.",
+                        "type": "string",
+                    },
+                ],
+            },
+            "Change": {
+                "additionalProperties": False,
+                "description": "A substantial change.",
+                "properties": {
+                    "amount": {
+                        "description": "The signed move, in the budget's unit.",
+                        "format": "double",
+                        "type": "number",
+                    },
+                    "began_at": {
+                        "description": "The time of the first measurement at the new level.",
+                        "format": "date-time",
+                        "type": "string",
+                    },
+                    "from_zero": {
+                        "description": "Whether the earlier level was exactly 0 with no spread.",
+                        "type": "boolean",
+                    },
+                    "kind": {"$ref": "#/$defs/ChangeKind", "description": "What kind of change."},
+                    "noise_ratio": {
+                        "description": "The move in multiples of the earlier level's noise, at most [`LARGEST_RATIO`].",
+                        "format": "double",
+                        "type": "number",
+                    },
+                    "percent": {
+                        "description": "The move as a percentage of the level it left; `None` from 0 or past the finite\nrange.",
+                        "format": "double",
+                        "type": ["number", "null"],
+                    },
+                },
+                "required": ["amount", "noise_ratio", "kind", "began_at", "from_zero"],
+                "type": "object",
+            },
+            "ChangeKind": {
+                "description": "What kind of change.",
+                "oneOf": [
+                    {
+                        "const": "shift",
+                        "description": "A lasting shift between two steps.",
+                        "type": "string",
+                    },
+                    {
+                        "const": "gradual",
+                        "description": "A gradual move no single commit explains.",
+                        "type": "string",
+                    },
+                    {
+                        "const": "result",
+                        "description": "One new result outside the expected range.",
+                        "type": "string",
+                    },
+                ],
+            },
+            "Commit": {
+                "additionalProperties": False,
+                "description": "A commit of the base branch, as its version control system describes it.",
+                "properties": {
+                    "author": {"description": "Who wrote it.", "type": "string"},
+                    "committed_at": {
+                        "description": "When it was committed.",
+                        "format": "date-time",
+                        "type": "string",
+                    },
+                    "sha": {"description": "Its full hash.", "type": "string"},
+                    "summary": {"description": "The first line of its message.", "type": "string"},
+                    "url": {
+                        "description": "Where its host shows it, when it has one.",
+                        "type": ["string", "null"],
+                    },
+                },
+                "required": ["sha", "summary", "author", "committed_at"],
+                "type": "object",
+            },
+            "CountSetting": {
+                "additionalProperties": False,
+                "description": "A resolved count: its value, its layer, and what stated it, as a `Setting` holds them.",
+                "not": {
+                    "anyOf": [
+                        {
+                            "properties": {
+                                "layer": {"const": "default"},
+                                "name": {"type": "string"},
+                            },
+                            "required": ["layer", "name"],
+                            "type": "object",
+                        },
+                        {
+                            "not": {
+                                "properties": {"name": {"minLength": 1, "type": "string"}},
+                                "required": ["name"],
+                                "type": "object",
+                            },
+                            "properties": {"layer": {"not": {"const": "default"}}},
+                            "required": ["layer"],
+                            "type": "object",
+                        },
+                    ]
+                },
+                "properties": {
+                    "layer": {"$ref": "#/$defs/Layer", "description": "The layer it came from."},
+                    "name": {
+                        "description": "The flag's path, the variable or the file's name, never a directory; absent for a\ndefault.",
+                        "type": ["string", "null"],
+                    },
+                    "value": {
+                        "description": "The value in force.",
+                        "format": "uint32",
+                        "minimum": 0,
+                        "type": "integer",
+                    },
+                },
+                "required": ["value", "layer"],
+                "type": "object",
+            },
+            "Direction": {
+                "description": "Which side of the threshold is within.",
+                "oneOf": [
+                    {
+                        "const": "max",
+                        "description": "Within when `actual <= threshold`.",
+                        "type": "string",
+                    },
+                    {
+                        "const": "min",
+                        "description": "Within when `actual >= threshold`.",
+                        "type": "string",
+                    },
+                ],
+            },
+            "ExportedChange": {
+                "additionalProperties": False,
+                "description": "A change an export was told to hold.",
+                "properties": {
+                    "head": {
+                        "description": "Its head commit, when one was named.",
+                        "type": ["string", "null"],
+                    },
+                    "key": {"description": "Its file: `changes/<key>.json`.", "type": "string"},
+                    "ref": {"description": "What the change is known by.", "type": "string"},
+                    "unit": {"description": "The repository.", "type": "string"},
+                },
+                "required": ["unit", "ref", "key"],
+                "type": "object",
+            },
+            "IndexChange": {
+                "additionalProperties": False,
+                "description": "One substantial change of a budget's newest stretch, and what became of it.",
+                "properties": {
+                    "amount": {
+                        "description": "The signed move, in the budget's unit.",
+                        "format": "double",
+                        "type": "number",
+                    },
+                    "began_at": {
+                        "description": "The time of the first measurement at the new level.",
+                        "format": "date-time",
+                        "type": "string",
+                    },
+                    "from_zero": {
+                        "description": "Whether the earlier level was exactly 0 with no spread.",
+                        "type": "boolean",
+                    },
+                    "kind": {"$ref": "#/$defs/ChangeKind", "description": "What kind of change."},
+                    "noise_ratio": {
+                        "description": "The move in multiples of the earlier level's noise.",
+                        "format": "double",
+                        "type": "number",
+                    },
+                    "percent": {
+                        "description": "The move as a percentage of the level it left.",
+                        "format": "double",
+                        "type": ["number", "null"],
+                    },
+                    "state": {
+                        "$ref": "#/$defs/BudgetState",
+                        "description": "What became of it, as a shift's `state`.",
+                    },
+                },
+                "required": ["amount", "noise_ratio", "kind", "began_at", "from_zero", "state"],
+                "type": "object",
+            },
+            "IndexRemoved": {
+                "additionalProperties": False,
+                "description": "A budget held but no longer declared, by its old file and id.",
+                "properties": {
+                    "file": {"description": "Its budgets file.", "type": "string"},
+                    "id": {"description": "Its id.", "type": "string"},
+                    "key": {"description": "Its file: `budgets/<key>.json`.", "type": "string"},
+                    "unit": {"description": "The repository.", "type": "string"},
+                },
+                "required": ["unit", "file", "id", "key"],
+                "type": "object",
+            },
+            "IndexRow": {
+                "description": "A row of an export's index, naming the file its budget is written to.",
+                "properties": {
+                    "baseline": {
+                        "anyOf": [{"$ref": "#/$defs/Step"}, {"type": "null"}],
+                        "description": "The newest step.",
+                    },
+                    "change": {
+                        "anyOf": [{"$ref": "#/$defs/Change"}, {"type": "null"}],
+                        "description": "The one change it shows: its open regression's, else the largest substantial change\nthat began inside the window, the newest on a tie.",
+                    },
+                    "changes": {
+                        "description": "Every substantial change of its newest stretch, oldest first, with its time.",
+                        "items": {"$ref": "#/$defs/IndexChange"},
+                        "type": "array",
+                    },
+                    "commit_related": {
+                        "description": "Whether commits cause its figure.",
+                        "type": "boolean",
+                    },
+                    "current": {
+                        "description": "Its latest figure inside the window, else its latest.",
+                        "format": "double",
+                        "type": ["number", "null"],
+                    },
+                    "description": {"description": "Its description.", "type": ["string", "null"]},
+                    "direction": {"$ref": "#/$defs/Direction", "description": "Its direction."},
+                    "file": {"description": "Its budgets file.", "type": "string"},
+                    "id": {"description": "Its id.", "type": "string"},
+                    "key": {"description": "Its file: `budgets/<key>.json`.", "type": "string"},
+                    "labels": {
+                        "description": "Its labels.",
+                        "items": {"type": "string"},
+                        "type": "array",
+                    },
+                    "limit": {"description": "Its limit.", "format": "double", "type": "number"},
+                    "link": {
+                        "anyOf": [{"$ref": "#/$defs/Link"}, {"type": "null"}],
+                        "description": "Its own link.",
+                    },
+                    "measure_unit": {"description": "The unit of its figure.", "type": "string"},
+                    "measured_at": {
+                        "description": "The time of `current`.",
+                        "format": "date-time",
+                        "type": ["string", "null"],
+                    },
+                    "over_limit": {
+                        "description": "Whether `current` is over its limit.",
+                        "type": ["boolean", "null"],
+                    },
+                    "path": {
+                        "description": "The folder segments of its budgets file.",
+                        "items": {"type": "string"},
+                        "type": "array",
+                    },
+                    "position": {
+                        "description": "`current` from the baseline in signed multiples of its noise, positive meaning worse\nwhatever the unit or direction.",
+                        "format": "double",
+                        "type": ["number", "null"],
+                    },
+                    "previous": {
+                        "anyOf": [{"$ref": "#/$defs/Step"}, {"type": "null"}],
+                        "description": "The step before it.",
+                    },
+                    "reason": {
+                        "description": "Why, for one learning or unmeasured.",
+                        "type": ["string", "null"],
+                    },
+                    "regression": {
+                        "anyOf": [{"$ref": "#/$defs/Regression"}, {"type": "null"}],
+                        "description": "Its open regression, or the one fixed or accepted inside the window that gives its\nstate.",
+                    },
+                    "remeasured": {
+                        "anyOf": [{"$ref": "#/$defs/Remeasured"}, {"type": "null"}],
+                        "description": "The newest change of what it measures in the analysed history, whatever the window.",
+                    },
+                    "removed": {
+                        "anyOf": [{"$ref": "#/$defs/Removed"}, {"type": "null"}],
+                        "description": "Where it was removed, for a budget asked about by file and id.",
+                    },
+                    "result_link": {
+                        "anyOf": [{"$ref": "#/$defs/Link"}, {"type": "null"}],
+                        "description": "`current`'s own link.",
+                    },
+                    "samples": {
+                        "anyOf": [{"$ref": "#/$defs/SampleRange"}, {"type": "null"}],
+                        "description": "`current`'s samples.",
+                    },
+                    "state": {"$ref": "#/$defs/BudgetState", "description": "Its state."},
+                    "suspects": {
+                        "anyOf": [{"$ref": "#/$defs/Suspects"}, {"type": "null"}],
+                        "description": "The commits suspected of `change`; `None` for a budget that is not commit related.",
+                    },
+                    "trend": {
+                        "description": "Its figures inside the window and the newest stretch, at most [`TREND_POINTS`].",
+                        "items": {"$ref": "#/$defs/TrendPoint"},
+                        "type": "array",
+                    },
+                    "unconfirmed": {
+                        "anyOf": [{"$ref": "#/$defs/Unconfirmed"}, {"type": "null"}],
+                        "description": "Filled in by a later part; `None` here.",
+                    },
+                    "unit": {
+                        "description": "What it is a budget of, such as its repository: the first tie-break of the rank.",
+                        "type": "string",
+                    },
+                },
+                "required": [
+                    "unit",
+                    "file",
+                    "id",
+                    "path",
+                    "labels",
+                    "measure_unit",
+                    "direction",
+                    "limit",
+                    "state",
+                    "commit_related",
+                    "trend",
+                    "changes",
+                    "key",
+                ],
+                "type": "object",
+            },
+            "Layer": {
+                "description": "Where a setting's value came from.",
+                "oneOf": [
+                    {"const": "flag", "description": "`--set PATH=VALUE`.", "type": "string"},
+                    {
+                        "const": "environment",
+                        "description": "An `ONEBUDGETSPEC_` variable.",
+                        "type": "string",
+                    },
+                    {
+                        "const": "project",
+                        "description": "The project file, or the file `--config` or `ONEBUDGETSPEC_CONFIG` names.",
+                        "type": "string",
+                    },
+                    {"const": "user", "description": "The user file.", "type": "string"},
+                    {"const": "default", "description": "No layer stated it.", "type": "string"},
+                ],
+            },
+            "Level": {
+                "additionalProperties": False,
+                "description": "The normal level a regression is held against.",
+                "properties": {
+                    "mean": {
+                        "description": "Its step's mean.",
+                        "format": "double",
+                        "type": "number",
+                    },
+                    "measurements": {
+                        "description": "Its step's distinct measurements.",
+                        "format": "uint32",
+                        "minimum": 0,
+                        "type": "integer",
+                    },
+                    "noise": {
+                        "description": "Its step's noise.",
+                        "format": "double",
+                        "type": "number",
+                    },
+                },
+                "required": ["mean", "noise", "measurements"],
+                "type": "object",
+            },
+            "LimitChange": {
+                "additionalProperties": False,
+                "description": "The limit a regression was accepted under: the one before and the loosened one.",
+                "properties": {
+                    "from": {
+                        "description": "The limit before.",
+                        "format": "double",
+                        "type": "number",
+                    },
+                    "to": {
+                        "description": "The loosened limit.",
+                        "format": "double",
+                        "type": "number",
+                    },
+                },
+                "required": ["from", "to"],
+                "type": "object",
+            },
+            "Link": {
+                "additionalProperties": False,
+                "description": "Something to open other than the commit and time, such as a dashboard: an http or https `url` and a short `label`.",
+                "properties": {
+                    "label": {
+                        "description": "What the link is shown as, at most 40 characters.",
+                        "maxLength": 40,
+                        "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*[^\\s\\u0000-\\u001F\\u007F-\\u009F][^\\u0000-\\u001F\\u007F-\\u009F]*$",
+                        "type": "string",
+                    },
+                    "url": {
+                        "description": "An http or https address, at most 2,048 characters.",
+                        "maxLength": 2048,
+                        "pattern": "^[Hh][Tt][Tt][Pp][Ss]?://(?:[^/?#@\\s\\u0000-\\u001F\\u007F-\\u009F]*@)?(?:\\[[^\\[\\]/?#@\\s\\u0000-\\u001F\\u007F-\\u009F]+\\]|[^\\[\\]/?#@:\\s\\u0000-\\u001F\\u007F-\\u009F]+)(?::[0-9]*)?(?:[/?#][^\\s\\u0000-\\u001F\\u007F-\\u009F]*)?$",
+                        "type": "string",
+                    },
+                },
+                "required": ["url", "label"],
+                "type": "object",
+            },
+            "ListedUnit": {
+                "additionalProperties": False,
+                "description": "One repository answered for in a list, and how many of its budgets are in each state.",
+                "properties": {
+                    "analysis": {
+                        "$ref": "#/$defs/Analysis",
+                        "description": "The settings it is judged by: its own, as its newest saved result states them.",
+                    },
+                    "label": {
+                        "description": "Its short name: the repository without its host.",
+                        "type": "string",
+                    },
+                    "limited": {
+                        "description": "Whether only its newest 20-commit file could be read.",
+                        "type": "boolean",
+                    },
+                    "refreshed_at": {
+                        "description": "When the cache last looked for its newer results; absent when it never looked.",
+                        "format": "date-time",
+                        "type": ["string", "null"],
+                    },
+                    "runs": {
+                        "description": "The base runs held.",
+                        "format": "uint32",
+                        "minimum": 0,
+                        "type": "integer",
+                    },
+                    "totals": {
+                        "$ref": "#/$defs/Totals",
+                        "description": "Its budgets passing the path, search and label asked for, by state.",
+                    },
+                    "unit": {"description": "The repository.", "type": "string"},
+                },
+                "required": ["unit", "label", "runs", "limited", "analysis", "totals"],
+                "type": "object",
+            },
+            "MeasuredAs": {
+                "additionalProperties": False,
+                "description": "What a budget measured before a change.",
+                "properties": {
+                    "direction": {"$ref": "#/$defs/Direction", "description": "Its direction."},
+                    "measure_unit": {"description": "Its unit.", "type": "string"},
+                },
+                "required": ["measure_unit", "direction"],
+                "type": "object",
+            },
+            "Noise": {
+                "description": "How a step's noise was found.",
+                "oneOf": [
+                    {
+                        "const": "measured",
+                        "description": "The deviation of its distinct measurements.",
+                        "type": "string",
+                    },
+                    {
+                        "const": "floor",
+                        "description": "The floor, `noise_floor_percent` of its absolute mean, which was larger.",
+                        "type": "string",
+                    },
+                    {
+                        "const": "zero",
+                        "description": "Its mean is exactly 0 with no spread, so there is no floor to take.",
+                        "type": "string",
+                    },
+                ],
+            },
+            "Regression": {
+                "additionalProperties": False,
+                "description": "A regression: a time its budget was worse than its normal level by a substantial\nchange, followed to its end.",
+                "properties": {
+                    "amount": {
+                        "description": "Its signed size, in the budget's unit.",
+                        "format": "double",
+                        "type": "number",
+                    },
+                    "closed_at": {
+                        "description": "When it closed; `None` while open.",
+                        "format": "date-time",
+                        "type": ["string", "null"],
+                    },
+                    "closed_by": {
+                        "anyOf": [{"$ref": "#/$defs/Suspects"}, {"type": "null"}],
+                        "description": "What closed it: the step that fixed it, the commits that loosened its limit, or the\ncommits that changed what is measured. A fix names none for a budget that is not\ncommit related.",
+                    },
+                    "gradual": {
+                        "description": "Whether no one step explains it: a gradual move, or worsening steps each too small\nto count alone.",
+                        "type": "boolean",
+                    },
+                    "limit": {
+                        "anyOf": [{"$ref": "#/$defs/LimitChange"}, {"type": "null"}],
+                        "description": "The limits it was accepted under.",
+                    },
+                    "noise_ratio": {
+                        "description": "Its size in multiples of the normal level's noise, at most\n[`LARGEST_RATIO`](super::LARGEST_RATIO).",
+                        "format": "double",
+                        "type": "number",
+                    },
+                    "normal": {
+                        "$ref": "#/$defs/Level",
+                        "description": "The normal level it is held against.",
+                    },
+                    "opened_at": {
+                        "description": "When it began: the commit time of its first commit, or, for a budget that is not\ncommit related, the time of its first measurement.",
+                        "format": "date-time",
+                        "type": "string",
+                    },
+                    "percent": {
+                        "description": "Its size as a percentage of the normal level; `None` from 0 or past the finite range.",
+                        "format": "double",
+                        "type": ["number", "null"],
+                    },
+                    "saved_steps": {
+                        "description": "Whether it opened before the oldest saved run while the reader's settings differ;\nfilled in by a later part, `None` here.",
+                        "type": ["boolean", "null"],
+                    },
+                    "state": {"$ref": "#/$defs/RegressionState", "description": "Where it stands."},
+                    "suspects": {
+                        "anyOf": [{"$ref": "#/$defs/Suspects"}, {"type": "null"}],
+                        "description": "The commits suspected of opening it, or a gradual one's span; `None` for a budget\nthat is not commit related.",
+                    },
+                },
+                "required": ["state", "opened_at", "gradual", "normal", "noise_ratio", "amount"],
+                "type": "object",
+            },
+            "RegressionState": {
+                "description": "Where a regression stands.",
+                "oneOf": [
+                    {
+                        "const": "open",
+                        "description": "Still worse than its normal level: the one state that asks for attention.",
+                        "type": "string",
+                    },
+                    {
+                        "const": "fixed",
+                        "description": "A later step came back within reach of the normal level.",
+                        "type": "string",
+                    },
+                    {
+                        "const": "accepted",
+                        "description": "The limit was loosened to take it in, with the baseline within the new limit.",
+                        "type": "string",
+                    },
+                    {
+                        "const": "measured_differently",
+                        "description": "What is measured changed while it was open, so nothing can be compared with it.",
+                        "type": "string",
+                    },
+                ],
+            },
+            "Remeasure": {
+                "description": "What a change of what is measured changed.",
+                "oneOf": [
+                    {"const": "unit", "description": "The unit.", "type": "string"},
+                    {"const": "direction", "description": "The direction.", "type": "string"},
+                    {"const": "measure", "description": "The way of measuring.", "type": "string"},
+                    {"const": "command", "description": "The command.", "type": "string"},
+                ],
+            },
+            "Remeasured": {
+                "additionalProperties": False,
+                "description": "A change of what a budget measures, which begins a stretch.",
+                "properties": {
+                    "at": {
+                        "description": "When: the commit time of the first run that measures the new way.",
+                        "format": "date-time",
+                        "type": "string",
+                    },
+                    "changed": {
+                        "description": "What changed.",
+                        "items": {"$ref": "#/$defs/Remeasure"},
+                        "type": "array",
+                    },
+                    "commits": {
+                        "anyOf": [{"$ref": "#/$defs/Suspects"}, {"type": "null"}],
+                        "description": "The commits that changed it; `None` for a change not yet landed.",
+                    },
+                    "from": {
+                        "$ref": "#/$defs/MeasuredAs",
+                        "description": "What it measured before.",
+                    },
+                    "regression": {
+                        "anyOf": [{"$ref": "#/$defs/Regression"}, {"type": "null"}],
+                        "description": "The regression that was open then, which it closed.",
+                    },
+                },
+                "required": ["at", "changed", "from"],
+                "type": "object",
+            },
+            "Removed": {
+                "additionalProperties": False,
+                "description": "Where the newest base run no longer declares a budget.",
+                "properties": {
+                    "at": {
+                        "description": "The commit time of the first commit that no longer declares it.",
+                        "format": "date-time",
+                        "type": "string",
+                    },
+                    "commits": {
+                        "$ref": "#/$defs/Suspects",
+                        "description": "The commits since the last run that declared it, up to that one.",
+                    },
+                },
+                "required": ["at", "commits"],
+                "type": "object",
+            },
+            "SampleRange": {
+                "additionalProperties": False,
+                "description": "The smallest and largest of a measurement's samples, and how many it took.",
+                "properties": {
+                    "count": {
+                        "description": "How many samples.",
+                        "format": "uint32",
+                        "minimum": 0,
+                        "type": "integer",
+                    },
+                    "high": {"description": "The largest.", "format": "double", "type": "number"},
+                    "low": {"description": "The smallest.", "format": "double", "type": "number"},
+                },
+                "required": ["count", "low", "high"],
+                "type": "object",
+            },
+            "Setting": {
+                "additionalProperties": False,
+                "description": "A resolved number: its value, its layer, and the flag's path, the variable or the file's\nname that stated it.",
+                "not": {
+                    "anyOf": [
+                        {
+                            "properties": {
+                                "layer": {"const": "default"},
+                                "name": {"type": "string"},
+                            },
+                            "required": ["layer", "name"],
+                            "type": "object",
+                        },
+                        {
+                            "not": {
+                                "properties": {"name": {"minLength": 1, "type": "string"}},
+                                "required": ["name"],
+                                "type": "object",
+                            },
+                            "properties": {"layer": {"not": {"const": "default"}}},
+                            "required": ["layer"],
+                            "type": "object",
+                        },
+                    ]
+                },
+                "properties": {
+                    "layer": {"$ref": "#/$defs/Layer", "description": "The layer it came from."},
+                    "name": {
+                        "description": "The flag's path, the variable or the file's name, never a directory; absent for a\ndefault.",
+                        "type": ["string", "null"],
+                    },
+                    "value": {
+                        "description": "The value in force.",
+                        "format": "double",
+                        "type": "number",
+                    },
+                },
+                "required": ["value", "layer"],
+                "type": "object",
+            },
+            "Span": {
+                "additionalProperties": False,
+                "description": "The first and last commit a gradual move covers.",
+                "properties": {
+                    "first": {
+                        "$ref": "#/$defs/Commit",
+                        "description": "The commit of its first distinct measurement.",
+                    },
+                    "last": {
+                        "$ref": "#/$defs/Commit",
+                        "description": "The commit of its last distinct measurement.",
+                    },
+                },
+                "required": ["first", "last"],
+                "type": "object",
+            },
+            "Step": {
+                "additionalProperties": False,
+                "description": "A baseline step.",
+                "properties": {
+                    "first": {
+                        "anyOf": [{"$ref": "#/$defs/Commit"}, {"type": "null"}],
+                        "description": "The commit of its first distinct measurement.",
+                    },
+                    "from": {
+                        "description": "The time of its first distinct measurement.",
+                        "format": "date-time",
+                        "type": "string",
+                    },
+                    "high": {
+                        "description": "Its expected range's upper end.",
+                        "format": "double",
+                        "type": "number",
+                    },
+                    "last": {
+                        "anyOf": [{"$ref": "#/$defs/Commit"}, {"type": "null"}],
+                        "description": "The commit of its last distinct measurement.",
+                    },
+                    "low": {
+                        "description": "Its expected range's lower end.",
+                        "format": "double",
+                        "type": "number",
+                    },
+                    "mean": {
+                        "description": "The mean of its distinct measurements.",
+                        "format": "double",
+                        "type": "number",
+                    },
+                    "measurements": {
+                        "description": "How many distinct measurements it holds.",
+                        "format": "uint32",
+                        "minimum": 0,
+                        "type": "integer",
+                    },
+                    "noise": {"$ref": "#/$defs/Noise", "description": "How its noise was found."},
+                    "sd": {
+                        "description": "Its noise: the deviation, or the floor where [`Step::noise`] says so.",
+                        "format": "double",
+                        "type": "number",
+                    },
+                    "to": {
+                        "description": "The time of its last distinct measurement.",
+                        "format": "date-time",
+                        "type": "string",
+                    },
+                },
+                "required": ["from", "to", "mean", "low", "high", "sd", "noise", "measurements"],
+                "type": "object",
+            },
+            "Suspects": {
+                "additionalProperties": False,
+                "description": "The commits a change, or a stretch's beginning, is suspected of.",
+                "properties": {
+                    "commits": {
+                        "description": "At most [`SUSPECTS_LISTED`] of them, the newest, oldest first: one named commit, or\nthe unmeasured commits since the last measurement and the one that measured it.",
+                        "items": {"$ref": "#/$defs/Commit"},
+                        "type": "array",
+                    },
+                    "span": {
+                        "anyOf": [{"$ref": "#/$defs/Span"}, {"type": "null"}],
+                        "description": "For a gradual move, which names none, the span it covers.",
+                    },
+                    "total": {
+                        "description": "How many there are.",
+                        "format": "uint32",
+                        "minimum": 0,
+                        "type": "integer",
+                    },
+                },
+                "required": ["commits", "total"],
+                "type": "object",
+            },
+            "Totals": {
+                "additionalProperties": False,
+                "description": "How many budgets are in each state, and over their limit.",
+                "properties": {
+                    "accepted": {
+                        "description": "Accepted.",
+                        "format": "uint32",
+                        "minimum": 0,
+                        "type": "integer",
+                    },
+                    "better": {
+                        "description": "Better.",
+                        "format": "uint32",
+                        "minimum": 0,
+                        "type": "integer",
+                    },
+                    "budgets": {
+                        "description": "Every budget.",
+                        "format": "uint32",
+                        "minimum": 0,
+                        "type": "integer",
+                    },
+                    "fixed": {
+                        "description": "Fixed.",
+                        "format": "uint32",
+                        "minimum": 0,
+                        "type": "integer",
+                    },
+                    "learning": {
+                        "description": "Learning.",
+                        "format": "uint32",
+                        "minimum": 0,
+                        "type": "integer",
+                    },
+                    "normal": {
+                        "description": "Normal.",
+                        "format": "uint32",
+                        "minimum": 0,
+                        "type": "integer",
+                    },
+                    "over_limit": {
+                        "description": "Over their limit now.",
+                        "format": "uint32",
+                        "minimum": 0,
+                        "type": "integer",
+                    },
+                    "unmeasured": {
+                        "description": "Unmeasured.",
+                        "format": "uint32",
+                        "minimum": 0,
+                        "type": "integer",
+                    },
+                    "worse": {
+                        "description": "Worse.",
+                        "format": "uint32",
+                        "minimum": 0,
+                        "type": "integer",
+                    },
+                },
+                "required": [
+                    "budgets",
+                    "worse",
+                    "fixed",
+                    "accepted",
+                    "better",
+                    "normal",
+                    "learning",
+                    "unmeasured",
+                    "over_limit",
+                ],
+                "type": "object",
+            },
+            "TrendPoint": {
+                "additionalProperties": False,
+                "description": "One point of a row's trend.",
+                "properties": {
+                    "at": {"description": "Its time.", "format": "date-time", "type": "string"},
+                    "step": {
+                        "description": "The index of its step in the newest stretch; `None` before a baseline.",
+                        "format": "uint",
+                        "minimum": 0,
+                        "type": ["integer", "null"],
+                    },
+                    "value": {"description": "Its figure.", "format": "double", "type": "number"},
+                },
+                "required": ["at", "value"],
+                "type": "object",
+            },
+            "Unconfirmed": {
+                "additionalProperties": False,
+                "description": "A new result outside its expected range that later ones have not confirmed. Filled in by\na later part; `None` here.",
+                "properties": {
+                    "later": {
+                        "$ref": "#/$defs/Level",
+                        "description": "The level of the results after it.",
+                    },
+                    "measured_at": {
+                        "description": "Its time.",
+                        "format": "date-time",
+                        "type": "string",
+                    },
+                    "value": {"description": "The figure.", "format": "double", "type": "number"},
+                },
+                "required": ["value", "measured_at", "later"],
+                "type": "object",
+            },
+            "Window": {
+                "additionalProperties": False,
+                "description": "What a row shows, sends and counts: `since` to `until`, both included. It never limits\nwhat is analysed.",
+                "properties": {
+                    "since": {"description": "Its start.", "format": "date-time", "type": "string"},
+                    "until": {"description": "Its end.", "format": "date-time", "type": "string"},
+                },
+                "required": ["since", "until"],
+                "type": "object",
+            },
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": False,
+        "description": "The `history-index` document an export writes as `index.json`.",
+        "properties": {
+            "exported_changes": {
+                "description": "The changes it was told to hold.",
+                "items": {"$ref": "#/$defs/ExportedChange"},
+                "type": "array",
+            },
+            "next_cursor": {
+                "description": "Always absent: an index holds every row.",
+                "type": ["string", "null"],
+            },
+            "notes": {"description": "As a list's.", "items": {"type": "string"}, "type": "array"},
+            "observed_at": {
+                "description": "When it was written.",
+                "format": "date-time",
+                "type": "string",
+            },
+            "removed": {
+                "description": "The budgets held but no longer declared.",
+                "items": {"$ref": "#/$defs/IndexRemoved"},
+                "type": "array",
+            },
+            "rows": {
+                "description": "Every budget declared, ranked.",
+                "items": {"$ref": "#/$defs/IndexRow"},
+                "type": "array",
+            },
+            "schema_version": {"const": 1, "description": "Always `1`.", "type": "integer"},
+            "totals": {"$ref": "#/$defs/Totals", "description": "Every budget declared, by state."},
+            "units": {
+                "description": "Each repository.",
+                "items": {"$ref": "#/$defs/ListedUnit"},
+                "type": "array",
+            },
+            "window": {"$ref": "#/$defs/Window", "description": "The whole analysed history."},
+        },
+        "required": [
+            "schema_version",
+            "observed_at",
+            "window",
+            "units",
+            "totals",
+            "rows",
+            "notes",
+            "removed",
+            "exported_changes",
+        ],
+        "title": "history-index",
+        "type": "object",
+    },
 }

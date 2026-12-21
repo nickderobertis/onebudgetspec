@@ -5,7 +5,10 @@
 //! mean and median — the one judged and saved. Today's `report`, and a result file without
 //! the new members, write the report 0.3.0 wrote, byte for byte. An address that is not http
 //! or https is refused by name from the budgets file, from the reporter and from a result
-//! file; a budgets file without the new keys lists exactly as before.
+//! file; a budgets file without the new keys lists exactly as before. Saved as CI saves them,
+//! `history budget` and `history list` read them back with the same value, time, link and
+//! samples, from the export too; a result's link wins over its budget's, and two commits
+//! stating the same measured time are one measurement and its replay.
 
 use std::fs;
 use std::process::Command;
@@ -298,4 +301,182 @@ fn a_budget_s_own_link_and_commit_related_reach_the_list_and_validate() {
         budgets[1]
     );
     assert!(budgets[1].get("link").is_none(), "{:#}", budgets[1]);
+}
+
+/// The repository the read-back history is saved for.
+const SAVED_FOR: &str = "example.test/owner/reported";
+const RESULT_LINK: &str = "https://traces.example.test/run";
+const BUDGET_LINK: &str = "https://dashboards.example.test/budget";
+
+/// What two checks at two commits report, measured the second time at the same stated time
+/// as the first: a replay.
+fn reported_runs(fixture: &Fixture) -> Vec<MeasuredRun> {
+    use onebudgetspec_e2e::history::{hourly_commits, run_of};
+    let samples = SAMPLES.map(|sample| sample.to_string()).join(",");
+    let mut linked = budget("linked", &reporter(&["9", "--link", RESULT_LINK, "Trace"]));
+    linked["link"] = json!({"url": BUDGET_LINK, "label": "Budget"});
+    let mut budget_linked = budget("budget-linked", &reporter(&["9"]));
+    budget_linked["link"] = json!({"url": BUDGET_LINK, "label": "Budget"});
+    fixture.budgets(
+        "budgets.yaml",
+        &file(&[
+            budget(
+                "p95",
+                &reporter(&[
+                    &VALUE.to_string(),
+                    "--samples",
+                    &samples,
+                    "--measured-at",
+                    MEASURED_AT,
+                    "--link",
+                    LINK,
+                    "Dashboard",
+                ]),
+            ),
+            budget("plain", &reporter(&["10"])),
+            linked,
+            budget_linked,
+        ]),
+    );
+    let list = fixture
+        .run(["list", "--json"])
+        .expect_status(0)
+        .stdout
+        .clone();
+    hourly_commits(SAVED_FOR, 2)
+        .iter()
+        .map(|commit| {
+            let check = fixture.run(["check", "--json"]);
+            run_of(&check.expect_status(1).stdout, &list, SAVED_FOR, commit)
+        })
+        .collect()
+}
+
+fn points(budget: &Value) -> &Vec<Value> {
+    budget["points"].as_array().expect("points")
+}
+
+/// What each reported point says of its value, time, samples, range and link.
+fn reported(point: &Value) -> Value {
+    json!({
+        "value": point["value"], "measured_at": point["measured_at"], "samples": point.get("samples"),
+        "low": point.get("low"), "high": point.get("high"), "link": point.get("link"),
+    })
+}
+
+/// Results saved from Rust's `Report`, as CI saves them, are read back by `history budget`
+/// with the same value, time, link and samples in order, also from an export; `history
+/// list` gives the sample range and count; a result with no samples or link gives neither;
+/// a result's link wins over its budget's; and two commits whose programs state the same
+/// measured time are one measurement and its replay.
+#[test]
+fn reported_samples_time_and_link_are_read_back_from_history() {
+    use onebudgetspec_e2e::history::{CacheKind, Host, Setup, serve_as_ci};
+    let fixture = Fixture::new();
+    let runs = reported_runs(&fixture);
+    let host = Host::new();
+    serve_as_ci(
+        &host,
+        &runs,
+        &onebudgetspec_e2e::history::hourly_commits(SAVED_FOR, 2),
+    );
+    let setup = Setup::new(
+        &host,
+        CacheKind::Host,
+        &format!("  - repository: {SAVED_FOR}\n"),
+    );
+    let environment = setup.environment();
+    let ask = |args: &[&str]| -> Value {
+        let mut command = Command::new(crate::common::binary());
+        command.args(args);
+        if args[1] != "export" {
+            command.args(["--since", "2026-01-01", "--until", "2027-01-01"]);
+        }
+        command
+            .arg("--json")
+            .current_dir(setup.path())
+            .env("XDG_CONFIG_HOME", setup.path().join("xdg"));
+        for (name, value) in &environment {
+            command.env(name, value);
+        }
+        let run = crate::common::Run::from(output(&mut command));
+        assert_eq!(run.status, 0, "{args:?}: {}", run.stderr);
+        run.json()
+    };
+    let p95 = ask(&["history", "budget", "p95", "--unit", SAVED_FOR]);
+    let first = &points(&p95)[0];
+    assert_eq!(first["value"].as_f64(), Some(VALUE));
+    assert_eq!(first["samples"], json!(SAMPLES));
+    assert_eq!(
+        (first["low"].as_f64(), first["high"].as_f64()),
+        (Some(10.0), Some(14.0))
+    );
+    assert_eq!(first["measured_at"], "2026-03-04T05:06:07.250Z");
+    assert_eq!(first["link"], json!({"url": LINK, "label": "Dashboard"}));
+    assert_eq!(first["replayed"], false);
+    let second = &points(&p95)[1];
+    assert_eq!(
+        second["replayed"], true,
+        "the same stated time is a replay: {second}"
+    );
+    assert_eq!(reported(second), reported(first));
+    let plain = ask(&["history", "budget", "plain", "--unit", SAVED_FOR]);
+    for point in points(&plain) {
+        for absent in ["samples", "low", "high", "link"] {
+            assert!(point.get(absent).is_none(), "{absent}: {point}");
+        }
+    }
+    let linked = ask(&["history", "budget", "linked", "--unit", SAVED_FOR]);
+    assert_eq!(
+        points(&linked)[0]["link"]["url"],
+        RESULT_LINK,
+        "the result's link wins"
+    );
+    let budget_linked = ask(&["history", "budget", "budget-linked", "--unit", SAVED_FOR]);
+    assert_eq!(points(&budget_linked)[0]["link"]["url"], BUDGET_LINK);
+
+    let list = ask(&["history", "list", "--unit", SAVED_FOR]);
+    let row = |id: &str| {
+        list["rows"]
+            .as_array()
+            .expect("rows")
+            .iter()
+            .find(|row| row["id"] == id)
+            .unwrap_or_else(|| panic!("{id}"))
+            .clone()
+    };
+    assert_eq!(
+        row("p95")["samples"],
+        json!({"count": 5, "low": 10.0, "high": 14.0})
+    );
+    assert!(row("plain").get("samples").is_none() && row("plain").get("result_link").is_none());
+    assert_eq!(row("linked")["result_link"]["url"], RESULT_LINK);
+    assert!(row("budget-linked").get("result_link").is_none());
+    assert_eq!(row("budget-linked")["link"]["url"], BUDGET_LINK);
+
+    exported_points_are_the_budgets_own(&ask, &setup.path().join("export"));
+}
+
+/// The points of each budget's exported file are those `history budget` gives.
+fn exported_points_are_the_budgets_own(ask: &dyn Fn(&[&str]) -> Value, out: &std::path::Path) {
+    let index = ask(&["history", "export", "--out", &out.to_string_lossy()]);
+    for id in ["p95", "plain", "linked", "budget-linked"] {
+        let key = index["rows"]
+            .as_array()
+            .expect("rows")
+            .iter()
+            .find(|row| row["id"] == id)
+            .expect("its row")["key"]
+            .as_str()
+            .expect("a key")
+            .to_owned();
+        let exported: Value = serde_json::from_slice(
+            &fs::read(out.join("budgets").join(format!("{key}.json"))).expect("read"),
+        )
+        .expect("JSON");
+        let asked = ask(&["history", "budget", id, "--unit", SAVED_FOR]);
+        let shown: Vec<Value> = points(&asked).iter().map(reported).collect();
+        let written: Vec<Value> = points(&exported).iter().map(reported).collect();
+        assert_eq!(written, shown, "{id}");
+    }
 }

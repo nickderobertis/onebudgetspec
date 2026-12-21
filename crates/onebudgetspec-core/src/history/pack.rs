@@ -1300,6 +1300,7 @@ impl Model {
             base: &base,
             settings: &settings,
             saved: None,
+            dated: false,
         };
         let declared: BTreeSet<(&str, &str)> = held
             .iter()
@@ -1397,7 +1398,7 @@ impl Model {
         Read {
             position: self.position(run.order),
             budget,
-            extras: extras.clone(),
+            extras: std::borrow::Cow::Borrowed(extras),
             taken: Taken {
                 reading,
                 measured_at: result.and_then(|result| result.measured_at),
@@ -1405,6 +1406,7 @@ impl Model {
                 ended_at: ended,
                 link: result.and_then(|result| result.link.clone()),
                 samples: sample_range(&extra),
+                sample_values: extra.samples,
             },
         }
     }

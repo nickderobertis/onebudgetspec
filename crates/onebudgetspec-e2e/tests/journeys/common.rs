@@ -297,6 +297,27 @@ impl Fixture {
     }
 }
 
+/// The questions `onebudgetspec history` asks, as its `--help` lists them, for a test
+/// that asks each to fail when a question is added and it is not.
+pub fn history_verbs() -> std::collections::BTreeSet<String> {
+    let run = run_in(
+        Path::new(env!("CARGO_MANIFEST_DIR")),
+        ["history", "--help"],
+        &[],
+    );
+    assert_eq!(run.status, 0, "{}", run.stderr);
+    run.stdout
+        .split("Commands:")
+        .nth(1)
+        .and_then(|rest| rest.split("\n\n").next())
+        .expect("a list of commands")
+        .lines()
+        .filter_map(|line| line.split_whitespace().next())
+        .filter(|verb| *verb != "help")
+        .map(str::to_owned)
+        .collect()
+}
+
 /// Run the binary from `cwd`, with extra environment variables.
 pub fn run_in<I, S>(cwd: &Path, args: I, env: &[(&str, &str)]) -> Run
 where

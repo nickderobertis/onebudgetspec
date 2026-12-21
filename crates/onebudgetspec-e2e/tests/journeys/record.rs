@@ -9,7 +9,10 @@
 //! 0.3.0 would have written. An unreadable figures document and a destination that names
 //! no file are refused with 2, writing nothing; a report that cannot be saved exits 3,
 //! naming the path, and is still printed; one that cannot be printed exits 3 and is still
-//! saved.
+//! saved. Recorded at two commits and saved as a CI result and as folder entries,
+//! `history budget` reads each figure back with its value, time, link and samples in order,
+//! a result's link winning over its budget's, and a figure stating the same time twice as
+//! one measurement and its replay.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -418,4 +421,119 @@ fn a_report_that_cannot_be_printed_exits_3_and_is_still_saved() {
         assert_eq!(saved["results"].as_array().unwrap().len(), 4, "{args:?}");
     }
     assert_no_command_ran(&fixture);
+}
+
+/// Figures recorded at two commits, saved as CI saves them and as a folder's entries, are
+/// read back by `history budget` alike, with the value, time, link and samples given.
+#[test]
+fn recorded_figures_are_read_back_from_a_ci_result_and_from_a_folder() {
+    use onebudgetspec_e2e::history::{CacheKind, Host, Setup, hourly_commits, run_of, serve_as_ci};
+    const REPOSITORY: &str = "example.test/owner/recorded";
+    let fixture = Fixture::new();
+    budgets(&fixture);
+    fixture.write("figures.json", &figures().to_string());
+    let list = fixture
+        .run(["list", "--json"])
+        .expect_status(0)
+        .stdout
+        .clone();
+    let commits = hourly_commits(REPOSITORY, 2);
+    let runs: Vec<_> = commits
+        .iter()
+        .map(|commit| {
+            let recorded = fixture.run(["record", "--figures", "figures.json", "--json"]);
+            run_of(&recorded.expect_status(1).stdout, &list, REPOSITORY, commit)
+        })
+        .collect();
+    assert_no_command_ran(&fixture);
+    let ci = Host::new();
+    serve_as_ci(&ci, &runs, &commits);
+    let from_ci = Setup::new(
+        &ci,
+        CacheKind::Host,
+        &format!("  - repository: {REPOSITORY}\n"),
+    );
+    let folder_host = Host::new();
+    let mut newest_first = commits.clone();
+    newest_first.reverse();
+    folder_host.set_commits(&newest_first);
+    let from_folder = Setup::new(
+        &folder_host,
+        CacheKind::Host,
+        &format!("  - repository: {REPOSITORY}\n    measurements: {{from: folder, path: runs}}\n"),
+    );
+    write_folder(&from_folder.path().join("runs"), &runs, &commits);
+    let ask = |setup: &Setup, id: &str| -> Vec<Value> {
+        let mut command = Command::new(crate::common::binary());
+        command
+            .args(["history", "budget", id, "--unit", REPOSITORY])
+            .args(["--since", "2026-01-01", "--until", "2027-01-01", "--json"])
+            .current_dir(setup.path())
+            .env("XDG_CONFIG_HOME", setup.path().join("xdg"));
+        for (name, value) in setup.environment() {
+            command.env(name, value);
+        }
+        let run = Run::from(output(&mut command));
+        assert_eq!(run.status, 0, "{id}: {}", run.stderr);
+        let budget = run.json();
+        validate("history-budget", &budget);
+        budget["points"].as_array().expect("points").clone()
+    };
+    for id in ["min-over", "max-within", "max-over", "min-within"] {
+        let points = ask(&from_ci, id);
+        assert_eq!(points.len(), 2, "{id}");
+        assert_eq!(
+            points,
+            ask(&from_folder, id),
+            "{id}: a folder reads as CI does"
+        );
+    }
+    let min_over = ask(&from_ci, "min-over");
+    assert_eq!(min_over[0]["value"].as_f64(), Some(88.0));
+    assert_eq!(min_over[0]["samples"], json!([91.0, 87.0, 88.0]));
+    assert_eq!(
+        (min_over[0]["low"].as_f64(), min_over[0]["high"].as_f64()),
+        (Some(87.0), Some(91.0))
+    );
+    assert_eq!(min_over[0]["measured_at"], "2026-02-03T04:05:06Z");
+    assert_eq!(
+        min_over[0]["link"]["url"], "https://lighthouse.example.test/run/1",
+        "its own link wins"
+    );
+    assert_eq!(
+        min_over[1]["replayed"], true,
+        "the same stated time twice is a replay"
+    );
+    let max_within = ask(&from_ci, "max-within");
+    assert_eq!(max_within[0]["samples"], json!([9.0, 10.0, 9.5]));
+    assert_eq!(
+        max_within[0]["link"]["url"],
+        "https://dashboards.example.test/budget"
+    );
+    let max_over = ask(&from_ci, "max-over");
+    assert_eq!(max_over[0]["measured_at"], "2026-02-03T03:05:06Z");
+    let min_within = ask(&from_ci, "min-within");
+    for absent in ["samples", "low", "high"] {
+        assert!(
+            min_within[0].get(absent).is_none(),
+            "{absent}: {}",
+            min_within[0]
+        );
+    }
+}
+
+/// Each of `runs` written into `folder` as the entry of its commit, as `--record` writes it.
+fn write_folder(
+    folder: &Path,
+    runs: &[onebudgetspec_core::measured::MeasuredRun],
+    commits: &[onebudgetspec_core::history::Commit],
+) {
+    fs::create_dir_all(folder).expect("a folder");
+    for (run, commit) in runs.iter().zip(commits) {
+        fs::write(
+            folder.join(format!("{}.json", commit.sha)),
+            serde_json::to_vec(run).expect("JSON"),
+        )
+        .expect("written");
+    }
 }

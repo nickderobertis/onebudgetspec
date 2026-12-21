@@ -473,11 +473,10 @@ fn statistics(row: &mut ComparisonRow, samples: &[f64]) {
 pub(crate) fn validate_declarations<'a>(
     declarations: impl IntoIterator<Item = &'a ListedBudget>,
 ) -> Result<(), String> {
-    let id_pattern = regex::Regex::new(crate::model::ID_PATTERN).map_err(|e| e.to_string())?;
-    let unit_pattern = regex::Regex::new(crate::model::UNIT_PATTERN).map_err(|e| e.to_string())?;
+    let (id_pattern, unit_pattern) = (&*crate::load::ID, &*crate::load::UNIT);
     declarations
         .into_iter()
-        .try_for_each(|b| validate_declaration(b, &id_pattern, &unit_pattern))
+        .try_for_each(|b| validate_declaration(b, id_pattern, unit_pattern))
 }
 
 fn validate_declaration(
@@ -526,8 +525,7 @@ pub fn validate_run(run: &BudgetRun) -> Result<(), String> {
     }
     chrono::DateTime::parse_from_rfc3339(&run.completed_at)
         .map_err(|e| format!("completed_at: {e}"))?;
-    let id_pattern = regex::Regex::new(crate::model::ID_PATTERN).map_err(|e| e.to_string())?;
-    let unit_pattern = regex::Regex::new(crate::model::UNIT_PATTERN).map_err(|e| e.to_string())?;
+    let (id_pattern, unit_pattern) = (&*crate::load::ID, &*crate::load::UNIT);
     if run
         .enforcement_exclude_labels
         .iter()
@@ -537,7 +535,7 @@ pub fn validate_run(run: &BudgetRun) -> Result<(), String> {
     }
     let mut keys = std::collections::BTreeSet::new();
     for b in &run.catalog {
-        validate_declaration(b, &id_pattern, &unit_pattern)?;
+        validate_declaration(b, id_pattern, unit_pattern)?;
         if !keys.insert((&b.file, &b.id)) {
             return Err("nonfinite threshold or duplicate catalog entry".into());
         }
@@ -593,10 +591,20 @@ pub fn validate_run(run: &BudgetRun) -> Result<(), String> {
 fn validate_result(result: &crate::CheckResult) -> Result<(), String> {
     let valid = if let Some(actual) = result.actual {
         let (verdict, headroom, percent) = crate::judge(result.direction, result.threshold, actual);
+        // The headroom is worked out from the figure and the limit, so a last bit of either,
+        // read apart by a decoder, moves it by a last bit of the larger, and the percentage
+        // by that over the limit. Divided first and held finite, so figures near the
+        // largest double never widen the tolerance to every percentage.
+        let scale = actual.abs().max(result.threshold.abs());
+        let percent_scale = if result.threshold == 0.0 {
+            0.0
+        } else {
+            (100.0 * (scale / result.threshold.abs())).min(f64::MAX)
+        };
         result.verdict == verdict
             && result.error.is_none()
-            && same_number(result.headroom, Some(headroom))
-            && same_number(result.headroom_percent, percent)
+            && same_number(result.headroom, Some(headroom), scale)
+            && same_number(result.headroom_percent, percent, percent_scale)
     } else {
         result.verdict == Verdict::Error
             && result.headroom.is_none()
@@ -616,13 +624,16 @@ fn validate_result(result: &crate::CheckResult) -> Result<(), String> {
     }
 }
 
-fn same_number(left: Option<f64>, right: Option<f64>) -> bool {
+/// Whether `left` and `right` are one number, a JSON decoder's rounding of a final mantissa
+/// bit of either, or of a figure of size `scale` they were worked out from, aside; verdict
+/// comparisons stay exact.
+fn same_number(left: Option<f64>, right: Option<f64>, scale: f64) -> bool {
     match (left, right) {
         (Some(left), Some(right)) => {
-            // JSON decoders can round a final mantissa bit; verdict comparisons stay exact.
             left.is_finite()
                 && right.is_finite()
-                && (left - right).abs() <= 8.0 * f64::EPSILON * left.abs().max(right.abs()).max(1.0)
+                && (left - right).abs()
+                    <= 8.0 * f64::EPSILON * left.abs().max(right.abs()).max(scale).max(1.0)
         }
         (None, None) => true,
         _ => false,
@@ -725,4 +736,47 @@ pub(crate) fn valid_relative_path(file: &str) -> bool {
         && !file
             .split('/')
             .any(|part| part.is_empty() || part == "." || part == "..")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::validate_result;
+
+    /// A result as a run saved it: `actual` judged against `threshold` under `max`, its
+    /// headroom and percentage what judging the figure the run held gave.
+    fn saved(actual: f64, threshold: f64, held: f64) -> crate::CheckResult {
+        let (verdict, headroom, percent) = crate::judge(crate::Direction::Max, threshold, held);
+        serde_json::from_value(serde_json::json!({
+            "id": "near", "file": "budgets.yaml", "labels": [], "unit": "s",
+            "direction": "max", "threshold": threshold, "verdict": verdict,
+            "actual": actual, "headroom": headroom, "headroom_percent": percent,
+            "detail": null, "error": null,
+            "started_at": "2026-01-01T00:00:00Z", "ended_at": "2026-01-01T00:00:05Z",
+            "host": {"load1": null, "cpus": 1, "mem_available_mib": null, "conditions": {}}
+        }))
+        .expect("a result")
+    }
+
+    /// A decoder that reads `actual` a last bit apart moves its headroom by a last bit of
+    /// `actual`, far more than one of the small headroom: the saved result still holds.
+    #[test]
+    fn a_figure_read_a_last_bit_apart_still_agrees_with_its_saved_headroom() {
+        let actual = 102.317_049_677_533_43_f64;
+        let read = saved(actual.next_up(), 110.0, actual);
+        assert_eq!(validate_result(&read), Ok(()));
+        // A headroom off by more than a decoder's rounding still contradicts it.
+        let wrong = saved(actual + 1e-9, 110.0, actual);
+        assert!(validate_result(&wrong).is_err());
+    }
+
+    /// Figures near the largest double keep a finite tolerance: a saved percentage the
+    /// figure and limit do not give is refused.
+    #[test]
+    fn a_percentage_beside_the_largest_figures_is_still_held_to_them() {
+        let read = saved(1e308, 1e308, 1e308);
+        assert_eq!(validate_result(&read), Ok(()));
+        let mut wrong = read;
+        wrong.headroom_percent = Some(50.0);
+        assert!(validate_result(&wrong).is_err());
+    }
 }

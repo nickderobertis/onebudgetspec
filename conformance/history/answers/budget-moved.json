@@ -1,0 +1,950 @@
+{
+  "analysis": {
+    "confidence": { "layer": "default", "value": 0.997 },
+    "min_measurements": { "layer": "default", "value": 5 },
+    "min_measurements_after": { "layer": "default", "value": 3 },
+    "min_noise_ratio": { "layer": "project", "name": "run 1000059", "value": 3.5 },
+    "noise_floor_percent": { "layer": "default", "value": 1.0 }
+  },
+  "limits": [
+    {
+      "at": "2026-01-01T00:00:00Z",
+      "commits": {
+        "commits": [
+          {
+            "author": "Generated Author",
+            "committed_at": "2026-01-01T00:00:00Z",
+            "sha": "5792a398b1dc7368b59ceca08c673afb57e3e9eb",
+            "summary": "commit 0",
+            "url": "https://example.test/example.test/owner/widgets/commit/5792a398b1dc7368b59ceca08c673afb57e3e9eb"
+          }
+        ],
+        "total": 1
+      },
+      "to": 40.0
+    }
+  ],
+  "points": [
+    {
+      "commit": {
+        "author": "Generated Author",
+        "committed_at": "2026-01-01T00:00:00Z",
+        "sha": "5792a398b1dc7368b59ceca08c673afb57e3e9eb",
+        "summary": "commit 0",
+        "url": "https://example.test/example.test/owner/widgets/commit/5792a398b1dc7368b59ceca08c673afb57e3e9eb"
+      },
+      "limit": 40.0,
+      "measured_at": "2026-01-01T00:11:25Z",
+      "replayed": false,
+      "run_url": "https://example.test/example.test/owner/widgets/runs/1000000",
+      "step": 0,
+      "stretch": 0,
+      "value": 19.558712548239264
+    },
+    {
+      "commit": {
+        "author": "Generated Author",
+        "committed_at": "2026-01-01T01:00:00Z",
+        "sha": "9c8ba6da46e996625ec35b1472981f56adf6deb7",
+        "summary": "commit 1",
+        "url": "https://example.test/example.test/owner/widgets/commit/9c8ba6da46e996625ec35b1472981f56adf6deb7"
+      },
+      "limit": 40.0,
+      "measured_at": "2026-01-01T01:11:25Z",
+      "replayed": false,
+      "run_url": "https://example.test/example.test/owner/widgets/runs/1000001",
+      "step": 0,
+      "stretch": 0,
+      "value": 19.753961544632528
+    },
+    {
+      "commit": {
+        "author": "Generated Author",
+        "committed_at": "2026-01-01T02:00:00Z",
+        "sha": "a3f7f8270748dc94821af9f7db72b7d0843c555a",
+        "summary": "commit 2",
+        "url": "https://example.test/example.test/owner/widgets/commit/a3f7f8270748dc94821af9f7db72b7d0843c555a"
+      },
+      "limit": 40.0,
+      "measured_at": "2026-01-01T02:11:25Z",
+      "replayed": false,
+      "run_url": "https://example.test/example.test/owner/widgets/runs/1000002",
+      "step": 0,
+      "stretch": 0,
+      "value": 19.60357123843695
+    },
+    {
+      "commit": {
+        "author": "Generated Author",
+        "committed_at": "2026-01-01T03:00:00Z",
+        "sha": "51df0d4cbb9a7a14a88ef0c7762fd5fdf7c0d8d4",
+        "summary": "commit 3",
+        "url": "https://example.test/example.test/owner/widgets/commit/51df0d4cbb9a7a14a88ef0c7762fd5fdf7c0d8d4"
+      },
+      "limit": 40.0,
+      "measured_at": "2026-01-01T03:11:25Z",
+      "replayed": false,
+      "run_url": "https://example.test/example.test/owner/widgets/runs/1000003",
+      "step": 0,
+      "stretch": 0,
+      "value": 20.476259587961227
+    },
+    {
+      "commit": {
+        "author": "Generated Author",
+        "committed_at": "2026-01-01T04:00:00Z",
+        "sha": "b7980258440b6d5e8725f2ff5ccd362076b02727",
+        "summary": "commit 4",
+        "url": "https://example.test/example.test/owner/widgets/commit/b7980258440b6d5e8725f2ff5ccd362076b02727"
+      },
+      "limit": 40.0,
+      "measured_at": "2026-01-01T04:11:25Z",
+      "replayed": false,
+      "run_url": "https://example.test/example.test/owner/widgets/runs/1000004",
+      "step": 0,
+      "stretch": 0,
+      "value": 20.194960170452045
+    },
+    {
+      "commit": {
+        "author": "Generated Author",
+        "committed_at": "2026-01-01T05:00:00Z",
+        "sha": "db269a2711af23ea2ec4bc68c0c32154784886e2",
+        "summary": "commit 5",
+        "url": "https://example.test/example.test/owner/widgets/commit/db269a2711af23ea2ec4bc68c0c32154784886e2"
+      },
+      "limit": 40.0,
+      "measured_at": "2026-01-01T05:11:25Z",
+      "replayed": false,
+      "run_url": "https://example.test/example.test/owner/widgets/runs/1000005",
+      "step": 0,
+      "stretch": 0,
+      "value": 19.96601965141189
+    },
+    {
+      "commit": {
+        "author": "Generated Author",
+        "committed_at": "2026-01-01T06:00:00Z",
+        "sha": "595077c00a92eeb9ade810d01adff65148168897",
+        "summary": "commit 6",
+        "url": "https://example.test/example.test/owner/widgets/commit/595077c00a92eeb9ade810d01adff65148168897"
+      },
+      "limit": 40.0,
+      "measured_at": "2026-01-01T06:11:25Z",
+      "replayed": false,
+      "run_url": "https://example.test/example.test/owner/widgets/runs/1000006",
+      "step": 0,
+      "stretch": 0,
+      "value": 20.204130097700702
+    },
+    {
+      "commit": {
+        "author": "Generated Author",
+        "committed_at": "2026-01-01T07:00:00Z",
+        "sha": "982256ed5571fa38ed1fb705393482270b2e461c",
+        "summary": "commit 7",
+        "url": "https://example.test/example.test/owner/widgets/commit/982256ed5571fa38ed1fb705393482270b2e461c"
+      },
+      "limit": 40.0,
+      "measured_at": "2026-01-01T07:11:25Z",
+      "replayed": false,
+      "run_url": "https://example.test/example.test/owner/widgets/runs/1000007",
+      "step": 0,
+      "stretch": 0,
+      "value": 20.77082604826092
+    },
+    {
+      "commit": {
+        "author": "Generated Author",
+        "committed_at": "2026-01-01T08:00:00Z",
+        "sha": "c1e79036986d345fe528bc722838a69b37819ba8",
+        "summary": "commit 8",
+        "url": "https://example.test/example.test/owner/widgets/commit/c1e79036986d345fe528bc722838a69b37819ba8"
+      },
+      "limit": 40.0,
+      "measured_at": "2026-01-01T08:11:25Z",
+      "replayed": false,
+      "run_url": "https://example.test/example.test/owner/widgets/runs/1000008",
+      "step": 0,
+      "stretch": 0,
+      "value": 19.72449192116749
+    },
+    {
+      "commit": {
+        "author": "Generated Author",
+        "committed_at": "2026-01-01T09:00:00Z",
+        "sha": "53d01cc8afb4fac4b06665db3c353e0d05a2dba1",
+        "summary": "commit 9",
+        "url": "https://example.test/example.test/owner/widgets/commit/53d01cc8afb4fac4b06665db3c353e0d05a2dba1"
+      },
+      "limit": 40.0,
+      "measured_at": "2026-01-01T09:11:25Z",
+      "replayed": false,
+      "run_url": "https://example.test/example.test/owner/widgets/runs/1000009",
+      "step": 0,
+      "stretch": 0,
+      "value": 20.32423904961618
+    },
+    {
+      "commit": {
+        "author": "Generated Author",
+        "committed_at": "2026-01-01T10:00:00Z",
+        "sha": "fb561b3887b6b91633bd7e156dcabb499438522a",
+        "summary": "commit 10",
+        "url": "https://example.test/example.test/owner/widgets/commit/fb561b3887b6b91633bd7e156dcabb499438522a"
+      },
+      "limit": 40.0,
+      "measured_at": "2026-01-01T10:11:25Z",
+      "replayed": false,
+      "run_url": "https://example.test/example.test/owner/widgets/runs/1000010",
+      "step": 0,
+      "stretch": 0,
+      "value": 19.937826275208682
+    },
+    {
+      "commit": {
+        "author": "Generated Author",
+        "committed_at": "2026-01-01T11:00:00Z",
+        "sha": "2747a8a51f6c58f53d2ce6ea230402ce11ee3771",
+        "summary": "commit 11",
+        "url": "https://example.test/example.test/owner/widgets/commit/2747a8a51f6c58f53d2ce6ea230402ce11ee3771"
+      },
+      "limit": 40.0,
+      "measured_at": "2026-01-01T11:11:25Z",
+      "replayed": false,
+      "run_url": "https://example.test/example.test/owner/widgets/runs/1000011",
+      "step": 0,
+      "stretch": 0,
+      "value": 19.863210853117
+    },
+    {
+      "commit": {
+        "author": "Generated Author",
+        "committed_at": "2026-01-01T12:00:00Z",
+        "sha": "b7d72e631b0f3a22323fc9776805e7240db86494",
+        "summary": "commit 12",
+        "url": "https://example.test/example.test/owner/widgets/commit/b7d72e631b0f3a22323fc9776805e7240db86494"
+      },
+      "limit": 40.0,
+      "measured_at": "2026-01-01T12:11:25Z",
+      "replayed": false,
+      "run_url": "https://example.test/example.test/owner/widgets/runs/1000012",
+      "step": 0,
+      "stretch": 0,
+      "value": 20.294726831656227
+    },
+    {
+      "commit": {
+        "author": "Generated Author",
+        "committed_at": "2026-01-01T13:00:00Z",
+        "sha": "9fa4c6fb4f7e514718606402a481916c6b19f957",
+        "summary": "commit 13",
+        "url": "https://example.test/example.test/owner/widgets/commit/9fa4c6fb4f7e514718606402a481916c6b19f957"
+      },
+      "limit": 40.0,
+      "measured_at": "2026-01-01T13:11:25Z",
+      "replayed": false,
+      "run_url": "https://example.test/example.test/owner/widgets/runs/1000013",
+      "step": 0,
+      "stretch": 0,
+      "value": 20.174116747924657
+    },
+    {
+      "commit": {
+        "author": "Generated Author",
+        "committed_at": "2026-01-01T14:00:00Z",
+        "sha": "cea2f88dd41cad58ce64fa19bc11ce75570b0075",
+        "summary": "commit 14",
+        "url": "https://example.test/example.test/owner/widgets/commit/cea2f88dd41cad58ce64fa19bc11ce75570b0075"
+      },
+      "limit": 40.0,
+      "measured_at": "2026-01-01T14:11:25Z",
+      "replayed": false,
+      "run_url": "https://example.test/example.test/owner/widgets/runs/1000014",
+      "step": 0,
+      "stretch": 0,
+      "value": 20.265838901971435
+    },
+    {
+      "commit": {
+        "author": "Generated Author",
+        "committed_at": "2026-01-01T15:00:00Z",
+        "sha": "01e5484b7502f6e4ed0214769761f0c8d22e7ede",
+        "summary": "commit 15",
+        "url": "https://example.test/example.test/owner/widgets/commit/01e5484b7502f6e4ed0214769761f0c8d22e7ede"
+      },
+      "limit": 40.0,
+      "measured_at": "2026-01-01T15:11:25Z",
+      "replayed": false,
+      "run_url": "https://example.test/example.test/owner/widgets/runs/1000015",
+      "step": 0,
+      "stretch": 0,
+      "value": 19.61961429394826
+    },
+    {
+      "commit": {
+        "author": "Generated Author",
+        "committed_at": "2026-01-01T16:00:00Z",
+        "sha": "df50bcd871de34e8f87a054b51b2450977781f72",
+        "summary": "commit 16",
+        "url": "https://example.test/example.test/owner/widgets/commit/df50bcd871de34e8f87a054b51b2450977781f72"
+      },
+      "limit": 40.0,
+      "measured_at": "2026-01-01T16:11:25Z",
+      "replayed": false,
+      "run_url": "https://example.test/example.test/owner/widgets/runs/1000016",
+      "step": 0,
+      "stretch": 0,
+      "value": 19.676919495626386
+    },
+    {
+      "commit": {
+        "author": "Generated Author",
+        "committed_at": "2026-01-01T17:00:00Z",
+        "sha": "a8d4ebdfd71e5e2905aeec4ef17eb5adc252bc3a",
+        "summary": "commit 17",
+        "url": "https://example.test/example.test/owner/widgets/commit/a8d4ebdfd71e5e2905aeec4ef17eb5adc252bc3a"
+      },
+      "limit": 40.0,
+      "measured_at": "2026-01-01T17:11:25Z",
+      "replayed": false,
+      "run_url": "https://example.test/example.test/owner/widgets/runs/1000017",
+      "step": 0,
+      "stretch": 0,
+      "value": 19.38692157535366
+    },
+    {
+      "commit": {
+        "author": "Generated Author",
+        "committed_at": "2026-01-01T18:00:00Z",
+        "sha": "563ed0a25d625210fd42403df93fcd4880aea16e",
+        "summary": "commit 18",
+        "url": "https://example.test/example.test/owner/widgets/commit/563ed0a25d625210fd42403df93fcd4880aea16e"
+      },
+      "limit": 40.0,
+      "measured_at": "2026-01-01T18:11:25Z",
+      "replayed": false,
+      "run_url": "https://example.test/example.test/owner/widgets/runs/1000018",
+      "step": 0,
+      "stretch": 0,
+      "value": 19.470946510642435
+    },
+    {
+      "commit": {
+        "author": "Generated Author",
+        "committed_at": "2026-01-01T19:00:00Z",
+        "sha": "a1e02d3c70456fb494c8f14ad39577513f62cc19",
+        "summary": "commit 19",
+        "url": "https://example.test/example.test/owner/widgets/commit/a1e02d3c70456fb494c8f14ad39577513f62cc19"
+      },
+      "limit": 40.0,
+      "measured_at": "2026-01-01T19:11:25Z",
+      "replayed": false,
+      "run_url": "https://example.test/example.test/owner/widgets/runs/1000019",
+      "step": 0,
+      "stretch": 0,
+      "value": 20.01766100309114
+    },
+    {
+      "commit": {
+        "author": "Generated Author",
+        "committed_at": "2026-01-01T20:00:00Z",
+        "sha": "efd5fb2aad01b20bd2332dd67f86cabb994a5bb5",
+        "summary": "commit 20",
+        "url": "https://example.test/example.test/owner/widgets/commit/efd5fb2aad01b20bd2332dd67f86cabb994a5bb5"
+      },
+      "limit": 40.0,
+      "measured_at": "2026-01-01T20:11:25Z",
+      "replayed": false,
+      "run_url": "https://example.test/example.test/owner/widgets/runs/1000020",
+      "step": 0,
+      "stretch": 0,
+      "value": 19.85662951363375
+    },
+    {
+      "commit": {
+        "author": "Generated Author",
+        "committed_at": "2026-01-01T21:00:00Z",
+        "sha": "aebd6cb77a905bd53bbcaef2ce4576401832dbaf",
+        "summary": "commit 21",
+        "url": "https://example.test/example.test/owner/widgets/commit/aebd6cb77a905bd53bbcaef2ce4576401832dbaf"
+      },
+      "limit": 40.0,
+      "measured_at": "2026-01-01T21:11:25Z",
+      "replayed": false,
+      "run_url": "https://example.test/example.test/owner/widgets/runs/1000021",
+      "step": 0,
+      "stretch": 0,
+      "value": 19.7945713016922
+    },
+    {
+      "commit": {
+        "author": "Generated Author",
+        "committed_at": "2026-01-01T22:00:00Z",
+        "sha": "2e878bed2da0ba63419e5a951350b636dc3ee201",
+        "summary": "commit 22",
+        "url": "https://example.test/example.test/owner/widgets/commit/2e878bed2da0ba63419e5a951350b636dc3ee201"
+      },
+      "limit": 40.0,
+      "measured_at": "2026-01-01T22:11:25Z",
+      "replayed": false,
+      "run_url": "https://example.test/example.test/owner/widgets/runs/1000022",
+      "step": 0,
+      "stretch": 0,
+      "value": 19.676215473928018
+    },
+    {
+      "commit": {
+        "author": "Generated Author",
+        "committed_at": "2026-01-01T23:00:00Z",
+        "sha": "c3f75041389153972d925441df1049a5f0703997",
+        "summary": "commit 23",
+        "url": "https://example.test/example.test/owner/widgets/commit/c3f75041389153972d925441df1049a5f0703997"
+      },
+      "limit": 40.0,
+      "measured_at": "2026-01-01T23:11:25Z",
+      "replayed": false,
+      "run_url": "https://example.test/example.test/owner/widgets/runs/1000023",
+      "step": 0,
+      "stretch": 0,
+      "value": 20.496480213531274
+    },
+    {
+      "commit": {
+        "author": "Generated Author",
+        "committed_at": "2026-01-02T00:00:00Z",
+        "sha": "9ff94c18022bb76138a3ef54f489baf874100238",
+        "summary": "commit 24",
+        "url": "https://example.test/example.test/owner/widgets/commit/9ff94c18022bb76138a3ef54f489baf874100238"
+      },
+      "limit": 40.0,
+      "measured_at": "2026-01-02T00:11:25Z",
+      "replayed": false,
+      "run_url": "https://example.test/example.test/owner/widgets/runs/1000024",
+      "step": 0,
+      "stretch": 0,
+      "value": 20.4372180507609
+    },
+    {
+      "commit": {
+        "author": "Generated Author",
+        "committed_at": "2026-01-02T01:00:00Z",
+        "sha": "3b18c4bf2d2ec400f4e5ee2bf9f9e2f3c2ecade0",
+        "summary": "commit 25",
+        "url": "https://example.test/example.test/owner/widgets/commit/3b18c4bf2d2ec400f4e5ee2bf9f9e2f3c2ecade0"
+      },
+      "limit": 40.0,
+      "measured_at": "2026-01-02T01:11:25Z",
+      "replayed": false,
+      "run_url": "https://example.test/example.test/owner/widgets/runs/1000025",
+      "step": 0,
+      "stretch": 0,
+      "value": 20.32694498162677
+    },
+    {
+      "commit": {
+        "author": "Generated Author",
+        "committed_at": "2026-01-02T02:00:00Z",
+        "sha": "6745c3bb7d58272f1215ad0ed8536bc13e92d65f",
+        "summary": "commit 26",
+        "url": "https://example.test/example.test/owner/widgets/commit/6745c3bb7d58272f1215ad0ed8536bc13e92d65f"
+      },
+      "limit": 40.0,
+      "measured_at": "2026-01-02T02:11:25Z",
+      "replayed": false,
+      "run_url": "https://example.test/example.test/owner/widgets/runs/1000026",
+      "step": 0,
+      "stretch": 0,
+      "value": 21.109968201622685
+    },
+    {
+      "commit": {
+        "author": "Generated Author",
+        "committed_at": "2026-01-02T03:00:00Z",
+        "sha": "f82ea19154b3ff3ec69262c1bdf95efea0187637",
+        "summary": "commit 27",
+        "url": "https://example.test/example.test/owner/widgets/commit/f82ea19154b3ff3ec69262c1bdf95efea0187637"
+      },
+      "limit": 40.0,
+      "measured_at": "2026-01-02T03:11:25Z",
+      "replayed": false,
+      "run_url": "https://example.test/example.test/owner/widgets/runs/1000027",
+      "step": 0,
+      "stretch": 0,
+      "value": 20.107162440243627
+    },
+    {
+      "commit": {
+        "author": "Generated Author",
+        "committed_at": "2026-01-02T04:00:00Z",
+        "sha": "55f79ed6bc481d2f005be5f83c731d822f14fe5b",
+        "summary": "commit 28",
+        "url": "https://example.test/example.test/owner/widgets/commit/55f79ed6bc481d2f005be5f83c731d822f14fe5b"
+      },
+      "limit": 40.0,
+      "measured_at": "2026-01-02T04:11:25Z",
+      "replayed": false,
+      "run_url": "https://example.test/example.test/owner/widgets/runs/1000028",
+      "step": 0,
+      "stretch": 0,
+      "value": 19.75027460284527
+    },
+    {
+      "commit": {
+        "author": "Generated Author",
+        "committed_at": "2026-01-02T05:00:00Z",
+        "sha": "d3813961470b0de7b1a6e408e73f87c461154794",
+        "summary": "commit 29",
+        "url": "https://example.test/example.test/owner/widgets/commit/d3813961470b0de7b1a6e408e73f87c461154794"
+      },
+      "limit": 40.0,
+      "measured_at": "2026-01-02T05:11:25Z",
+      "replayed": false,
+      "run_url": "https://example.test/example.test/owner/widgets/runs/1000029",
+      "step": 0,
+      "stretch": 0,
+      "value": 19.55392924023353
+    },
+    {
+      "commit": {
+        "author": "Generated Author",
+        "committed_at": "2026-01-02T06:00:00Z",
+        "sha": "f8c5b857ae507d762de41551712332e4f42a6f30",
+        "summary": "commit 30",
+        "url": "https://example.test/example.test/owner/widgets/commit/f8c5b857ae507d762de41551712332e4f42a6f30"
+      },
+      "limit": 40.0,
+      "measured_at": "2026-01-02T06:11:25Z",
+      "replayed": false,
+      "run_url": "https://example.test/example.test/owner/widgets/runs/1000030",
+      "step": 0,
+      "stretch": 0,
+      "value": 20.242155960624256
+    },
+    {
+      "commit": {
+        "author": "Generated Author",
+        "committed_at": "2026-01-02T07:00:00Z",
+        "sha": "b92ed984d9d9b954adfee90cce2f97d3ef80de40",
+        "summary": "commit 31",
+        "url": "https://example.test/example.test/owner/widgets/commit/b92ed984d9d9b954adfee90cce2f97d3ef80de40"
+      },
+      "limit": 40.0,
+      "measured_at": "2026-01-02T07:11:25Z",
+      "replayed": false,
+      "run_url": "https://example.test/example.test/owner/widgets/runs/1000031",
+      "step": 0,
+      "stretch": 0,
+      "value": 20.41394325259409
+    },
+    {
+      "commit": {
+        "author": "Generated Author",
+        "committed_at": "2026-01-02T08:00:00Z",
+        "sha": "86bb6bd80f7e33f63dba1bf1e813500ddc963b8d",
+        "summary": "commit 32",
+        "url": "https://example.test/example.test/owner/widgets/commit/86bb6bd80f7e33f63dba1bf1e813500ddc963b8d"
+      },
+      "limit": 40.0,
+      "measured_at": "2026-01-02T08:11:25Z",
+      "replayed": false,
+      "run_url": "https://example.test/example.test/owner/widgets/runs/1000032",
+      "step": 0,
+      "stretch": 0,
+      "value": 19.74342568115691
+    },
+    {
+      "commit": {
+        "author": "Generated Author",
+        "committed_at": "2026-01-02T09:00:00Z",
+        "sha": "07aaf5ea096b8273cbb31a7187e81ed48ab09e2c",
+        "summary": "commit 33",
+        "url": "https://example.test/example.test/owner/widgets/commit/07aaf5ea096b8273cbb31a7187e81ed48ab09e2c"
+      },
+      "limit": 40.0,
+      "measured_at": "2026-01-02T09:11:25Z",
+      "replayed": false,
+      "run_url": "https://example.test/example.test/owner/widgets/runs/1000033",
+      "step": 0,
+      "stretch": 0,
+      "value": 20.32906651790069
+    },
+    {
+      "commit": {
+        "author": "Generated Author",
+        "committed_at": "2026-01-02T10:00:00Z",
+        "sha": "9c5a752833b973933e37dcb0e76c03b79a7ead74",
+        "summary": "commit 34",
+        "url": "https://example.test/example.test/owner/widgets/commit/9c5a752833b973933e37dcb0e76c03b79a7ead74"
+      },
+      "limit": 40.0,
+      "measured_at": "2026-01-02T10:11:25Z",
+      "replayed": false,
+      "run_url": "https://example.test/example.test/owner/widgets/runs/1000034",
+      "step": 0,
+      "stretch": 0,
+      "value": 20.470900418612942
+    },
+    {
+      "commit": {
+        "author": "Generated Author",
+        "committed_at": "2026-01-02T11:00:00Z",
+        "sha": "935e4642883a5977b0e66e020f7f51e3a5cdcbe5",
+        "summary": "commit 35",
+        "url": "https://example.test/example.test/owner/widgets/commit/935e4642883a5977b0e66e020f7f51e3a5cdcbe5"
+      },
+      "limit": 40.0,
+      "measured_at": "2026-01-02T11:11:25Z",
+      "replayed": false,
+      "run_url": "https://example.test/example.test/owner/widgets/runs/1000035",
+      "step": 0,
+      "stretch": 0,
+      "value": 19.027187627489276
+    },
+    {
+      "commit": {
+        "author": "Generated Author",
+        "committed_at": "2026-01-02T12:00:00Z",
+        "sha": "87c89633855c394c0e315da584784e190ad8bbc9",
+        "summary": "commit 36",
+        "url": "https://example.test/example.test/owner/widgets/commit/87c89633855c394c0e315da584784e190ad8bbc9"
+      },
+      "limit": 40.0,
+      "measured_at": "2026-01-02T12:11:25Z",
+      "replayed": false,
+      "run_url": "https://example.test/example.test/owner/widgets/runs/1000036",
+      "step": 0,
+      "stretch": 0,
+      "value": 20.361838688295947
+    },
+    {
+      "commit": {
+        "author": "Generated Author",
+        "committed_at": "2026-01-02T13:00:00Z",
+        "sha": "063a1f4578ea84ee97e4acf3747c0d5897fae6cc",
+        "summary": "commit 37",
+        "url": "https://example.test/example.test/owner/widgets/commit/063a1f4578ea84ee97e4acf3747c0d5897fae6cc"
+      },
+      "limit": 40.0,
+      "measured_at": "2026-01-02T13:11:25Z",
+      "replayed": false,
+      "run_url": "https://example.test/example.test/owner/widgets/runs/1000037",
+      "step": 0,
+      "stretch": 0,
+      "value": 19.220390002252007
+    },
+    {
+      "commit": {
+        "author": "Generated Author",
+        "committed_at": "2026-01-02T14:00:00Z",
+        "sha": "ae899ccf9fe482f71d218c0a3eff4bea2dab5d3d",
+        "summary": "commit 38",
+        "url": "https://example.test/example.test/owner/widgets/commit/ae899ccf9fe482f71d218c0a3eff4bea2dab5d3d"
+      },
+      "limit": 40.0,
+      "measured_at": "2026-01-02T14:11:25Z",
+      "replayed": false,
+      "run_url": "https://example.test/example.test/owner/widgets/runs/1000038",
+      "step": 0,
+      "stretch": 0,
+      "value": 20.177453031197718
+    },
+    {
+      "commit": {
+        "author": "Generated Author",
+        "committed_at": "2026-01-02T15:00:00Z",
+        "sha": "0000173af3758405c68ce2066fca9ab7a00f9151",
+        "summary": "commit 39",
+        "url": "https://example.test/example.test/owner/widgets/commit/0000173af3758405c68ce2066fca9ab7a00f9151"
+      },
+      "limit": 40.0,
+      "measured_at": "2026-01-02T15:11:25Z",
+      "replayed": false,
+      "run_url": "https://example.test/example.test/owner/widgets/runs/1000039",
+      "step": 0,
+      "stretch": 0,
+      "value": 20.7181247251868
+    }
+  ],
+  "regressions": [],
+  "row": {
+    "baseline": {
+      "first": {
+        "author": "Generated Author",
+        "committed_at": "2026-01-01T00:00:00Z",
+        "sha": "5792a398b1dc7368b59ceca08c673afb57e3e9eb",
+        "summary": "commit 0",
+        "url": "https://example.test/example.test/owner/widgets/commit/5792a398b1dc7368b59ceca08c673afb57e3e9eb"
+      },
+      "from": "2026-01-01T00:11:25Z",
+      "high": 21.447453620096432,
+      "last": {
+        "author": "Generated Author",
+        "committed_at": "2026-01-02T15:00:00Z",
+        "sha": "0000173af3758405c68ce2066fca9ab7a00f9151",
+        "summary": "commit 39",
+        "url": "https://example.test/example.test/owner/widgets/commit/0000173af3758405c68ce2066fca9ab7a00f9151"
+      },
+      "low": 18.607488093495952,
+      "mean": 20.027470856796192,
+      "measurements": 40,
+      "noise": "measured",
+      "sd": 0.4430604583829815,
+      "to": "2026-01-02T15:11:25Z"
+    },
+    "commit_related": true,
+    "current": 20.7181247251868,
+    "description": "queue-depth as generated",
+    "direction": "max",
+    "file": "services/api/budgets.yaml",
+    "id": "queue-depth",
+    "labels": [],
+    "limit": 40.0,
+    "measure_unit": "s",
+    "measured_at": "2026-01-02T15:11:25Z",
+    "over_limit": false,
+    "path": ["services", "api"],
+    "position": 1.5588253370911451,
+    "removed": {
+      "at": "2026-01-02T16:00:00Z",
+      "commits": {
+        "commits": [
+          {
+            "author": "Generated Author",
+            "committed_at": "2026-01-02T16:00:00Z",
+            "sha": "c1d4faac84af2200c4aa7d08f31498c9b5ed00a7",
+            "summary": "commit 40",
+            "url": "https://example.test/example.test/owner/widgets/commit/c1d4faac84af2200c4aa7d08f31498c9b5ed00a7"
+          }
+        ],
+        "total": 1
+      }
+    },
+    "state": "normal",
+    "trend": [
+      { "at": "2026-01-01T00:11:25Z", "step": 0, "value": 19.558712548239264 },
+      { "at": "2026-01-01T01:11:25Z", "step": 0, "value": 19.753961544632528 },
+      { "at": "2026-01-01T02:11:25Z", "step": 0, "value": 19.60357123843695 },
+      { "at": "2026-01-01T03:11:25Z", "step": 0, "value": 20.476259587961227 },
+      { "at": "2026-01-01T04:11:25Z", "step": 0, "value": 20.194960170452045 },
+      { "at": "2026-01-01T05:11:25Z", "step": 0, "value": 19.96601965141189 },
+      { "at": "2026-01-01T06:11:25Z", "step": 0, "value": 20.204130097700702 },
+      { "at": "2026-01-01T07:11:25Z", "step": 0, "value": 20.77082604826092 },
+      { "at": "2026-01-01T08:11:25Z", "step": 0, "value": 19.72449192116749 },
+      { "at": "2026-01-01T09:11:25Z", "step": 0, "value": 20.32423904961618 },
+      { "at": "2026-01-01T10:11:25Z", "step": 0, "value": 19.937826275208682 },
+      { "at": "2026-01-01T11:11:25Z", "step": 0, "value": 19.863210853117 },
+      { "at": "2026-01-01T12:11:25Z", "step": 0, "value": 20.294726831656227 },
+      { "at": "2026-01-01T13:11:25Z", "step": 0, "value": 20.174116747924657 },
+      { "at": "2026-01-01T14:11:25Z", "step": 0, "value": 20.265838901971435 },
+      { "at": "2026-01-01T15:11:25Z", "step": 0, "value": 19.61961429394826 },
+      { "at": "2026-01-01T16:11:25Z", "step": 0, "value": 19.676919495626386 },
+      { "at": "2026-01-01T17:11:25Z", "step": 0, "value": 19.38692157535366 },
+      { "at": "2026-01-01T18:11:25Z", "step": 0, "value": 19.470946510642435 },
+      { "at": "2026-01-01T19:11:25Z", "step": 0, "value": 20.01766100309114 },
+      { "at": "2026-01-01T20:11:25Z", "step": 0, "value": 19.85662951363375 },
+      { "at": "2026-01-01T21:11:25Z", "step": 0, "value": 19.7945713016922 },
+      { "at": "2026-01-01T22:11:25Z", "step": 0, "value": 19.676215473928018 },
+      { "at": "2026-01-01T23:11:25Z", "step": 0, "value": 20.496480213531274 },
+      { "at": "2026-01-02T00:11:25Z", "step": 0, "value": 20.4372180507609 },
+      { "at": "2026-01-02T01:11:25Z", "step": 0, "value": 20.32694498162677 },
+      { "at": "2026-01-02T02:11:25Z", "step": 0, "value": 21.109968201622685 },
+      { "at": "2026-01-02T03:11:25Z", "step": 0, "value": 20.107162440243627 },
+      { "at": "2026-01-02T04:11:25Z", "step": 0, "value": 19.75027460284527 },
+      { "at": "2026-01-02T05:11:25Z", "step": 0, "value": 19.55392924023353 },
+      { "at": "2026-01-02T06:11:25Z", "step": 0, "value": 20.242155960624256 },
+      { "at": "2026-01-02T07:11:25Z", "step": 0, "value": 20.41394325259409 },
+      { "at": "2026-01-02T08:11:25Z", "step": 0, "value": 19.74342568115691 },
+      { "at": "2026-01-02T09:11:25Z", "step": 0, "value": 20.32906651790069 },
+      { "at": "2026-01-02T10:11:25Z", "step": 0, "value": 20.470900418612942 },
+      { "at": "2026-01-02T11:11:25Z", "step": 0, "value": 19.027187627489276 },
+      { "at": "2026-01-02T12:11:25Z", "step": 0, "value": 20.361838688295947 },
+      { "at": "2026-01-02T13:11:25Z", "step": 0, "value": 19.220390002252007 },
+      { "at": "2026-01-02T14:11:25Z", "step": 0, "value": 20.177453031197718 },
+      { "at": "2026-01-02T15:11:25Z", "step": 0, "value": 20.7181247251868 }
+    ],
+    "unit": "example.test/owner/widgets"
+  },
+  "schema_version": 1,
+  "steps": [
+    {
+      "first": {
+        "author": "Generated Author",
+        "committed_at": "2026-01-01T00:00:00Z",
+        "sha": "5792a398b1dc7368b59ceca08c673afb57e3e9eb",
+        "summary": "commit 0",
+        "url": "https://example.test/example.test/owner/widgets/commit/5792a398b1dc7368b59ceca08c673afb57e3e9eb"
+      },
+      "from": "2026-01-01T00:11:25Z",
+      "high": 21.447453620096432,
+      "last": {
+        "author": "Generated Author",
+        "committed_at": "2026-01-02T15:00:00Z",
+        "sha": "0000173af3758405c68ce2066fca9ab7a00f9151",
+        "summary": "commit 39",
+        "url": "https://example.test/example.test/owner/widgets/commit/0000173af3758405c68ce2066fca9ab7a00f9151"
+      },
+      "low": 18.607488093495952,
+      "mean": 20.027470856796192,
+      "measurements": 40,
+      "noise": "measured",
+      "sd": 0.4430604583829815,
+      "stretch": 0,
+      "to": "2026-01-02T15:11:25Z"
+    }
+  ],
+  "stretches": [
+    {
+      "command": ["node", "measure.js", "queue-depth"],
+      "commit_related": true,
+      "direction": "max",
+      "from": "2026-01-01T00:00:00Z",
+      "measure": "reported",
+      "measure_unit": "s",
+      "to": "2026-01-02T15:00:00Z"
+    }
+  ],
+  "unmeasured_commits": [
+    {
+      "author": "Generated Author",
+      "committed_at": "2026-01-02T16:00:00Z",
+      "sha": "c1d4faac84af2200c4aa7d08f31498c9b5ed00a7",
+      "summary": "commit 40",
+      "url": "https://example.test/example.test/owner/widgets/commit/c1d4faac84af2200c4aa7d08f31498c9b5ed00a7"
+    },
+    {
+      "author": "Generated Author",
+      "committed_at": "2026-01-02T17:00:00Z",
+      "sha": "651ea44f63510eb97c7dbe082ae39b14226fef97",
+      "summary": "commit 41",
+      "url": "https://example.test/example.test/owner/widgets/commit/651ea44f63510eb97c7dbe082ae39b14226fef97"
+    },
+    {
+      "author": "Generated Author",
+      "committed_at": "2026-01-02T18:00:00Z",
+      "sha": "4090bd49e3c7d5ffaf6f6b12ba27ae01c9623ad9",
+      "summary": "commit 42",
+      "url": "https://example.test/example.test/owner/widgets/commit/4090bd49e3c7d5ffaf6f6b12ba27ae01c9623ad9"
+    },
+    {
+      "author": "Generated Author",
+      "committed_at": "2026-01-02T19:00:00Z",
+      "sha": "cce9b530be6859be51fc3d5ab4a20483e5163cc4",
+      "summary": "commit 43",
+      "url": "https://example.test/example.test/owner/widgets/commit/cce9b530be6859be51fc3d5ab4a20483e5163cc4"
+    },
+    {
+      "author": "Generated Author",
+      "committed_at": "2026-01-02T20:00:00Z",
+      "sha": "a07b0998b2e01361c0e47b9e0a9ceb031e350034",
+      "summary": "commit 44",
+      "url": "https://example.test/example.test/owner/widgets/commit/a07b0998b2e01361c0e47b9e0a9ceb031e350034"
+    },
+    {
+      "author": "Generated Author",
+      "committed_at": "2026-01-02T21:00:00Z",
+      "sha": "41104f787356f48d17b95cdd097ffeaccbb2ab76",
+      "summary": "commit 45",
+      "url": "https://example.test/example.test/owner/widgets/commit/41104f787356f48d17b95cdd097ffeaccbb2ab76"
+    },
+    {
+      "author": "Generated Author",
+      "committed_at": "2026-01-02T22:00:00Z",
+      "sha": "cf38d16f4d4635def3389cd2e9d3c400d7b3a4ce",
+      "summary": "commit 46",
+      "url": "https://example.test/example.test/owner/widgets/commit/cf38d16f4d4635def3389cd2e9d3c400d7b3a4ce"
+    },
+    {
+      "author": "Generated Author",
+      "committed_at": "2026-01-02T23:00:00Z",
+      "sha": "707fe5405a5a0bf7809cb3766b32c27b9ed1ec40",
+      "summary": "commit 47",
+      "url": "https://example.test/example.test/owner/widgets/commit/707fe5405a5a0bf7809cb3766b32c27b9ed1ec40"
+    },
+    {
+      "author": "Generated Author",
+      "committed_at": "2026-01-03T00:00:00Z",
+      "sha": "08cbdb830bcbc94f929b08cc774d81cd73253eb1",
+      "summary": "commit 48",
+      "url": "https://example.test/example.test/owner/widgets/commit/08cbdb830bcbc94f929b08cc774d81cd73253eb1"
+    },
+    {
+      "author": "Generated Author",
+      "committed_at": "2026-01-03T01:00:00Z",
+      "sha": "5572a7d08813c84c8a59d3581f0724c351f35472",
+      "summary": "commit 49",
+      "url": "https://example.test/example.test/owner/widgets/commit/5572a7d08813c84c8a59d3581f0724c351f35472"
+    },
+    {
+      "author": "Generated Author",
+      "committed_at": "2026-01-03T02:00:00Z",
+      "sha": "7486b1e65c7c50c78fbddbbf0d5f5cc9ffd1a667",
+      "summary": "commit 50",
+      "url": "https://example.test/example.test/owner/widgets/commit/7486b1e65c7c50c78fbddbbf0d5f5cc9ffd1a667"
+    },
+    {
+      "author": "Generated Author",
+      "committed_at": "2026-01-03T03:00:00Z",
+      "sha": "1a1ee7cc45f696272f96a9b185309050e1a41e94",
+      "summary": "commit 51",
+      "url": "https://example.test/example.test/owner/widgets/commit/1a1ee7cc45f696272f96a9b185309050e1a41e94"
+    },
+    {
+      "author": "Generated Author",
+      "committed_at": "2026-01-03T04:00:00Z",
+      "sha": "ea09b22d97e74c913b092c1670c5bdddd2498ff5",
+      "summary": "commit 52",
+      "url": "https://example.test/example.test/owner/widgets/commit/ea09b22d97e74c913b092c1670c5bdddd2498ff5"
+    },
+    {
+      "author": "Generated Author",
+      "committed_at": "2026-01-03T05:00:00Z",
+      "sha": "a309d39e202ef2dd7fbf0e2a3ffa6c7975310740",
+      "summary": "commit 53",
+      "url": "https://example.test/example.test/owner/widgets/commit/a309d39e202ef2dd7fbf0e2a3ffa6c7975310740"
+    },
+    {
+      "author": "Generated Author",
+      "committed_at": "2026-01-03T06:00:00Z",
+      "sha": "aef7133384160bb6f71a107b943eda4d15f0c352",
+      "summary": "commit 54",
+      "url": "https://example.test/example.test/owner/widgets/commit/aef7133384160bb6f71a107b943eda4d15f0c352"
+    },
+    {
+      "author": "Generated Author",
+      "committed_at": "2026-01-03T07:00:00Z",
+      "sha": "bd60a71eb2d0c24243fdb17f8a96f16d089956e4",
+      "summary": "commit 55",
+      "url": "https://example.test/example.test/owner/widgets/commit/bd60a71eb2d0c24243fdb17f8a96f16d089956e4"
+    },
+    {
+      "author": "Generated Author",
+      "committed_at": "2026-01-03T08:00:00Z",
+      "sha": "ba03de432a7b136c11a8b6644238ff0f6586bae6",
+      "summary": "commit 56",
+      "url": "https://example.test/example.test/owner/widgets/commit/ba03de432a7b136c11a8b6644238ff0f6586bae6"
+    },
+    {
+      "author": "Generated Author",
+      "committed_at": "2026-01-03T09:00:00Z",
+      "sha": "15bb0dffd88779a0bfe9ca31d0c8ce62059bbf1b",
+      "summary": "commit 57",
+      "url": "https://example.test/example.test/owner/widgets/commit/15bb0dffd88779a0bfe9ca31d0c8ce62059bbf1b"
+    },
+    {
+      "author": "Generated Author",
+      "committed_at": "2026-01-03T10:00:00Z",
+      "sha": "7776c15ee12b3ab5b1feac425ed4c264df6e2807",
+      "summary": "commit 58",
+      "url": "https://example.test/example.test/owner/widgets/commit/7776c15ee12b3ab5b1feac425ed4c264df6e2807"
+    },
+    {
+      "author": "Generated Author",
+      "committed_at": "2026-01-03T11:00:00Z",
+      "sha": "8e6275feee32ce397c5f3ec0971c5d562a23485b",
+      "summary": "commit 59",
+      "url": "https://example.test/example.test/owner/widgets/commit/8e6275feee32ce397c5f3ec0971c5d562a23485b"
+    }
+  ],
+  "window": { "since": "2026-01-01T00:00:00Z", "until": "2026-01-04T00:00:00Z" }
+}

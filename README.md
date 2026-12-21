@@ -11,7 +11,8 @@ Python and TypeScript SDKs released beside them at the same version (see [SDKs](
 
 - **Measure once.** Each selected budget's command runs exactly once per check. There is
   no retry or repeat. A measurement that takes several samples itself hands them over beside
-  its one judged value (see [Samples, times and links](#samples-times-and-links)).
+  its one judged value (see [Samples, times and links](#samples-times-and-links)). The
+  [history](#history) only reads results already saved; it never measures again.
 - **Report actual, budget and headroom.** Every result carries all three, so even a result
   within budget shows how close it came.
 - **Record host conditions beside each result.** The load average, CPU count, available
@@ -20,7 +21,8 @@ Python and TypeScript SDKs released beside them at the same version (see [SDKs](
 - **Over budget is a defect, never re-sampled.** An over-budget result fails the check on
   any host. It is never re-run until it passes.
 - **No baselines.** A budget is the threshold written in the file, not a comparison with an
-  earlier run.
+  earlier run. A budget's [history](#history) informs: it flags, ranks and follows
+  regressions, and never decides a verdict or an exit status.
 
 ## Install
 
@@ -203,9 +205,15 @@ onebudgetspec check --subjects FILE|- [--id ID]... [--label LABEL]... [--exclude
 onebudgetspec report --input FILE [--reporter PROGRAM --destination D --key K]
 onebudgetspec record [PATH]... [--recursive] --figures FILE|- [--save-results FILE] [--record]
 onebudgetspec history refresh [--unit REPOSITORY]...
+onebudgetspec history list [--unit REPOSITORY]... [--path PATH] [--label LABEL]... [--search TEXT] [--state STATE]... [--sort change|name] [--limit N] [--cursor C] [--since DATE] [--until DATE] [--refresh]
+onebudgetspec history tree --unit REPOSITORY [--path PATH] [--label LABEL]... [--search TEXT] [--since DATE] [--until DATE] [--refresh]
+onebudgetspec history budget --unit REPOSITORY ID [--file FILE] [--since DATE] [--until DATE] [--refresh]
+onebudgetspec history shifts [--unit REPOSITORY]... [--since DATE] [--until DATE] [--refresh]
+onebudgetspec history change --unit REPOSITORY REF [--head SHA] [--commit SHA] [--search TEXT] [--state STATE]... [--sort change|name] [--limit N] [--cursor C] [--refresh]
+onebudgetspec history export --out DIR [--unit REPOSITORY]... [--change UNIT:REF[:HEAD]]... [--refresh]
 onebudgetspec validate [PATH]... [--recursive]
 onebudgetspec list [PATH]... [--id ID]... [--label LABEL]... [--exclude-label LABEL]... [--recursive]
-onebudgetspec config show
+onebudgetspec config show [--unit REPOSITORY]
 onebudgetspec schema
 ```
 
@@ -216,7 +224,9 @@ With no PATH, `./budgets.yaml` is read. `--recursive` searches a directory for f
 `budgets.yaml`, honouring `.gitignore`. Every verb but `history refresh` takes
 `--output text|json` (`--json` for short); `history refresh` prints text only and refuses
 `--json` and `--output json` with exit 2. `schema` prints the JSON Schema bundle for the budgets file, the reports, the
-subjects document and its answer, the figures document and `config show`'s answer.
+subjects document and its answer, the figures document, `config show`'s answer and the
+history's answers (`history-list`, `history-tree`, `history-budget`, `history-shifts`,
+`history-change` and `history-index`).
 
 Text output opens with the verdict, then every `over` and `error` budget with its value, its
 limit with direction and how far over it is, or its error, before anything else. One block
@@ -393,7 +403,7 @@ standing comment adds a collapsed *Flags on earlier heads* section after Details
 | 0 | every selected budget is within |
 | 1 | at least one is over, and none errored |
 | 2 | the invocation or a file is invalid; nothing was run (the reason is on stderr) |
-| 3 | at least one measurement errored (its reason is that result's `error`, in the report), or the report could not be written, the `--save-results` file could not be saved or the `--record` run could not be recorded, or `history refresh` could not fetch (that reason is on stderr) |
+| 3 | at least one measurement errored (its reason is that result's `error`, in the report), or the report could not be written, the `--save-results` file could not be saved or the `--record` run could not be recorded, or `history refresh` or a `history` question could not fetch (that reason is on stderr) |
 | 4 | `--when-load-below` waited as long as `--wait-at-most` allows and the load never fell; nothing was measured or recorded (the load is on stderr) |
 
 The npm launcher adds three of its own, each with the reason on stderr: `64` on a platform
@@ -433,8 +443,9 @@ and the flag, variable or file that set it. `ONEBUDGETSPEC_RESULT`, `_BUDGET_ID`
 `onebudgetspec config show` prints every key, its value and where it came from (`--json`:
 the `config-show` root, each key `{value, layer, name?}`, `layer` one of `flag`,
 `environment`, `project`, `user` and `default`, and `name` the flag's path, the variable or
-the file's name). `repositories`, `provider` and `cache` are shown as a settings file states
-them, every default written out, in JSON:
+the file's name). `config show --unit REPOSITORY` prints the `analysis` that repository's
+history is judged by (see [Whose settings](#whose-settings)). `repositories`, `provider`
+and `cache` are shown as a settings file states them, every default written out, in JSON:
 
 ```text
 analysis.min_noise_ratio = 4 (project: onebudgetspec.yaml)
@@ -505,6 +516,161 @@ held. What it asks of a host, for each repository, however many programs ask at 
 A change asked about before it has a result is remembered, and every refresh of its
 repository looks for it again, so a result saved long after is found; "no result" is never
 kept as an answer. Nothing looks on a timer.
+
+### What a repository has to provide
+
+- **A budgets file**, as in [The budgets file](#the-budgets-file).
+- **One CI job** that checks it and saves the standard artifacts on pull requests and on
+  pushes to the base branch: on the base, the compact history (`budget-history.json`,
+  artifact `budget-history`); on every run, its own results (`budget-run.json` beside
+  `rolling-history.json`, artifact `budget-results`). The GitHub action's example workflow
+  is such a job; any CI that saves those artifacts under those names, or under the names
+  `measurements` states, serves.
+
+A repository with no CI keeps its results in a folder on one quiet host instead: its
+`repositories` entry names the folder, as `repositories: [{repository: github.com/owner/name,
+measurements: {from: folder, path: /srv/budget-results}}]`, and that host runs
+`check --record`, with `--when-load-below N` so it measures only while it is quiet (see
+[A single quiet host](#a-single-quiet-host)).
+
+### Asking the history
+
+Every question but `refresh` answers from the cache every program of the host shares and
+asks nothing remote, except that a repository the cache never held is fetched once first.
+`--refresh` looks for newer results before answering. `list`, `tree`, `budget` and
+`shifts` answer over a window, the last 7 days unless `--since` and `--until` (`2026-12-01`
+or `2026-12-01T09:00:00Z`) say otherwise; the window limits what is shown and counted,
+never what is analysed. Each takes `--json`, whose document is the root of `onebudgetspec
+schema` named after the verb (`history-index` for `export`), and exits `0` with its answer, `2` for a refusal such as an id no history holds, and `3` when
+it could not fetch.
+
+| Question | What it answers |
+| --- | --- |
+| `history list` | every budget's row across the repositories, with the totals in each state |
+| `history tree --unit R` | one level of a repository's folders and budgets files under `--path`, each with its totals |
+| `history budget --unit R ID` | one budget's story: its row, measurements, baseline steps, stretches, regressions and limits |
+| `history shifts` | every substantial lasting shift and gradual move that began in the window, largest first |
+| `history change --unit R REF` | one change's result judged against its base, and followed after it lands |
+| `history export --out DIR` | every answer above as static files |
+| `history refresh` | nothing: it looks for newer results and stores them |
+
+A row's state is the first of `worse`, `fixed`, `accepted`, `better`, `normal`,
+`learning` and `unmeasured` that holds. Rows are ranked by their change in standard
+deviations, largest first (`--sort name` for alphabetical), `--limit` (default 50) to a
+page; a page's `next_cursor` is the `--cursor` of the next.
+
+`list` and `tree` take the same filters, and a budget has to pass each one given: `--path`
+keeps a budgets file or the files under a folder, `--label` (repeatable) keeps budgets
+carrying at least one of the labels, and `--search` keeps budgets whose id, budgets file
+path or description contains the text, ignoring case. The totals count every budget that
+passes `--unit`, `--path`, `--label` and `--search`; `--state` narrows the rows alone. A
+tree answers one level at a time: ask again with a folder as `--path` to open it.
+
+Text leads with the answer. It writes a change as its amount and relative change, as
+`+46 ms (+24%) worse`, and its size in standard deviations, as `4.4σ`; a change from 0,
+which has no percentage, as `From 0 to 3 requests worse`. Every value carries the date and
+time it stands for.
+
+```text
+$ onebudgetspec history list --label api
+history: 1 worse, 2 normal of 3 budgets in 1 repository, 2026-12-14 09:00 UTC to 2026-12-21 09:00 UTC
+  github.com/owner/name: 1 worse, 2 normal of 3 budgets; 200 base runs held, refreshed 2026-12-21 08:55 UTC
+
+worse     api-p95-ms (github.com/owner/name, services/api/budgets.yaml)
+          +46 ms (+24%) worse, 4.4σ since 2026-12-18 14:02 UTC; suspected: 3b18c4b "Batch the sync" by A. Author at 2026-12-18 13:40 UTC
+          238 ms at 2026-12-21 08:10 UTC, max 300 ms
+          baseline 238 ms ± 10.4 (206 to 270 expected) from 2026-12-18 14:10 UTC to 2026-12-21 08:10 UTC
+...
+
+$ onebudgetspec history tree --unit github.com/owner/name --path services
+github.com/owner/name services/: 1 worse, 2 normal of 3 budgets, 2026-12-14 09:00 UTC to 2026-12-21 09:00 UTC
+  api/: 1 worse, 1 normal of 2 budgets
+  queue/: 1 normal of 1 budget
+
+$ onebudgetspec history budget --unit github.com/owner/name api-p95-ms
+$ onebudgetspec history shifts --since 2026-12-01
+$ onebudgetspec history change --unit github.com/owner/name pull/7 --head "$HEAD_SHA"
+$ onebudgetspec history export --out site --change "github.com/owner/name:pull/7:$HEAD_SHA"
+```
+
+`history change` judges the newest result of the change's `--head`, its whole commit SHA,
+or with no `--head` the newest result saved by a run of the branch `REF` names, against the
+base as it stood before the change landed, so that reading never moves later; its totals are
+the whole change's, whatever `--search` and `--state` keep. A row reads `worse` where the result is
+adverse and outside its step's expected range; `accepted` where the change's own limit is
+looser than the base's and takes the result in (over it, still `worse`); `learning` where it
+measures something else than the base. A budget the base declares with a regression open
+and the change no longer declares is listed under `removed`. With `--commit`, the base
+commit it landed as, each row then follows the base: `worse` while the regression it opened
+stays open, `fixed` or `accepted` once it closes so, and `normal` once later base results
+do not confirm it or the budget is measured differently or removed. A change with no result
+yet is `pending`, and every refresh looks for it again. A repository keeping its results in
+a folder has no changes to ask about.
+
+`history export --out DIR` writes `index.json` (a `history-index`: every row, the totals
+and `removed`), `budgets/<key>.json` (each budget's `history-budget` over the whole
+analysed history), `shifts.json`, and `changes/<key>.json` for each `--change UNIT:REF` or
+`UNIT:REF:HEAD`; the `.json` files an earlier export left in `budgets` and `changes` are
+removed first. A static reader, such as a page served from `DIR`, answers any window inside
+the analysed history from those files alone. `removed` lists the budgets the history holds
+that the newest base run no longer declares.
+
+The SDKs ask the same questions: Python's `history_list`, `history_tree`,
+`history_budget`, `history_shifts`, `history_change`, `history_export` and
+`history_refresh`, TypeScript's `historyList`, `historyTree`, `historyBudget`,
+`historyShifts`, `historyChange`, `historyExport` and `historyRefresh`, and in Rust `onebudgetspec_core::history::{list, tree, budget, shifts,
+export}`, `history::query::change` and `history::refresh`.
+
+### Whose settings
+
+A repository's history is judged by that repository's own settings wherever it is read.
+The `analysis` its newest saved base result states stands as the project layer, and
+`history change` takes the change's own result's. The project file where the reader stands
+is not read for `analysis`, even in a checkout of that repository; `--set` is how to try
+another value. A file `--config` names takes the user file's place when reading. A result
+that states no `analysis` leaves the user file, then the default, to decide. A flag or a
+variable covers every repository at once. Changing a setting recomputes the answer from the
+cache and fetches nothing. `config show --unit REPOSITORY` prints what a repository is
+judged by, the project layer named by its run.
+
+### What one history holds
+
+A budget is its budgets file and its id. Two of its results are *comparable* when they
+measure the same thing: the same unit, direction, way of measuring and command. A limit, a
+timeout, labels, a description or a link never separates them, since none changes what a
+figure means. A change of what is measured starts a new history, a *stretch*, which learns
+from its own first measurements like a new budget; undoing the change starts a third.
+
+Within a stretch, a *baseline step* is a run of commits whose measurements share one level;
+its *noise* is their standard deviation, never under `noise_floor_percent` of its mean, and
+its *expected range* is where one new measurement falls with the stated `confidence`. A
+*substantial change* is a lasting shift of at least `min_noise_ratio` times the noise, a
+gradual move, or one new result outside the expected range. A budget with
+`commit_related: false` names no suspect commit, and none of its results is called worse
+or better.
+
+A budget that is removed, renamed or moved leaves every row and count. It is answered by its
+old file and id, `history budget --unit R ID --file FILE`, and listed in an export's
+`removed`. A rename or a move is a new budget, whose history starts fresh.
+
+### Regressions
+
+A regression opens where the baseline becomes worse than the budget's normal level by at
+least `min_noise_ratio` times its noise, or at a gradual move for the worse, and names the
+commits suspected of it. Further worsening belongs to it, and it stays open however old it
+is until it closes:
+
+- **fixed**, at a later step back within `min_noise_ratio` times the noise of the normal
+  level;
+- **accepted**, when the limit is loosened (higher under `max`, lower under `min`) in the
+  commit that opened it or later, with the baseline within the new limit, which becomes the
+  normal level;
+- **measured differently**, when its stretch ends, naming the commits that changed what is
+  measured.
+
+Only sound runs count: a saved run that does not parse or validate is left out alone and
+named, a run counts only on a commit of the base branch, and a failed or missing
+measurement gives no value and is never filled in.
 
 ### A single quiet host
 
@@ -656,7 +822,7 @@ from it.
 | --- | --- | --- | --- |
 | Package | `onebudgetspec-core` (crates.io) | `onebudgetspec-sdk` (PyPI), imported as `onebudgetspec_sdk` | `@onebudgetspec/sdk` (npm) |
 | Install | `cargo add onebudgetspec-core` | `pip install onebudgetspec-sdk`, which installs `onebudgetspec-cli` at the same version | `npm install @onebudgetspec/sdk`, which installs its optional dependency `@onebudgetspec/cli` at the same version |
-| Calls | `load(paths, recursive)`, then `.select(&Selection)` and `.check()` or `.list_report()`, or `.all().list_report()` to validate; `Subjects::from_json(bytes)`, then `check_subjects(&subjects, &Selection, recursive) -> SubjectsReport`; `.check_with(CommandOutput)` and `check_subjects_with(..., CommandOutput)` to capture commands' output as the CLI does, returning the tails kept beside the report (`.check()` and `check_subjects` stream it); `.check_measured(CommandOutput)` and `.list_measured()`, which keep what results and budgets carry beyond today's types (`onebudgetspec_core::measured`: `MeasuredReport`, `MeasuredList`, `MeasuredRun`), and `.record_measured(&[Figure])`; `config::resolve(&Sources)`; `compare`, `render_text` and `render_markdown` over saved comparisons, flagging one SD from the last 20 commits as 0.3.0 did, and `measured::compare`, `measured::render_markdown` and `measured::render_text`, which flag by the history's expected range as the command line does, over a `MeasuredInput` saved by `MeasuredInput::from_history`; `history::change`, one change's `history-change` document; `schema_bundle()`; `report(value, detail)` and `Report` | `check(paths=None, ids=None, labels=None, exclude_labels=None, recursive=False, cwd=None) -> CheckReport`, `check_subjects(subjects, ids=None, labels=None, exclude_labels=None, recursive=False, over_only=False, cwd=None) -> SubjectsReport`, `validate(paths=None, recursive=False, cwd=None) -> ListReport`, `list_budgets(...)` with `check`'s arguments `-> ListReport`, `record(figures, paths=None, recursive=False, cwd=None, *, save_results=None) -> CheckReport`, `config_show(cwd=None) -> ConfigShow`, `schema() -> dict`, each also taking `config=` and `set=` (a mapping of dotted paths to values), and `check` `save_results=`; `report(value, detail=None, *, samples=None, measured_at=None, link=None) -> bool`, which runs no binary | `check({paths, ids, labels, excludeLabels, recursive, cwd})`, `checkSubjects({subjects, ids, labels, excludeLabels, recursive, overOnly, cwd})`, `validate({paths, recursive, cwd})`, `listBudgets({paths, ids, labels, excludeLabels, recursive, cwd})`, `record({figures, paths, recursive, cwd, saveResults})`, `configShow({cwd})`, `schema()`, each a promise of the generated type and each also taking `config` and `set`, and `check` `saveResults`; `report(value, detail, {samples, measuredAt, link})`, synchronous, which runs no binary |
+| Calls | `load(paths, recursive)`, then `.select(&Selection)` and `.check()` or `.list_report()`, or `.all().list_report()` to validate; `Subjects::from_json(bytes)`, then `check_subjects(&subjects, &Selection, recursive) -> SubjectsReport`; `.check_with(CommandOutput)` and `check_subjects_with(..., CommandOutput)` to capture commands' output as the CLI does, returning the tails kept beside the report (`.check()` and `check_subjects` stream it); `.check_measured(CommandOutput)` and `.list_measured()`, which keep what results and budgets carry beyond today's types (`onebudgetspec_core::measured`: `MeasuredReport`, `MeasuredList`, `MeasuredRun`), and `.record_measured(&[Figure])`; `config::resolve(&Sources)`; `compare`, `render_text` and `render_markdown` over saved comparisons, flagging one SD from the last 20 commits as 0.3.0 did, and `measured::compare`, `measured::render_markdown` and `measured::render_text`, which flag by the history's expected range as the command line does, over a `MeasuredInput` saved by `MeasuredInput::from_history`; `history::change`, one change's `history-change` document; `history::{list, tree, budget, shifts, export}`, `history::query::change` and `history::refresh` (see [Asking the history](#asking-the-history)); `schema_bundle()`; `report(value, detail)` and `Report` | `check(paths=None, ids=None, labels=None, exclude_labels=None, recursive=False, cwd=None) -> CheckReport`, `check_subjects(subjects, ids=None, labels=None, exclude_labels=None, recursive=False, over_only=False, cwd=None) -> SubjectsReport`, `validate(paths=None, recursive=False, cwd=None) -> ListReport`, `list_budgets(...)` with `check`'s arguments `-> ListReport`, `record(figures, paths=None, recursive=False, cwd=None, *, save_results=None) -> CheckReport`, `config_show(cwd=None, *, unit=None) -> ConfigShow`, `history_list`, `history_tree`, `history_budget`, `history_shifts`, `history_change`, `history_export` and `history_refresh` (see [Asking the history](#asking-the-history)), `schema() -> dict`, each also taking `config=` and `set=` (a mapping of dotted paths to values), and `check` `save_results=`; `report(value, detail=None, *, samples=None, measured_at=None, link=None) -> bool`, which runs no binary | `check({paths, ids, labels, excludeLabels, recursive, cwd})`, `checkSubjects({subjects, ids, labels, excludeLabels, recursive, overOnly, cwd})`, `validate({paths, recursive, cwd})`, `listBudgets({paths, ids, labels, excludeLabels, recursive, cwd})`, `record({figures, paths, recursive, cwd, saveResults})`, `configShow({cwd, unit})`, `historyList`, `historyTree`, `historyBudget`, `historyShifts`, `historyChange`, `historyExport` and `historyRefresh`, `schema()`, each a promise of the generated type and each also taking `config` and `set`, and `check` `saveResults`; `report(value, detail, {samples, measuredAt, link})`, synchronous, which runs no binary |
 | Binary | none: it measures in process | the `binary=` argument, then `ONEBUDGETSPEC_BIN`, then the `onebudgetspec` the `onebudgetspec-cli` wheel installed (`Scripts\onebudgetspec.exe` on Windows), then `onebudgetspec` on `PATH` (`onebudgetspec.exe` on Windows) | the `binary` option, then `ONEBUDGETSPEC_BIN`, then the launcher of the resolved `@onebudgetspec/cli` package |
 | Tests and journeys it owes | `crates/onebudgetspec-core/tests/api.rs`, `crates/onebudgetspec-core/tests/schema.rs`, `crates/onebudgetspec-core/tests/subjects.rs` (`check_subjects`), `crates/onebudgetspec-core/tests/render_text.rs` (`render_text`), `crates/onebudgetspec-core/tests/measured.rs`, `crates/onebudgetspec-core/tests/config.rs`, `crates/onebudgetspec-core/tests/history_change.rs` (`history::change`) and `crates/onebudgetspec-core/tests/measured_comparison.rs` (`measured::compare`), and every CLI journey and conformance case, which drive it through the binary; `crates/onebudgetspec-e2e/tests/journeys/rust_report.rs` (`report`), `sample_reporting.rs` (`Report`), `record.rs` (`record_measured`), `configuration.rs` (`config::resolve`), `comparison.rs` (`measured::compare`, `MeasuredInput::from_history` and `history::change`) and `compatibility.rs` (a 0.3.0 program built against this tree) | `sdks/python/tests/test_conformance.py` (every conformance case through `check`, `list_budgets` and `validate`), `sdks/python/tests/test_binary.py` (resolution order and refusals), `sdks/python/tests/test_generate.py` (the model generator), `sdks/python/tests/test_report.py` (`report`), `sdks/python/tests/test_subjects.py` (`check_subjects`), `sdks/python/tests/test_record.py` (`record`), `sdks/python/tests/test_config.py` (`config_show`), `sdks/python/tests/test_comparison.py` (`compare` and `render_markdown` over saved comparisons), and the packaging journey `crates/onebudgetspec-packaging-e2e/tests/packaging/sdk_python.rs` | `sdks/typescript/tests/conformance.test.ts`, `sdks/typescript/tests/binary.test.ts`, `sdks/typescript/tests/errors.test.ts`, `sdks/typescript/tests/generator.test.ts`, `sdks/typescript/tests/report.test.ts`, `sdks/typescript/tests/subjects.test.ts`, `sdks/typescript/tests/record.test.ts`, `sdks/typescript/tests/config.test.ts` and `sdks/typescript/tests/comparison.test.ts` (the same concerns), and the packaging journey `crates/onebudgetspec-packaging-e2e/tests/packaging/sdk_typescript.rs` |
 

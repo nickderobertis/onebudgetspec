@@ -224,8 +224,8 @@ pub struct Refreshed {
 }
 
 /// Look for newer results of each of `units` and store them, then hold each one's derived
-/// file current. A change asked about by [`change_result`] that has no result yet is looked for
-/// again here.
+/// file current. A change asked about by [`change_result`] or [`held_change_result`] that has
+/// no result yet, or whose result measured nothing, is looked for again here.
 ///
 /// # Errors
 /// When the provider or the cache fails; what was stored before stays.
@@ -306,11 +306,99 @@ pub fn change_result(
         .as_ref()
         .and_then(|listing| run_entry(listing, head_sha))
     {
-        let bundle = reader.entry(&entry.key)?;
+        let bundle = reader.whole(&entry.key, reader.entry(&entry.key)?)?;
         return reader.run_of(&entry.key, head_sha, &bundle).map(Some);
     }
     reader.remember(head_sha)?;
     Ok(None)
+}
+
+/// The result a change at `head_sha` saved, as [`change_result`] gives it, but looking for
+/// it only in the listing the cache holds: a change the cache has not seen listed is
+/// remembered for the next [`refresh`] and answered `None` with no request. Only a
+/// repository the cache has never listed is listed first, and an entry listed but never
+/// fetched is fetched once.
+///
+/// # Errors
+/// As [`change_result`].
+pub fn held_change_result(
+    store: &Store,
+    unit: &Unit,
+    head_sha: &str,
+) -> Result<Option<MeasuredRun>, HistoryError> {
+    checked(unit)?;
+    let reader = Reader { store, unit };
+    if let Measurements::Ci { artifact, .. } = &unit.measurements
+        && !head_sha.trim().is_empty()
+        && let Some(listing) = reader.listing(artifact)?
+    {
+        if let Some(entry) = run_entry(&listing, head_sha) {
+            let bundle = reader.whole(&entry.key, reader.entry(&entry.key)?)?;
+            let run = reader.run_of(&entry.key, head_sha, &bundle)?;
+            return reader.awaiting_unmeasured(head_sha, run).map(Some);
+        }
+        reader.remember(head_sha)?;
+        return Ok(None);
+    }
+    match change_result(store, unit, head_sha)? {
+        Some(run) => reader.awaiting_unmeasured(head_sha, run).map(Some),
+        None => Ok(None),
+    }
+}
+
+/// The head of the newest result saved by a run of branch `reference`, which names a change
+/// asked about with no head, as the listing the cache holds names it: a repository the
+/// cache has never listed is listed first; else nothing is asked, and a branch no listed
+/// result names, or the base branch, is `None`, which the next [`refresh`] may change.
+///
+/// # Errors
+/// As [`change_result`].
+pub fn held_branch_head(
+    store: &Store,
+    unit: &Unit,
+    reference: &str,
+) -> Result<Option<String>, HistoryError> {
+    checked(unit)?;
+    let reader = Reader { store, unit };
+    let Measurements::Ci { artifact, .. } = &unit.measurements else {
+        return Ok(None);
+    };
+    if reference.trim().is_empty() || reference == unit.base_ref {
+        return Ok(None);
+    }
+    let listing = match reader.listing(artifact)? {
+        Some(listing) => listing,
+        None => reader.look(artifact, Utc::now())?,
+    };
+    Ok(listing
+        .entries
+        .iter()
+        .filter(|entry| entry.branch == reference && !entry.head_sha.trim().is_empty())
+        .max_by_key(|entry| entry.created_at)
+        .map(|entry| entry.head_sha.clone()))
+}
+
+/// When the cache last looked for `unit`'s newer results: when its stored listing of
+/// compact histories, or for a folder its list of commits, was made; `None` when it never
+/// looked. Reads the cache alone.
+///
+/// # Errors
+/// When the cache fails.
+pub fn refreshed_at(store: &Store, unit: &Unit) -> Result<Option<DateTime<Utc>>, HistoryError> {
+    checked(unit)?;
+    let reader = Reader { store, unit };
+    Ok(match &unit.measurements {
+        Measurements::Ci { history, .. } => reader.listing(history)?.and_then(|l| l.made_at),
+        Measurements::Folder { .. } => reader.commits()?.and_then(|c| c.made_at),
+    })
+}
+
+fn measured_anything(run: &MeasuredRun) -> bool {
+    run.run
+        .results
+        .results
+        .iter()
+        .any(|result| result.actual.is_some())
 }
 
 /// A unit that names something a provider can be asked about, or why not.
@@ -408,6 +496,9 @@ struct Summary {
     commits: Vec<String>,
     newest: Option<String>,
     oldest_completed: Option<DateTime<Utc>>,
+    /// The base branch its compact history names, so that choosing entries parses no file.
+    #[serde(default)]
+    base_ref: Option<String>,
 }
 
 impl StoredListing {
@@ -435,7 +526,8 @@ impl StoredCommits {
 }
 
 impl Summary {
-    /// The seal of this summary of the compact history file whose SHA-256 is `pack_sha256`.
+    /// The seal of this summary of the compact history file whose [`fingerprint`] is
+    /// `pack_sha256`.
     fn sealed(&self, pack_sha256: &str) -> String {
         let said = serde_json::to_vec(&(
             pack_sha256,
@@ -443,10 +535,38 @@ impl Summary {
             &self.commits,
             &self.newest,
             &self.oldest_completed,
+            &self.base_ref,
         ))
         .unwrap_or_default();
         sha256_hex(&said)
     }
+}
+
+/// The bytes of each end of a compact history file a [`fingerprint`] reads.
+const FINGERPRINT_ENDS: usize = 64 * 1024;
+
+/// What tells a summary's compact history file from another, read on every query that
+/// chooses entries: the SHA-256 of its length and of its first and last
+/// [`FINGERPRINT_ENDS`] bytes, the whole file when it is no longer. It does not tell a file
+/// damaged in its middle with its length kept, and need not: a query answered from a current
+/// derived file parses no entry, and whatever parses an entry's contents (working out a
+/// summary, rebuilding the derived file, reading a run or a 20-commit file) first checks each
+/// file against the SHA-256 of its whole content stored beside it ([`Bundle::whole`]),
+/// fetching the entry again where one differs.
+fn fingerprint(bytes: &[u8]) -> String {
+    let head = &bytes[..bytes.len().min(FINGERPRINT_ENDS)];
+    let tail = &bytes[bytes.len().saturating_sub(FINGERPRINT_ENDS)..];
+    let mut hasher = Sha256::new();
+    hasher.update((bytes.len() as u64).to_le_bytes());
+    hasher.update(head);
+    hasher.update(tail);
+    hasher
+        .finalize()
+        .iter()
+        .fold(String::new(), |mut hex, byte| {
+            let _ = write!(hex, "{byte:02x}");
+            hex
+        })
 }
 
 /// The SHA-256 of `bytes`, in lowercase hex.
@@ -476,13 +596,17 @@ impl Pending {
     }
 }
 
-/// An entry's saved files, as one value: the files this library reads, by name.
+/// An entry's saved files, as one value: the files this library reads, by name, each with
+/// the SHA-256 of its whole content as it was downloaded.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct Bundle {
     files: Vec<(String, Vec<u8>)>,
+    digests: Vec<[u8; 32]>,
 }
 
-const BUNDLE_MAGIC: &[u8] = b"onebudgetspec-entry-1\n";
+/// The first bytes of a stored entry. An entry stored under an earlier magic holds no digest
+/// of its files, so it reads as damaged and is fetched again.
+const BUNDLE_MAGIC: &[u8] = b"onebudgetspec-entry-2\n";
 
 impl Bundle {
     fn file(&self, name: &str) -> Option<&[u8]> {
@@ -492,19 +616,37 @@ impl Bundle {
             .map(|(_, bytes)| bytes.as_slice())
     }
 
+    fn push(&mut self, name: &str, content: Vec<u8>) {
+        self.digests.push(Sha256::digest(&content).into());
+        self.files.push((name.to_owned(), content));
+    }
+
+    /// Whether every file's content is what its digest says: what is checked before any of
+    /// it is parsed, as a frame read whole says nothing of damage that keeps a length.
+    fn whole(&self) -> bool {
+        self.files.len() == self.digests.len()
+            && self
+                .files
+                .iter()
+                .zip(&self.digests)
+                .all(|((_, content), digest)| <[u8; 32]>::from(Sha256::digest(content)) == *digest)
+    }
+
     fn to_bytes(&self) -> Vec<u8> {
         let mut bytes = BUNDLE_MAGIC.to_vec();
-        for (name, content) in &self.files {
+        for ((name, content), digest) in self.files.iter().zip(&self.digests) {
             bytes.extend((name.len() as u64).to_le_bytes());
             bytes.extend(name.as_bytes());
+            bytes.extend(digest);
             bytes.extend((content.len() as u64).to_le_bytes());
             bytes.extend(content);
         }
         bytes
     }
 
-    /// The bundle `bytes` hold; `None` for one that is damaged: a part cut short, or a file
-    /// this library does not read or one named twice, as no bundle it writes holds.
+    /// The bundle `bytes` hold, read by its frame alone; `None` for one whose frame is
+    /// damaged: a part cut short, or a file this library does not read or one named twice,
+    /// as no bundle it writes holds. Its contents are checked by [`Bundle::whole`].
     fn read(bytes: &[u8]) -> Option<Self> {
         fn take<'b>(rest: &mut &'b [u8], count: usize) -> Option<&'b [u8]> {
             let (taken, after) = (rest.get(..count)?, rest.get(count..)?);
@@ -516,9 +658,11 @@ impl Bundle {
         }
         let mut rest = bytes.strip_prefix(BUNDLE_MAGIC)?;
         let mut files = Vec::new();
+        let mut digests = Vec::new();
         while !rest.is_empty() {
             let name = length(&mut rest)?;
             let name = String::from_utf8(take(&mut rest, name)?.to_vec()).ok()?;
+            digests.push(take(&mut rest, 32)?.try_into().ok()?);
             let content = length(&mut rest)?;
             files.push((name, take(&mut rest, content)?.to_vec()));
         }
@@ -526,7 +670,7 @@ impl Bundle {
             .iter()
             .all(|(name, _)| [PACK_FILE, ROLLING_FILE, RUN_FILE].contains(&name.as_str()));
         (known && distinct_names(files.iter().map(|(name, _)| name.as_str())))
-            .then_some(Self { files })
+            .then_some(Self { files, digests })
     }
 }
 
@@ -645,7 +789,7 @@ impl Reader<'_> {
                 } else {
                     let results = self.look(artifact, started)?;
                     if let Some(entry) = self.newest_base_run(&results) {
-                        let bundle = self.entry(&entry.key)?;
+                        let bundle = self.whole(&entry.key, self.entry(&entry.key)?)?;
                         let shas = Self::runs_of(&entry.key, &bundle).into_iter().collect();
                         self.commits_covering(&shas, None, started)?;
                     }
@@ -677,11 +821,16 @@ impl Reader<'_> {
         let mut found = Vec::new();
         let mut waiting = Vec::new();
         for head_sha in pending.changes {
-            // Found only once its result reads as a valid run of that commit.
+            // Found only once its result reads as a valid run of that commit that measured
+            // something: one that measured nothing is looked for again, as a later attempt
+            // may.
             let run = run_entry(&listing, &head_sha)
                 .map(|entry| {
-                    let bundle = self.entry(&entry.key)?;
-                    Ok::<_, HistoryError>(self.run_of(&entry.key, &head_sha, &bundle).is_ok())
+                    let bundle = self.whole(&entry.key, self.entry(&entry.key)?)?;
+                    Ok::<_, HistoryError>(
+                        self.run_of(&entry.key, &head_sha, &bundle)
+                            .is_ok_and(|run| measured_anything(&run)),
+                    )
                 })
                 .transpose()?;
             if run == Some(true) {
@@ -700,6 +849,19 @@ impl Reader<'_> {
             .get(&self.key(KeyKind::Pending, "changes"))?
             .and_then(|bytes| Pending::read(&bytes))
             .unwrap_or_default())
+    }
+
+    /// `run`, the result of the change at `head_sha`, remembering the change for the next
+    /// [`refresh`] when it measured nothing, as a later attempt may.
+    fn awaiting_unmeasured(
+        &self,
+        head_sha: &str,
+        run: MeasuredRun,
+    ) -> Result<MeasuredRun, HistoryError> {
+        if !measured_anything(&run) {
+            self.remember(head_sha)?;
+        }
+        Ok(run)
     }
 
     fn remember(&self, head_sha: &str) -> Result<(), HistoryError> {
@@ -793,14 +955,34 @@ impl Reader<'_> {
         })
     }
 
-    /// Entry `key`'s files, from the cache, else downloaded once.
+    /// Entry `key`'s files, from the cache, else downloaded once: its frame read, its
+    /// contents unchecked, for choosing entries and answering from a current derived file.
     fn entry(&self, key: &str) -> Result<Bundle, HistoryError> {
+        self.entry_where(key, |bundle| bundle)
+    }
+
+    /// `bundle`, entry `key`'s, when its contents are whole, else the entry fetched again:
+    /// what is read before any of its contents is parsed.
+    fn whole(&self, key: &str, bundle: Bundle) -> Result<Bundle, HistoryError> {
+        if bundle.whole() {
+            return Ok(bundle);
+        }
+        self.entry_where(key, |bundle| bundle.filter(Bundle::whole))
+    }
+
+    /// Entry `key`'s files, from the cache when `keep` keeps what it holds, else downloaded
+    /// once.
+    fn entry_where(
+        &self,
+        key: &str,
+        keep: impl Fn(Option<Bundle>) -> Option<Bundle>,
+    ) -> Result<Bundle, HistoryError> {
         let cache_key = self.key(KeyKind::Entry, key);
         let what = format!("entry {key} of {}", self.unit.repository);
         self.obtain(
             &cache_key,
             &what,
-            |stored| stored.and_then(Bundle::read),
+            |stored| keep(stored.and_then(Bundle::read)),
             |_| {
                 let output = tempfile::tempdir().map_err(|error| {
                     HistoryError::new(format!("cannot make a directory to download into: {error}"))
@@ -818,7 +1000,7 @@ impl Reader<'_> {
                             self.unit.repository
                         ))
                     })?;
-                    bundle.files.push((name.to_owned(), bytes));
+                    bundle.push(name, bytes);
                 }
                 Ok((bundle.to_bytes(), bundle))
             },
@@ -826,9 +1008,9 @@ impl Reader<'_> {
     }
 
     /// What compact history entry `key` covers, from beside it, else worked out from it.
-    fn summary(&self, key: &str, bundle: &Bundle) -> Result<Summary, HistoryError> {
+    fn summary(&self, key: &str, bundle: &mut Bundle) -> Result<Summary, HistoryError> {
         let summary_key = self.key(KeyKind::Summary, key);
-        let pack_sha256 = bundle.file(PACK_FILE).map(sha256_hex);
+        let pack_sha256 = bundle.file(PACK_FILE).map(fingerprint);
         if let Some(summary) = self
             .cache()
             .get(&summary_key)?
@@ -841,6 +1023,8 @@ impl Reader<'_> {
         {
             return Ok(summary);
         }
+        *bundle = self.whole(key, std::mem::take(bundle))?;
+        let pack_sha256 = bundle.file(PACK_FILE).map(fingerprint);
         let summary = bundle
             .file(PACK_FILE)
             .and_then(|bytes| serde_json::from_slice::<HistoryPack>(bytes).ok())
@@ -865,6 +1049,7 @@ impl Reader<'_> {
                             .ok()
                             .map(|time| time.with_timezone(&Utc))
                     }),
+                    base_ref: Some(pack.base_ref().to_owned()),
                 }
             })
             .unwrap_or_default();
@@ -892,14 +1077,18 @@ impl Reader<'_> {
             {
                 continue;
             }
-            let bundle = self.entry(&entry.key)?;
+            let mut bundle = self.entry(&entry.key)?;
+            let summary = self.summary(&entry.key, &mut bundle)?;
             // A host lists an entry under a branch, but one whose compact history names
             // another is not this unit's: it neither covers runs nor sets how far back to
             // look, so the base entries it would hide are still read.
-            if !self.names_own_branch(&bundle) {
+            if summary
+                .base_ref
+                .as_ref()
+                .is_some_and(|branch| *branch != self.unit.base_ref)
+            {
                 continue;
             }
-            let summary = self.summary(&entry.key, &bundle)?;
             if chosen.is_empty() {
                 since = summary.oldest_completed;
             }
@@ -1126,7 +1315,7 @@ impl Reader<'_> {
                 let Some(entry) = self.newest_base_run(&results) else {
                     return Ok(Sources::Nothing);
                 };
-                let bundle = self.entry(&entry.key)?;
+                let bundle = self.whole(&entry.key, self.entry(&entry.key)?)?;
                 let shas = Self::runs_of(&entry.key, &bundle).into_iter().collect();
                 let commits = self.commits_covering(&shas, None, Utc::now())?;
                 Ok(Sources::Limited {
@@ -1171,6 +1360,16 @@ impl Reader<'_> {
         {
             return Ok(held);
         }
+        // Rebuilt from the entries' contents, so each is checked whole first.
+        let sources = match sources {
+            Sources::Packs(packs) => Sources::Packs(
+                packs
+                    .into_iter()
+                    .map(|(key, bundle)| Ok((key.clone(), self.whole(&key, bundle)?)))
+                    .collect::<Result<_, HistoryError>>()?,
+            ),
+            other => other,
+        };
         let held = self.build(sources);
         self.cache().put(&derived_key, &held.to_file(&built_from))?;
         Ok(held)

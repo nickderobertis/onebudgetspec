@@ -22,6 +22,7 @@
     "npm-cli-darwin-arm64",
     "onebudgetspec-conformance",
     "onebudgetspec-history-scale",
+    "onebudgetspec-history-query",
     "scripts-integration",
     "release-scripts",
     "pool-maintenance"

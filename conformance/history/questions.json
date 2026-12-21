@@ -1,0 +1,318 @@
+{
+  "//": "Questions every layer asks of the fixture host in ./host, through the stand-in provider crates/onebudgetspec-e2e/tests/fixtures/history/provider.mjs, with a fresh host cache and no user file. Each answer, with every observed_at and refreshed_at removed (and an export's window, which ends when it was written), is the one in answers/<name>.json, one file a question; the journey history.rs writes them again, and the provider state in ./host as biome formats it, with ONEBUDGETSPEC_WRITE_FIXTURES=1. The files of each entry under ./host/*/files are the bytes CI saved, as the library and reporter write them (a compact history on one line), which the provider serves unchanged, so biome.json leaves them out. An export's answer is its files by path, and a config question's the analysis `config show --unit` gives. A question's `set` is given as `--set PATH=VALUE`, its value as JSON, and its `user_file` is written as the user file (`<XDG_CONFIG_HOME>/onebudgetspec/config.yaml`) while it is asked, and none is there otherwise.",
+  "repositories": ["example.test/owner/widgets", "example.test/owner/gadgets"],
+  "questions": [
+    {
+      "name": "list",
+      "verb": "list",
+      "since": "2026-01-01T00:00:00Z",
+      "until": "2026-01-04T00:00:00Z"
+    },
+    {
+      "name": "list-one-day",
+      "verb": "list",
+      "since": "2026-01-02T12:00:00Z",
+      "until": "2026-01-03T12:00:00Z"
+    },
+    {
+      "name": "list-worse",
+      "verb": "list",
+      "states": ["worse"],
+      "since": "2026-01-01T00:00:00Z",
+      "until": "2026-01-04T00:00:00Z"
+    },
+    {
+      "name": "list-fixed-or-accepted",
+      "verb": "list",
+      "states": ["fixed", "accepted"],
+      "since": "2026-01-01T00:00:00Z",
+      "until": "2026-01-04T00:00:00Z"
+    },
+    {
+      "name": "list-search",
+      "verb": "list",
+      "search": "PAINT",
+      "since": "2026-01-01T00:00:00Z",
+      "until": "2026-01-04T00:00:00Z"
+    },
+    {
+      "name": "list-label",
+      "verb": "list",
+      "labels": ["web"],
+      "since": "2026-01-01T00:00:00Z",
+      "until": "2026-01-04T00:00:00Z"
+    },
+    {
+      "name": "list-labels",
+      "verb": "list",
+      "labels": ["web", "latency"],
+      "since": "2026-01-01T00:00:00Z",
+      "until": "2026-01-04T00:00:00Z"
+    },
+    {
+      "name": "list-search-label",
+      "verb": "list",
+      "search": "seconds",
+      "labels": ["build"],
+      "since": "2026-01-01T00:00:00Z",
+      "until": "2026-01-04T00:00:00Z"
+    },
+    {
+      "name": "list-path",
+      "verb": "list",
+      "path": "services",
+      "since": "2026-01-01T00:00:00Z",
+      "until": "2026-01-04T00:00:00Z"
+    },
+    {
+      "name": "list-nothing",
+      "verb": "list",
+      "search": "matches nothing",
+      "since": "2026-01-01T00:00:00Z",
+      "until": "2026-01-04T00:00:00Z"
+    },
+    {
+      "name": "list-name-page-1",
+      "verb": "list",
+      "sort": "name",
+      "limit": 5,
+      "since": "2026-01-01T00:00:00Z",
+      "until": "2026-01-04T00:00:00Z"
+    },
+    {
+      "name": "list-name-page-2",
+      "verb": "list",
+      "sort": "name",
+      "limit": 5,
+      "cursor": "5",
+      "since": "2026-01-01T00:00:00Z",
+      "until": "2026-01-04T00:00:00Z"
+    },
+    {
+      "name": "list-name-page-3",
+      "verb": "list",
+      "sort": "name",
+      "limit": 5,
+      "cursor": "10",
+      "since": "2026-01-01T00:00:00Z",
+      "until": "2026-01-04T00:00:00Z"
+    },
+    {
+      "name": "list-unit",
+      "verb": "list",
+      "units": ["example.test/owner/gadgets"],
+      "since": "2026-01-01T00:00:00Z",
+      "until": "2026-01-04T00:00:00Z"
+    },
+    {
+      "name": "tree",
+      "verb": "tree",
+      "unit": "example.test/owner/widgets",
+      "since": "2026-01-01T00:00:00Z",
+      "until": "2026-01-04T00:00:00Z"
+    },
+    {
+      "name": "tree-services",
+      "verb": "tree",
+      "unit": "example.test/owner/widgets",
+      "path": "services",
+      "since": "2026-01-01T00:00:00Z",
+      "until": "2026-01-04T00:00:00Z"
+    },
+    {
+      "name": "tree-deep",
+      "verb": "tree",
+      "unit": "example.test/owner/widgets",
+      "path": "services/api/deep",
+      "since": "2026-01-01T00:00:00Z",
+      "until": "2026-01-04T00:00:00Z"
+    },
+    {
+      "name": "tree-labels",
+      "verb": "tree",
+      "unit": "example.test/owner/widgets",
+      "labels": ["web", "latency"],
+      "since": "2026-01-01T00:00:00Z",
+      "until": "2026-01-04T00:00:00Z"
+    },
+    {
+      "name": "tree-search-label",
+      "verb": "tree",
+      "unit": "example.test/owner/widgets",
+      "search": "SECONDS",
+      "labels": ["build"],
+      "since": "2026-01-01T00:00:00Z",
+      "until": "2026-01-04T00:00:00Z"
+    },
+    {
+      "name": "tree-nothing",
+      "verb": "tree",
+      "unit": "example.test/owner/widgets",
+      "search": "matches nothing",
+      "since": "2026-01-01T00:00:00Z",
+      "until": "2026-01-04T00:00:00Z"
+    },
+    {
+      "name": "budget",
+      "verb": "budget",
+      "unit": "example.test/owner/widgets",
+      "id": "build-seconds",
+      "since": "2026-01-02T00:00:00Z",
+      "until": "2026-01-04T00:00:00Z"
+    },
+    {
+      "name": "budget-from-zero",
+      "verb": "budget",
+      "unit": "example.test/owner/widgets",
+      "id": "requests",
+      "since": "2026-01-02T00:00:00Z",
+      "until": "2026-01-04T00:00:00Z"
+    },
+    {
+      "name": "budget-not-commit-related",
+      "verb": "budget",
+      "unit": "example.test/owner/widgets",
+      "id": "cache-free",
+      "since": "2026-01-03T00:00:00Z",
+      "until": "2026-01-04T00:00:00Z"
+    },
+    {
+      "name": "budget-removed",
+      "verb": "budget",
+      "unit": "example.test/owner/widgets",
+      "id": "old-metric",
+      "file": "ops/budgets.yaml",
+      "since": "2026-01-01T00:00:00Z",
+      "until": "2026-01-04T00:00:00Z"
+    },
+    {
+      "name": "budget-renamed",
+      "verb": "budget",
+      "unit": "example.test/owner/widgets",
+      "id": "first-paint",
+      "since": "2026-01-01T00:00:00Z",
+      "until": "2026-01-04T00:00:00Z"
+    },
+    {
+      "name": "budget-moved",
+      "verb": "budget",
+      "unit": "example.test/owner/widgets",
+      "id": "queue-depth",
+      "file": "services/api/budgets.yaml",
+      "since": "2026-01-01T00:00:00Z",
+      "until": "2026-01-04T00:00:00Z"
+    },
+    {
+      "name": "shifts",
+      "verb": "shifts",
+      "since": "2026-01-01T00:00:00Z",
+      "until": "2026-01-04T00:00:00Z"
+    },
+    {
+      "name": "shifts-one-day",
+      "verb": "shifts",
+      "units": ["example.test/owner/widgets"],
+      "since": "2026-01-02T12:00:00Z",
+      "until": "2026-01-03T12:00:00Z"
+    },
+    {
+      "name": "change",
+      "verb": "change",
+      "unit": "example.test/owner/widgets",
+      "reference": "pull/7",
+      "head": "7777777777777777777777777777777777777777"
+    },
+    {
+      "name": "change-narrowed",
+      "verb": "change",
+      "unit": "example.test/owner/widgets",
+      "reference": "pull/7",
+      "head": "7777777777777777777777777777777777777777",
+      "search": "E",
+      "sort": "name",
+      "limit": 3,
+      "cursor": "3"
+    },
+    {
+      "name": "change-branch",
+      "verb": "change",
+      "unit": "example.test/owner/widgets",
+      "reference": "feature/six"
+    },
+    {
+      "name": "change-pending",
+      "verb": "change",
+      "unit": "example.test/owner/widgets",
+      "reference": "pull/8",
+      "head": "8888888888888888888888888888888888888888"
+    },
+    {
+      "name": "change-landed",
+      "verb": "change",
+      "unit": "example.test/owner/widgets",
+      "reference": "pull/7",
+      "head": "7777777777777777777777777777777777777777",
+      "commit": "8e6275feee32ce397c5f3ec0971c5d562a23485b"
+    },
+    {
+      "name": "config-widgets",
+      "verb": "config",
+      "unit": "example.test/owner/widgets"
+    },
+    {
+      "name": "config-gadgets",
+      "verb": "config",
+      "unit": "example.test/owner/gadgets"
+    },
+    {
+      "name": "config-gadgets-user",
+      "verb": "config",
+      "unit": "example.test/owner/gadgets",
+      "user_file": "analysis:\n  min_noise_ratio: 4.5\n"
+    },
+    {
+      "name": "config-widgets-user",
+      "verb": "config",
+      "unit": "example.test/owner/widgets",
+      "user_file": "analysis:\n  min_noise_ratio: 4.5\n"
+    },
+    {
+      "name": "config-flag",
+      "verb": "config",
+      "unit": "example.test/owner/widgets",
+      "set": {
+        "analysis.min_noise_ratio": 5.5
+      }
+    },
+    {
+      "name": "list-user",
+      "verb": "list",
+      "user_file": "analysis:\n  min_noise_ratio: 4.5\n  confidence: 0.99\n",
+      "since": "2026-01-01T00:00:00Z",
+      "until": "2026-01-04T00:00:00Z"
+    },
+    {
+      "name": "list-flag",
+      "verb": "list",
+      "set": {
+        "analysis.min_noise_ratio": 5.5
+      },
+      "since": "2026-01-01T00:00:00Z",
+      "until": "2026-01-04T00:00:00Z"
+    },
+    {
+      "name": "export",
+      "verb": "export",
+      "changes": [
+        ["example.test/owner/widgets", "pull/7", "7777777777777777777777777777777777777777"],
+        ["example.test/owner/widgets", "feature/six"],
+        ["example.test/owner/widgets", "pull/8", "8888888888888888888888888888888888888888"]
+      ]
+    },
+    {
+      "name": "export-unit",
+      "verb": "export",
+      "units": ["example.test/owner/gadgets"]
+    }
+  ]
+}

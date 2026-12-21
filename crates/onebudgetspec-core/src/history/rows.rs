@@ -12,8 +12,8 @@ use chrono::{DateTime, Duration, Utc};
 use super::carried::EarlierLeftOut;
 use super::regressions::Level;
 use super::{
-    Baseline, BudgetHistory, Change, ChangeKind, History, Point, Regression, RegressionState,
-    Remeasured, Removed, Step, Stretch, Suspects, steps,
+    AnalysisSettings, Baseline, BudgetHistory, Change, ChangeKind, History, Point, Regression,
+    RegressionState, Remeasured, Removed, Step, Stretch, Suspects, steps,
 };
 use crate::measured::Link;
 use crate::{Direction, Verdict, judge};
@@ -29,7 +29,8 @@ pub const TREND_POINTS: usize = 60;
 /// What a row shows, sends and counts: `since` to `until`, both included. It never limits
 /// what is analysed.
 #[non_exhaustive]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct Window {
     /// Its start.
     pub since: DateTime<Utc>,
@@ -322,7 +323,7 @@ pub fn overview(history: &History, unit: &str, window: &Window) -> Overview {
         .budgets
         .iter()
         .filter(|budget| budget.declared())
-        .filter_map(|budget| budget_row(history, budget, unit, window))
+        .filter_map(|budget| budget_row(&history.settings, budget, unit, window))
         .collect();
     rank(&mut rows);
     Overview {
@@ -341,7 +342,7 @@ pub fn row(
     id: &str,
     window: &Window,
 ) -> Option<BudgetRow> {
-    budget_row(history, history.budget(file, id)?, unit, window)
+    budget_row(&history.settings, history.budget(file, id)?, unit, window)
 }
 
 /// Order rows by their own `noise_ratio`, largest first, then those with no change; ties
@@ -395,8 +396,9 @@ fn worse(direction: Direction, amount: f64) -> f64 {
     }
 }
 
-fn budget_row(
-    history: &History,
+/// The row of `budget`, judged under `settings`; `None` when no base run holds it.
+pub(super) fn budget_row(
+    settings: &AnalysisSettings,
     budget: &BudgetHistory,
     unit: &str,
     window: &Window,
@@ -426,7 +428,7 @@ fn budget_row(
     };
     let current = shown.and_then(Point::value);
     let position = match (current, &baseline) {
-        (Some(value), Some(step)) => position_of(history, declared.direction, value, step),
+        (Some(value), Some(step)) => position_of(settings, declared.direction, value, step),
         _ => None,
     };
     let open = open_regression(budget);
@@ -508,7 +510,12 @@ fn trend(points: &[&Point]) -> Vec<TrendPoint> {
 
 /// `value` from the baseline `step`, in signed multiples of its noise, positive meaning
 /// worse; `None` past the finite range.
-fn position_of(history: &History, direction: Direction, value: f64, step: &Step) -> Option<f64> {
+fn position_of(
+    settings: &AnalysisSettings,
+    direction: Direction,
+    value: f64,
+    step: &Step,
+) -> Option<f64> {
     let level = steps::Level {
         mean: step.mean,
         sd: step.sd,
@@ -517,7 +524,7 @@ fn position_of(history: &History, direction: Direction, value: f64, step: &Step)
         high: step.high,
     };
     let amount = worse(direction, value - step.mean);
-    let noise = steps::moved_noise(&level, value, &history.settings);
+    let noise = steps::moved_noise(&level, value, settings);
     amount
         .is_finite()
         .then(|| steps::ratio(amount, noise).copysign(amount))

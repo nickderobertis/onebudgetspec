@@ -16,6 +16,7 @@ name = "onebudgetspec"
 path = "src/main.rs"
 
 [dependencies]
+chrono.workspace = true
 clap.workspace = true
 onebudgetspec-core.workspace = true
 serde.workspace = true
