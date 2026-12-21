@@ -1888,6 +1888,140 @@ fn an_expired_entry_never_held_is_passed_over_for_histories_and_results_alike() 
 }
 
 #[test]
+fn a_compact_history_held_before_its_entry_expired_is_still_read_and_never_downloaded_again() {
+    let mut scenario = Scenario::new(59, 4);
+    scenario.budgets.push(BudgetScenario::new("b", 5.0, 1.0));
+    let generated = scenario.generate();
+    let memory = Memory::default();
+    let unit = Unit::new("owner/repo");
+    let before = history::held(
+        &Store::new(Serving::newest(&generated), memory.clone()),
+        &unit,
+    )
+    .unwrap();
+    assert!(!before.budgets.is_empty());
+
+    // The host has since expired the entry, and its listing says so; what was fetched is kept.
+    let mut serving = Serving::newest(&generated);
+    serving.entry.expired = true;
+    serving.pack = b"{ not downloaded again".to_vec();
+    let store = Store::new(serving, memory);
+    let refreshed = history::refresh(&store, std::slice::from_ref(&unit)).unwrap();
+    assert_eq!(
+        refreshed[0].cost.requests(),
+        1,
+        "the one listing, no download"
+    );
+    assert_eq!(history::held(&store, &unit).unwrap(), before);
+}
+
+#[test]
+fn a_results_entry_held_before_it_expired_is_still_read_and_never_downloaded_again() {
+    let generated = Scenario::new(61, 4).generate();
+    let newest = generated.commit(3);
+    let listed = ListedEntry::new("run-3", "main", &newest.sha, newest.committed_at);
+    let run = serde_json::to_vec(&generated.runs[3]).unwrap();
+    let memory = Memory::default();
+    let unit = Unit::new("owner/repo");
+    let provider = |entry: ListedEntry, files: Files| OnlyRuns {
+        results: Results {
+            entries: vec![(entry, files)],
+        },
+        commits: generated.base.commits.clone(),
+    };
+    let fresh = provider(listed.clone(), vec![("budget-run.json", run)]);
+    let before = history::held(&Store::new(fresh, memory.clone()), &unit).unwrap();
+    assert_eq!(before.commits().len(), 1, "its run is held");
+
+    // The host has since expired the entry, and its listing says so; what was fetched is kept.
+    let mut expired = listed;
+    expired.expired = true;
+    let store = Store::new(provider(expired, Vec::new()), memory);
+    history::refresh(&store, std::slice::from_ref(&unit)).unwrap();
+    assert_eq!(history::held(&store, &unit).unwrap(), before);
+}
+
+/// A provider in process serving entries of the compact history artifact, each its own
+/// file, recording each download.
+struct Histories {
+    entries: Vec<(ListedEntry, Vec<u8>)>,
+    downloads: Mutex<Vec<String>>,
+}
+
+impl Provider for Histories {
+    fn workspace(&self, _: &Path) -> Result<Workspace, ProviderError> {
+        Err(ProviderError::new("no checkout"))
+    }
+
+    fn entries(&self, query: &EntriesQuery) -> Result<Listing, ProviderError> {
+        let entries = if query.artifact == "budget-history" {
+            self.entries
+                .iter()
+                .map(|(entry, _)| entry.clone())
+                .collect()
+        } else {
+            Vec::new()
+        };
+        Ok(Listing::new(entries, true, None, Cost::new(1, 1).unwrap()))
+    }
+
+    fn entry(&self, _: &str, key: &str, output: &Path) -> Result<Downloaded, ProviderError> {
+        self.downloads.lock().unwrap().push(key.to_owned());
+        let (_, pack) = self
+            .entries
+            .iter()
+            .find(|(entry, _)| entry.key == key)
+            .ok_or_else(|| ProviderError::new("no such entry"))?;
+        fs::write(output.join(PACK_FILE), pack).unwrap();
+        Ok(Downloaded::new(
+            vec![PACK_FILE.into()],
+            Cost::new(1, 1).unwrap(),
+        ))
+    }
+
+    fn commits(&self, _: &CommitsQuery) -> Result<CommitListing, ProviderError> {
+        Ok(CommitListing::new(Vec::new(), true, Cost::default()))
+    }
+}
+
+#[test]
+fn a_compact_history_saved_before_the_newest_one_s_oldest_run_is_never_downloaded() {
+    let mut scenario = Scenario::new(67, 4);
+    scenario.budgets.push(BudgetScenario::new("b", 5.0, 1.0));
+    let generated = scenario.generate();
+    let mut oldest_first = generated.base.commits.clone();
+    oldest_first.reverse();
+    let pack = pack_append(None, &generated.runs, &oldest_first).unwrap();
+    let newest = &generated.base.commits[0];
+    let oldest_run = chrono::DateTime::parse_from_rfc3339(&generated.runs[0].run.completed_at)
+        .unwrap()
+        .with_timezone(&Utc);
+    // An older history of a commit the newest one does not hold, saved before its oldest
+    // run: what it holds is older than any window reaches, so it is left where it is.
+    let older = ListedEntry::new(
+        "older",
+        "main",
+        "0000000000000000000000000000000000000000",
+        oldest_run - chrono::Duration::days(1),
+    );
+    let provider = Histories {
+        entries: vec![
+            (
+                ListedEntry::new("newest", "main", &newest.sha, newest.committed_at),
+                serde_json::to_vec(&pack.history).unwrap(),
+            ),
+            (older, b"{ never downloaded".to_vec()),
+        ],
+        downloads: Mutex::new(Vec::new()),
+    };
+    let store = Store::new(provider, Memory::default());
+    let held = history::held(&store, &Unit::new("owner/repo")).unwrap();
+    assert!(!held.budgets.is_empty());
+    assert_eq!(held.rejected, []);
+    assert_eq!(store.spent().requests(), 2, "the listing and one download");
+}
+
+#[test]
 fn a_folder_holds_its_visible_json_files_whatever_their_case_and_none_when_it_is_missing() {
     let dir = tempfile::tempdir().unwrap();
     let mut scenario = Scenario::new(59, 3);
