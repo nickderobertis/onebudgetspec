@@ -7,8 +7,9 @@ use std::collections::BTreeMap;
 
 use chrono::{DateTime, Utc};
 use onebudgetspec_core::history::{
-    AnalysisSettings, Base, BudgetHistory, BudgetState, Commit, HistoryPack, PACK_FILE, Regression,
-    RegressionState, SavedRuns, Window, analyse, pack_append, pack_append_shrinking_toward, row,
+    AnalysisSettings, Base, BudgetHistory, BudgetState, Commit, HistoryPack, PACK_FILE,
+    PACK_LIMIT_BYTES, Regression, RegressionState, SavedRuns, Window, analyse, pack_append,
+    pack_append_shrinking_toward, row,
 };
 use onebudgetspec_core::measured::MeasuredRun;
 use onebudgetspec_core::testing::{
@@ -1722,6 +1723,37 @@ fn a_limit_below_the_newest_run_alone_gives_the_smallest_file_whole_and_says_so(
     );
     assert!(history.rejected.is_empty(), "{:?}", history.rejected);
     assert_eq!(history.commits.len(), 1);
+}
+
+#[test]
+fn a_compact_file_larger_than_a_reader_reads_is_left_out_whole_and_named() {
+    let generated = stage_history();
+    let file = packed(&generated, 25);
+    let written = serde_json::to_vec(&file).unwrap();
+    let read = |bytes: &[u8]| {
+        let mut saved = SavedRuns::new();
+        saved.read(PACK_FILE, bytes);
+        analyse(&generated.base, &saved, None, &AnalysisSettings::default())
+    };
+    // At the limit it is read; one byte past it, though still valid JSON, it is not.
+    let mut at = written.clone();
+    at.resize(PACK_LIMIT_BYTES, b' ');
+    let whole = read(&at);
+    assert!(whole.rejected.is_empty(), "{:?}", whole.rejected);
+    assert_eq!(whole.commits.len(), file.len());
+    let mut past = at;
+    past.push(b' ');
+    let refused = read(&past);
+    assert!(refused.commits.is_empty());
+    assert_eq!(refused.rejected.len(), 1);
+    assert_eq!(refused.rejected[0].name, PACK_FILE);
+    assert_eq!(
+        refused.rejected[0].reason,
+        format!(
+            "compact history of {} bytes is larger than the {PACK_LIMIT_BYTES} a reader reads",
+            PACK_LIMIT_BYTES + 1
+        )
+    );
 }
 
 /// `file` written, changed by `spoil`, and read: refused by the reader, and named with its

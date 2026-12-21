@@ -376,10 +376,23 @@ impl SavedRuns {
     /// The saved document `bytes`, named `name`: one run, a compact history, or a file of
     /// many whose `runs` holds them, such as the 20-commit file. A run inside a file of many
     /// that does not parse is left out alone, named `<name>, run <index>`; the others still
-    /// count. A compact history that does not parse or is not valid is left out whole.
+    /// count. A compact history larger than [`PACK_LIMIT_BYTES`], or that does not parse or
+    /// is not valid, is left out whole.
     pub fn read(&mut self, name: impl Into<String>, bytes: &[u8]) {
         let name = name.into();
         match serde_json::from_slice::<Probe>(bytes) {
+            Ok(Probe {
+                carried: Some(_), ..
+            }) if bytes.len() > PACK_LIMIT_BYTES => {
+                self.push(
+                    name,
+                    Err(format!(
+                        "compact history of {} bytes is larger than the {PACK_LIMIT_BYTES} a reader reads",
+                        bytes.len()
+                    )),
+                );
+                self.singles += 1;
+            }
             Ok(Probe {
                 carried: Some(_), ..
             }) => match serde_json::from_slice::<HistoryPack>(bytes) {
