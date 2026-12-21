@@ -685,12 +685,22 @@ struct DerivedFile {
 
 impl DerivedFile {
     /// Whether its runs are held oldest first, their positions, counted from the newest
-    /// commit, falling, each with its address, and its newest run named exactly when it
-    /// holds one.
+    /// commit, falling, each with an address that is absent or not blank, as a run is
+    /// refused with a blank one, and its newest run named by an id that is not blank exactly
+    /// when it holds one.
     fn runs_hold_together(&self) -> bool {
         self.positions.windows(2).all(|pair| pair[0] > pair[1])
             && self.run_urls.len() == self.positions.len()
+            && self
+                .run_urls
+                .iter()
+                .flatten()
+                .all(|url| !url.trim().is_empty())
             && self.newest.is_some() != self.positions.is_empty()
+            && self
+                .newest
+                .as_ref()
+                .is_none_or(|newest| !newest.run_id.trim().is_empty())
     }
 }
 
