@@ -15,6 +15,7 @@ import {
 } from "node:fs";
 import { join, relative, sep } from "node:path";
 import { HISTORY_LIMIT_MAX, HISTORY_SORTS } from "../src/client.ts";
+import { reportSchemas } from "../src/generated/schemas.ts";
 import {
   configShow,
   type HistoryExportChange,
@@ -43,15 +44,28 @@ const PROVIDER = join(
 const WIDGETS = "example.test/owner/widgets";
 const GADGETS = "example.test/owner/gadgets";
 const WINDOW = { since: "2026-01-01T00:00:00Z", until: "2026-01-04T00:00:00Z" };
-const STATES: HistoryState[] = [
-  "worse",
-  "fixed",
-  "accepted",
-  "better",
-  "normal",
-  "learning",
-  "unmeasured",
-];
+/** Every state a row can take, read from the generated schema its type is generated from, so
+ * a state the contract adds is counted here too. */
+const STATES: HistoryState[] = rowStates();
+
+function rowStates(): HistoryState[] {
+  const schema: unknown = reportSchemas["history-list"];
+  const state = isRecord(schema) && isRecord(schema.$defs) ? schema.$defs.BudgetState : undefined;
+  const choices = isRecord(state) ? state.oneOf : undefined;
+  if (!Array.isArray(choices) || choices.length === 0) {
+    throw new Error("history-list's schema states no BudgetState choices");
+  }
+  return choices.map((choice) => {
+    if (!isRecord(choice) || typeof choice.const !== "string") {
+      throw new Error(`history-list's BudgetState holds a choice that is no state name`);
+    }
+    return choice.const as HistoryState;
+  });
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
 
 type Question = {
   name: string;
@@ -60,9 +74,29 @@ type Question = {
   user_file?: string;
   [key: string]: unknown;
 };
-const questions: { repositories: string[]; questions: Question[] } = JSON.parse(
-  readFileSync(join(HISTORY, "questions.json"), "utf8"),
-);
+const questions = readQuestions(JSON.parse(readFileSync(join(HISTORY, "questions.json"), "utf8")));
+
+function readQuestions(parsed: unknown): { repositories: string[]; questions: Question[] } {
+  const strings = (value: unknown) =>
+    Array.isArray(value) && value.every((item) => typeof item === "string");
+  if (!isRecord(parsed) || !strings(parsed.repositories) || !Array.isArray(parsed.questions)) {
+    throw new Error("questions.json holds no repositories and questions");
+  }
+  const questions = parsed.questions.map((question, at) => {
+    if (
+      !isRecord(question) ||
+      typeof question.name !== "string" ||
+      !/^[\w.-]+$/.test(question.name) ||
+      typeof question.verb !== "string" ||
+      !(question.set === undefined || isRecord(question.set)) ||
+      !(question.user_file === undefined || typeof question.user_file === "string")
+    ) {
+      throw new Error(`questions.json's question ${at} is not of a question's shape`);
+    }
+    return question as Question;
+  });
+  return { repositories: parsed.repositories as string[], questions };
+}
 // One committed file a question, each the binary's answer to it.
 const answers: Record<string, unknown> = Object.fromEntries(
   readdirSync(join(HISTORY, "answers")).map((file) => [
@@ -140,7 +174,6 @@ function steady(value: unknown, windows: boolean): unknown {
   );
 }
 
-/** Every file under `out`, by its path with forward slashes, parsed. */
 function exported(out: string): Record<string, unknown> {
   const files: Record<string, unknown> = {};
   const walk = (dir: string) => {
@@ -154,9 +187,41 @@ function exported(out: string): Record<string, unknown> {
   return files;
 }
 
-// Each question's keys are typed by questions.json, which the journey holds to the binary.
-const text = (question: Question, key: string) => question[key] as string | undefined;
-const list = (question: Question, key: string) => question[key] as string[] | undefined;
+function text(question: Question, key: string): string | undefined {
+  const value = question[key];
+  if (value === undefined || typeof value === "string") return value;
+  throw new Error(`question ${question.name}'s ${key} is not text`);
+}
+
+function count(question: Question, key: string): number | undefined {
+  const value = question[key];
+  if (value === undefined || Number.isInteger(value)) return value as number | undefined;
+  throw new Error(`question ${question.name}'s ${key} is not a whole number`);
+}
+
+function exportChanges(question: Question): HistoryExportChange[] | undefined {
+  const value = question.changes;
+  if (value === undefined) return undefined;
+  if (
+    Array.isArray(value) &&
+    value.every(
+      (change) =>
+        Array.isArray(change) &&
+        (change.length === 2 || change.length === 3) &&
+        change.every((part) => typeof part === "string"),
+    )
+  ) {
+    return value as HistoryExportChange[];
+  }
+  throw new Error(`question ${question.name}'s changes are not [unit, reference, head?] lists`);
+}
+
+function list(question: Question, key: string): string[] | undefined {
+  const value = question[key];
+  if (value === undefined) return undefined;
+  if (Array.isArray(value) && value.every((item) => typeof item === "string")) return value;
+  throw new Error(`question ${question.name}'s ${key} is not a list of text`);
+}
 
 /** The SDK's answer to `question`, as the journey maps each key to the binary's flag. */
 async function ask(
@@ -175,7 +240,7 @@ async function ask(
   const page = {
     states: list(question, "states") as HistoryState[] | undefined,
     sort: text(question, "sort") as "change" | "name" | undefined,
-    limit: question.limit as number | undefined,
+    limit: count(question, "limit"),
     cursor: text(question, "cursor"),
   };
   switch (question.verb) {
@@ -214,7 +279,7 @@ async function ask(
         ...given,
         out,
         units: list(question, "units"),
-        changes: question.changes as HistoryExportChange[],
+        changes: exportChanges(question),
       });
       const files = exported(out);
       expect(steady(index, true)).toEqual(steady(files["index.json"], true));
