@@ -122,12 +122,12 @@ fn a_shift_of_4_noises_is_found_after_100_commits_and_after_20_in_bell_shaped_no
 
 #[test]
 fn a_shift_of_4_noises_is_found_after_100_commits_and_after_20_in_right_tailed_noise() {
-    // 98 in 100 after 100 commits here, not 99, by manager ruling a14 (beside a12): 989 of
-    // these 1,000 budgets report the shift. Of the 11 that do not, 10 had it accepted at
-    // the right commit and its size then settled under 3 noises over the whole of both
-    // steps, as the right-tailed earlier step's deviation came out 61 to 69 against a true
-    // 50; the other placed its split 11 commits early, on a cluster of high values. Both
-    // follow from the shift rule as specified, noise being the step's sample deviation.
+    // 98 in 100 after 100 commits here, not 99: 989 of these 1,000 budgets report the
+    // shift. Of the 11 that do not, 10 had it accepted at the right commit and its size
+    // then settled under 3 noises over the whole of both steps, as the right-tailed
+    // earlier step's deviation came out 61 to 69 against a true 50; the other placed its
+    // split 11 commits early, on a cluster of high values. Both follow from the shift
+    // rule as specified, noise being the step's sample deviation.
     a_shift_of_4_noises_is_found(Shape::RightTailed, 980);
 }
 
@@ -179,14 +179,13 @@ fn a_shift_of_6_noises_names_exactly_its_commit_or_its_unmeasured_range_in_bell_
 
 #[test]
 fn a_shift_of_6_noises_names_exactly_its_commit_or_its_unmeasured_range_in_right_tailed_noise() {
-    // 96 in 100 here, not 98, by manager ruling a14 (beside a12): 976 of these 1,000
-    // budgets name the exact commit and 972 the exact unmeasured range. Each miss places
-    // its split one to three commits early: a split is accepted once
-    // `min_measurements_after` measurements lie after it, and with so few at the new
-    // level, a value in the right tail just before the shift, even one short of the
-    // midpoint of the two levels, leaves less squared spread in the new step, and an
-    // accepted step never moves. The one other miss is a cluster of high values that
-    // moved the split eleven commits early.
+    // 96 in 100 here, not 98: 976 of these 1,000 budgets name the exact commit and 972
+    // the exact unmeasured range. Each miss places its split one to three commits early:
+    // a split is accepted once `min_measurements_after` measurements lie after it, and
+    // with so few at the new level, a value in the right tail just before the shift, even
+    // one short of the midpoint of the two levels, leaves less squared spread in the new
+    // step, and an accepted step never moves. The one other miss is a cluster of high
+    // values that moved the split eleven commits early.
     a_shift_of_6_noises_names_exactly_its_commit_or_its_unmeasured_range(Shape::RightTailed, 960);
 }
 

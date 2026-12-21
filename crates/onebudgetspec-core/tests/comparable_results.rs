@@ -1012,3 +1012,144 @@ fn a_rolling_history_as_this_crate_writes_it_is_read_as_a_file_of_many() {
     let expected: Vec<_> = (60..80).map(|at| generated.commit(at).clone()).collect();
     assert_eq!(analysed.commits, expected);
 }
+
+#[test]
+fn the_sound_runs_of_a_file_holding_an_unsound_one_count_where_nothing_else_holds_them() {
+    let generated = known();
+    let without = |left_out: &[usize]| {
+        let mut saved = SavedRuns::new();
+        for (run, at) in generated.runs.iter().zip(&generated.measured) {
+            if !left_out.contains(at) {
+                saved.add(format!("run {at}"), run.clone());
+            }
+        }
+        saved
+    };
+    let alone = analyse(&generated.base, &without(&[12]), None, &settings());
+    let mut saved = without(&[11, 12, 13]);
+    saved.read(
+        "mixed.json",
+        &file_of(
+            &generated,
+            11,
+            &generated.invalid(Invalid::ContradictedVerdict, 12),
+            13,
+        ),
+    );
+    let with = analyse(&generated.base, &saved, None, &settings());
+    let shas: Vec<&str> = with.commits.iter().map(|c| c.sha.as_str()).collect();
+    assert!(
+        shas.contains(&generated.commit(11).sha.as_str()),
+        "{shas:?}"
+    );
+    assert!(
+        shas.contains(&generated.commit(13).sha.as_str()),
+        "{shas:?}"
+    );
+    assert!(
+        !shas.contains(&generated.commit(12).sha.as_str()),
+        "{shas:?}"
+    );
+    assert_eq!(with.commits, alone.commits);
+    assert_eq!(with.budgets, alone.budgets);
+    let rejected: Vec<&str> = with.rejected.iter().map(|r| r.name.as_str()).collect();
+    assert_eq!(rejected, ["mixed.json, run 1"]);
+}
+
+#[test]
+fn a_20_commit_file_holding_no_run_it_may_count_gives_an_empty_limited_history_and_says_why() {
+    let generated = known();
+    let mut text = format!(
+        r#"{{"schema_version":1,"repository":{},"base_ref":{},"runs":["#,
+        serde_json::to_string(&generated.base.repository).unwrap(),
+        serde_json::to_string(&generated.base.base_ref).unwrap(),
+    )
+    .into_bytes();
+    for (index, member) in [
+        generated.invalid(Invalid::ContradictedVerdict, 10),
+        generated.invalid(Invalid::OtherRepository, 11),
+        br#"{"schema_version": 1}"#.to_vec(),
+    ]
+    .iter()
+    .enumerate()
+    {
+        if index > 0 {
+            text.push(b',');
+        }
+        text.extend(member);
+    }
+    text.extend(b"]}");
+    let mut saved = SavedRuns::new();
+    saved.read("rolling.json", &text);
+    let history = analyse(&generated.base, &saved, None, &settings());
+    assert_eq!(history.reach, onebudgetspec_core::history::Reach::Limited);
+    assert!(history.commits.is_empty(), "{:?}", history.commits);
+    assert!(
+        history
+            .budgets
+            .iter()
+            .all(|budget| budget.stretches.iter().all(|s| s.points.is_empty())),
+        "{:?}",
+        history.budgets
+    );
+    let rejected: Vec<(&str, &str)> = history
+        .rejected
+        .iter()
+        .map(|r| (r.name.as_str(), r.reason.as_str()))
+        .collect();
+    assert_eq!(rejected.len(), 2, "{rejected:?}");
+    assert_eq!(rejected[0].0, "rolling.json, run 0");
+    assert!(
+        rejected[0].1.contains("contradicts the saved measurement"),
+        "{rejected:?}"
+    );
+    assert_eq!(rejected[1].0, "rolling.json, run 2");
+    assert!(
+        rejected[1].1.starts_with("invalid saved run:"),
+        "{rejected:?}"
+    );
+}
+
+#[test]
+fn a_shift_between_two_finite_levels_whose_difference_is_not_finite_claims_nothing() {
+    let mut scenario = Scenario::new(37, 40);
+    scenario
+        .budgets
+        .push(BudgetScenario::new("ordinary", 50.0, 2.0));
+    let mut budget = BudgetScenario::new("leaping", 1.0, 0.0);
+    budget.threshold = 1e300;
+    scenario.budgets.push(budget);
+    let mut generated = scenario.generate();
+    for (run, at) in generated.runs.iter_mut().zip(&generated.measured) {
+        let level = if *at < 20 { -1e308 } else { 1e308 };
+        set_value(&mut run.run.results.results[1], level);
+    }
+    let history = analysed(&generated);
+    assert!(history.rejected.is_empty(), "{:?}", history.rejected);
+    let leaping = history.budget("budgets.yaml", "leaping").unwrap();
+    let stretch = leaping.newest().unwrap();
+    let Baseline::Learning { reason } = &stretch.baseline else {
+        panic!("a baseline: {stretch:?}");
+    };
+    assert!(
+        reason.contains("exceeds the largest finite number"),
+        "{reason}"
+    );
+    assert!(stretch.steps.is_empty() && stretch.changes.is_empty());
+
+    // Either level alone is a steady baseline: only their difference is not finite.
+    for (from, to) in [(0, 20), (20, 40)] {
+        let part = analyse(
+            &generated.base,
+            &only(&generated, from, to),
+            None,
+            &settings(),
+        );
+        let level = part.budget("budgets.yaml", "leaping").unwrap();
+        assert_eq!(
+            level.newest().unwrap().baseline,
+            Baseline::Steady,
+            "{from}..{to}"
+        );
+    }
+}
