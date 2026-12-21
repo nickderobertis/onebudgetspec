@@ -1300,6 +1300,7 @@ impl Model {
             base: &base,
             settings: &settings,
             saved: None,
+            dated: false,
         };
         let declared: BTreeSet<(&str, &str)> = held
             .iter()

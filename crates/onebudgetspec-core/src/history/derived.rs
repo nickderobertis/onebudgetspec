@@ -85,9 +85,34 @@ struct HeldRead {
     measured_at: Option<DateTime<Utc>>,
     started_at: Option<DateTime<Utc>>,
     ended_at: Option<DateTime<Utc>>,
+    /// Its link and samples, held apart since most readings state neither: a repository's
+    /// every reading is held at once.
+    stated: Option<Box<Stated>>,
+}
+
+/// A reading's link and samples, when it states any.
+#[derive(Debug, Clone, PartialEq)]
+struct Stated {
     link: Option<Link>,
     samples: Option<SampleRange>,
     sample_values: Vec<f64>,
+}
+
+impl Stated {
+    /// These, held apart, or `None` when they state nothing.
+    fn held(
+        link: Option<Link>,
+        samples: Option<SampleRange>,
+        sample_values: Vec<f64>,
+    ) -> Option<Box<Self>> {
+        (link.is_some() || samples.is_some() || !sample_values.is_empty()).then(|| {
+            Box::new(Self {
+                link,
+                samples,
+                sample_values,
+            })
+        })
+    }
 }
 
 impl HeldRead {
@@ -97,10 +122,24 @@ impl HeldRead {
             measured_at: self.measured_at,
             started_at: self.started_at,
             ended_at: self.ended_at,
-            link: self.link.clone(),
-            samples: self.samples,
-            sample_values: self.sample_values.clone(),
+            link: self.link().cloned(),
+            samples: self.samples(),
+            sample_values: self.sample_values().to_vec(),
         }
+    }
+
+    fn link(&self) -> Option<&Link> {
+        self.stated.as_ref().and_then(|stated| stated.link.as_ref())
+    }
+
+    fn samples(&self) -> Option<SampleRange> {
+        self.stated.as_ref().and_then(|stated| stated.samples)
+    }
+
+    fn sample_values(&self) -> &[f64] {
+        self.stated
+            .as_ref()
+            .map_or(&[], |stated| stated.sample_values.as_slice())
     }
 }
 
@@ -176,9 +215,11 @@ impl Held {
                             measured_at: read.taken.measured_at,
                             started_at: read.taken.started_at,
                             ended_at: read.taken.ended_at,
-                            link: read.taken.link,
-                            samples: read.taken.samples,
-                            sample_values: read.taken.sample_values,
+                            stated: Stated::held(
+                                read.taken.link,
+                                read.taken.samples,
+                                read.taken.sample_values,
+                            ),
                         }
                     })
                     .collect();
@@ -271,7 +312,7 @@ impl Held {
                         },
                     },
                     replays: 0,
-                    samples: read.samples,
+                    samples: read.samples(),
                     limit: measured_as.threshold,
                     measured_as: measured_as.clone(),
                 }),
@@ -393,6 +434,7 @@ impl Held {
             &judged,
             budgets,
             None,
+            true,
             |budget| {
                 (
                     (budget.file.as_str(), budget.id.as_str()),
@@ -489,7 +531,13 @@ impl Held {
             .as_ref()
             .map(HistoryPack::carried_counts)
             .unwrap_or_default();
-        let held_positions: HashSet<usize> = file.positions.iter().copied().collect();
+        // Whether each base position is one a held run is at, by position.
+        let mut held_positions = vec![false; count];
+        for position in &file.positions {
+            if let Some(held) = held_positions.get_mut(*position) {
+                *held = true;
+            }
+        }
         let documents: Vec<(BudgetDoc, &[u8])> = std::mem::take(&mut file.budgets)
             .into_iter()
             .zip(sections)
@@ -556,7 +604,7 @@ impl HeldBudget {
         doc: BudgetDoc,
         section: &[u8],
         count: usize,
-        held_positions: &HashSet<usize>,
+        held_positions: &[bool],
     ) -> Option<Self> {
         {
             let versions: Vec<(ListedBudget, BudgetExtras)> = doc
@@ -595,7 +643,7 @@ impl HeldBudget {
                 .all(|pair| pair[0].position > pair[1].position)
                 && reads
                     .iter()
-                    .all(|read| held_positions.contains(&read.position));
+                    .all(|read| held_positions.get(read.position) == Some(&true));
             // It was built from its readings, so it has one at least, and a version is
             // added only where a read changes it: the first read takes the first, and
             // each next read keeps its version or takes the next, ending at the last.
@@ -744,12 +792,12 @@ impl ReadDoc {
             measured_at: read.measured_at,
             started_at: read.started_at,
             ended_at: read.ended_at,
-            link: read.link.clone(),
+            link: read.link().cloned(),
             samples: read
-                .samples
+                .samples()
                 .map(|range| (range.count, range.low.to_bits(), range.high.to_bits())),
             sample_values: read
-                .sample_values
+                .sample_values()
                 .iter()
                 .map(|value| value.to_bits())
                 .collect(),
@@ -803,9 +851,7 @@ impl ReadDoc {
             measured_at: self.measured_at,
             started_at: self.started_at,
             ended_at: self.ended_at,
-            link: self.link,
-            samples,
-            sample_values,
+            stated: Stated::held(self.link, samples, sample_values),
         })
     }
 }

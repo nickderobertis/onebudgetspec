@@ -379,6 +379,12 @@ pub(super) fn level_of(mean: f64, sd: f64, count: usize, settings: &AnalysisSett
     }
 }
 
+thread_local! {
+    /// Each whole number as a float, from 0, and the gains of a split's candidates: kept by
+    /// each thread between splits so that neither is allocated for every one.
+    static GAINS: RefCell<(Vec<f64>, Vec<f64>)> = const { RefCell::new((Vec::new(), Vec::new())) };
+}
+
 struct Rules<'a> {
     /// The measurements held one by one, from index `held_from` on.
     values: &'a [f64],
@@ -421,22 +427,26 @@ impl Rules<'_> {
         if first >= to {
             return None;
         }
-        // Every candidate is held one by one, so their sums are consecutive entries, and
-        // the counts on each side, whole numbers far under 2^53, step by exactly 1.
+        // Every candidate is held one by one, so their sums are consecutive entries. Each
+        // candidate's gain is worked out apart from the others, so the divisions run side by
+        // side, then the first largest is taken.
         let totals = &sums.sum[sums.at(first)..sums.at(to)];
-        let (mut on_left, mut on_right) = (real(first - from), real(to - first));
-        let mut best: Option<(usize, f64)> = None;
-        for (split, prefix) in (first..to).zip(totals) {
-            let left = prefix - start;
-            let right = total - left;
-            let between = left * left / on_left + right * right / on_right;
-            if best.is_none_or(|(_, most)| between > most) {
-                best = Some((split, between));
+        let at = GAINS.with_borrow_mut(|(counts, gains)| {
+            while counts.len() <= count {
+                counts.push(real(counts.len()));
             }
-            on_left += 1.0;
-            on_right -= 1.0;
-        }
-        let (at, _) = best?;
+            let on_left = &counts[first - from..count];
+            let on_right = &counts[1..=to - first];
+            gains.clear();
+            gains.extend(totals.iter().zip(on_left).zip(on_right.iter().rev()).map(
+                |((prefix, on_left), on_right)| {
+                    let left = prefix - start;
+                    let right = total - left;
+                    left * left / on_left + right * right / on_right
+                },
+            ));
+            first_largest(gains).map(|index| first + index)
+        })?;
         // A best split nearer the end means the new level is still too young to place.
         if to - at < after {
             return None;
@@ -500,6 +510,33 @@ impl Rules<'_> {
             line.residual,
         ))
     }
+}
+
+/// The index of the first of `gains` no later one exceeds, as a scan keeping the first
+/// and taking each one greater finds it: the first when it is not a number, which nothing
+/// exceeds, else the first equal to the largest of those that are numbers.
+fn first_largest(gains: &[f64]) -> Option<usize> {
+    let &first = gains.first()?;
+    if first.is_nan() {
+        return Some(0);
+    }
+    // Four running maxima side by side, each skipping what is not a number as the scan does.
+    let larger = |most: f64, gain: f64| if gain > most { gain } else { most };
+    let mut lanes = [first; 4];
+    let chunks = gains.chunks_exact(4);
+    let rest = chunks.remainder();
+    for chunk in chunks {
+        for (lane, gain) in lanes.iter_mut().zip(chunk) {
+            *lane = larger(*lane, *gain);
+        }
+    }
+    let most = rest
+        .iter()
+        .chain(&lanes)
+        .fold(first, |most, gain| larger(most, *gain));
+    // A gain is a sum of squares over positive counts, never -0.0, so ordering every float
+    // totally finds the first exactly equal to the largest.
+    gains.iter().position(|gain| gain.total_cmp(&most).is_eq())
 }
 
 /// A least-squares line over a range of distinct measurements, by their order.

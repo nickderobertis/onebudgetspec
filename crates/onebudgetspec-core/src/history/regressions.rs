@@ -222,8 +222,9 @@ impl LimitStep {
 pub(super) struct Mark {
     /// Its time: its commit's, or for a budget that is not commit related, its measurement's.
     pub time: DateTime<Utc>,
-    /// The change of limit from the moment before, when there is one.
-    pub limit: Option<LimitStep>,
+    /// The change of limit from the moment before, when there is one: rare, so held apart
+    /// to keep each of a long history's moments small.
+    pub limit: Option<Box<LimitStep>>,
     /// The mean of the step in force here, where the history no longer holds that step.
     pub level: Option<f64>,
 }

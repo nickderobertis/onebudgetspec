@@ -935,6 +935,7 @@ pub(in crate::history) fn judge_held<'a>(
         held,
         readings.into_iter().collect(),
         current,
+        false,
         |reads| reads,
         |budget| budget,
     );
@@ -954,11 +955,13 @@ pub(in crate::history) fn judge_held<'a>(
 
 /// `each` of every budget's history, in the order of `budgets`, each worked out from the
 /// key and reads `reads_of` gives it and given to `each` as soon as it is, so that no more
-/// than one budget's history a thread is held at once when `each` keeps less of it.
+/// than one budget's history a thread is held at once when `each` keeps less of it. Where
+/// `dated`, each point holds only its commit's time, as [`Context::dated`] says.
 pub(in crate::history) fn judge_each<'a, T: Send, R: Send>(
     held: &Judged<'a>,
     budgets: Vec<T>,
     current: Option<&'a MeasuredRun>,
+    dated: bool,
     reads_of: impl Fn(T) -> ((&'a str, &'a str), Vec<Read<'a>>) + Sync,
     each: impl Fn(BudgetHistory) -> R + Sync,
 ) -> Vec<R> {
@@ -970,6 +973,7 @@ pub(in crate::history) fn judge_each<'a, T: Send, R: Send>(
         base: held.base,
         settings: held.settings,
         saved: held.pack.map(HistoryPack::settings),
+        dated,
     };
     let current_error = current.and_then(|current| comparison::validate_run(&current.run).err());
     let current = current
@@ -1396,6 +1400,9 @@ pub(in crate::history) struct Context<'a> {
     /// The settings the older steps of its compact history were found under, where it has
     /// one.
     pub saved: Option<AnalysisSettings>,
+    /// Whether each point is given only its commit's time, its other details left empty:
+    /// for rows alone, which read a point's time and never the rest of its commit.
+    pub dated: bool,
 }
 
 impl Context<'_> {
@@ -1573,10 +1580,9 @@ pub(in crate::history) fn stretches(
                 .and_then(|step| step.first.clone())
                 .or_else(|| {
                     worked
-                        .stretch
-                        .points
+                        .positions
                         .first()
-                        .map(|point| point.commit.clone())
+                        .map(|position| base.commits[*position].clone())
                 })
         });
     (finished, known_from)
@@ -1595,12 +1601,12 @@ struct Gathered {
     points: Vec<Point>,
     positions: Vec<usize>,
     replayed: Vec<bool>,
-    limits: Vec<Option<regressions::LimitStep>>,
+    limits: Vec<Option<Box<regressions::LimitStep>>>,
 }
 
 /// The points of `stretch`, the first compared with limit `start` where a carried history
 /// states the one in force before it.
-fn gather(base: &Base, stretch: &Gathering, start: Option<f64>) -> Gathered {
+fn gather(base: &Base, stretch: &Gathering, start: Option<f64>, dated: bool) -> Gathered {
     let mut gathered = Gathered {
         points: Vec::with_capacity(stretch.points.len()),
         positions: Vec::with_capacity(stretch.points.len()),
@@ -1610,7 +1616,12 @@ fn gather(base: &Base, stretch: &Gathering, start: Option<f64>) -> Gathered {
     let mut before_this: Option<&Taken> = None;
     let mut before: Option<(Option<usize>, f64)> = start.map(|limit| (None, limit));
     for (position, taken, limit) in &stretch.points {
-        let commit = base.commits[*position].clone();
+        let commit = if dated {
+            let committed_at = base.commits[*position].committed_at;
+            Commit::new(String::new(), String::new(), String::new(), committed_at)
+        } else {
+            base.commits[*position].clone()
+        };
         let mut replayed = false;
         let reading = match &taken.reading {
             Ok(value) => {
@@ -1634,10 +1645,12 @@ fn gather(base: &Base, stretch: &Gathering, start: Option<f64>) -> Gathered {
         gathered.limits.push(
             before
                 .filter(|(_, from)| from.total_cmp(limit).is_ne())
-                .map(|(older, from)| regressions::LimitStep {
-                    from,
-                    to: *limit,
-                    commits: between(base, older, *position),
+                .map(|(older, from)| {
+                    Box::new(regressions::LimitStep {
+                        from,
+                        to: *limit,
+                        commits: between(base, older, *position),
+                    })
                 }),
         );
         before = Some((Some(*position), *limit));
@@ -1668,7 +1681,7 @@ impl Gathered {
             limits,
         } = self;
         let mut points: Vec<Option<Point>> = points.into_iter().map(Some).collect();
-        let mut limits: Vec<Option<regressions::LimitStep>> = limits;
+        let mut limits: Vec<Option<Box<regressions::LimitStep>>> = limits;
         let mut sorted = Self {
             points: Vec::with_capacity(order.len()),
             positions: Vec::with_capacity(order.len()),
@@ -1845,7 +1858,15 @@ fn finish(ctx: &Context<'_>, source: Source<'_>) -> Worked {
         steps,
         limits: step_limits,
         ranges,
-    } = stage.steps(&segments, ctx.settings);
+    } = stage.steps(
+        &segments,
+        ctx.settings,
+        &Timing {
+            base: ctx.base,
+            positions: &worked.positions,
+            commit_related: stage.commit_related,
+        },
+    );
     stage.place_points(&segments);
     worked.stretch.points = std::mem::take(&mut stage.points);
     let StepMoves {
@@ -1995,6 +2016,7 @@ impl<'c> Finishing<'c> {
                     ctx.base,
                     gathering,
                     prefix.and_then(CarriedStretch::end_limit),
+                    ctx.dated,
                 )
             },
         );
@@ -2070,7 +2092,7 @@ impl<'c> Finishing<'c> {
     fn marks(
         &mut self,
         points: &[Point],
-        limits: Vec<Option<regressions::LimitStep>>,
+        limits: Vec<Option<Box<regressions::LimitStep>>>,
         positions: &[usize],
     ) -> (Vec<Mark>, Vec<MarkAt>) {
         let mut marks = Vec::with_capacity(points.len());
@@ -2095,7 +2117,7 @@ impl<'c> Finishing<'c> {
                     Moment::Limit(limit) => {
                         marks.push(Mark {
                             time: limit.at,
-                            limit: Some(limit.step()),
+                            limit: Some(Box::new(limit.step())),
                             level: limit.level,
                         });
                         mark_at.push(MarkAt::Carried(limit.order));
@@ -2186,7 +2208,12 @@ impl<'c> Finishing<'c> {
 
     /// Each step, carried whole first, then each found among the held measurements, with
     /// its limit when it began and its measurements' indexes.
-    fn steps(&self, segments: &steps::Segments, settings: &AnalysisSettings) -> FoundSteps {
+    fn steps(
+        &self,
+        segments: &steps::Segments,
+        settings: &AnalysisSettings,
+        timing: &Timing<'_>,
+    ) -> FoundSteps {
         let held_from = self.held_from;
         let mut steps: Vec<Step> = self
             .whole
@@ -2196,11 +2223,7 @@ impl<'c> Finishing<'c> {
         let mut step_limits: Vec<f64> = self.whole.iter().map(|step| step.limit).collect();
         let mut ranges: Vec<Option<(usize, usize)>> = vec![None; self.whole.len()];
         let distinct = &self.distinct;
-        let commit_of = |index: usize| {
-            self.points[distinct[index - held_from].point]
-                .commit
-                .clone()
-        };
+        let commit_of = |index: usize| timing.commit(distinct[index - held_from].point);
         for segment in &segments.steps {
             let (first, from) = match self.block_step {
                 Some(block) if segment.from < held_from => (block.first.clone(), block.from),
@@ -2366,6 +2389,11 @@ struct Timing<'a> {
 }
 
 impl Timing<'_> {
+    /// The commit of the stretch's point `point`.
+    fn commit(&self, point: usize) -> Commit {
+        self.base.commits[self.positions[point]].clone()
+    }
+
     /// When a move into the step whose first distinct measurement is at `point` began, and
     /// the commits suspected of it: those since the point before it holding a value. A
     /// budget that is not commit related begins at the measurement.
@@ -2419,10 +2447,7 @@ impl Placed<'_> {
             Some(block) if index < self.held_from => (block.first.clone(), block.from),
             _ => {
                 let distinct = &self.distinct[index - self.held_from];
-                (
-                    self.stretch.points[distinct.point].commit.clone(),
-                    distinct.at,
-                )
+                (self.timing.commit(distinct.point), distinct.at)
             }
         }
     }
