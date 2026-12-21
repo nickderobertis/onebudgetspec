@@ -549,3 +549,334 @@ fn a_gradual_move_across_the_oldest_run_held_is_carried_alike_built_one_run_at_a
         }
     }
 }
+
+/// The compact files built one from the one before, `chunk` runs at a time, as they stand
+/// after each of the first `at` runs.
+fn files_at(generated: &Generated, chunk: usize, at: &[usize]) -> Vec<HistoryPack> {
+    let commits = oldest_first(generated);
+    let mut history: Option<HistoryPack> = None;
+    let mut files = Vec::new();
+    let mut done = 0;
+    for stop in at {
+        while done < *stop {
+            let end = (done + chunk).min(*stop);
+            let packed = pack_append(history.as_ref(), &generated.runs[done..end], &commits).unwrap();
+            assert!(packed.notes.is_empty(), "{:?}", packed.notes);
+            history = Some(packed.history);
+            done = end;
+        }
+        files.push(reread(history.as_ref().unwrap()));
+    }
+    files
+}
+
+/// The history after the first `runs` runs of `generated` from `file` alone, from those runs
+/// handed over one by one, and from a folder of them, under `settings`; each judges every
+/// budget alike, and the first is given.
+fn alike(
+    generated: &Generated,
+    runs: usize,
+    file: &HistoryPack,
+    settings: &AnalysisSettings,
+) -> onebudgetspec_core::history::History {
+    let mut every = SavedRuns::new();
+    for run in &generated.runs[..runs] {
+        every.add(run.run.head_sha.clone(), run.clone());
+    }
+    let mut documents = SavedRuns::new();
+    for (name, bytes) in &generated.documents()[..runs] {
+        documents.read(name.clone(), bytes);
+    }
+    let [one, two, three] = [
+        analyse(&generated.base, &from_file(file), None, settings),
+        analyse(&generated.base, &every, None, settings),
+        analyse(&generated.base, &documents, None, settings),
+    ];
+    for other in [&two, &three] {
+        assert_eq!(one.commits, other.commits);
+        for (budget, theirs) in one.budgets.iter().zip(&other.budgets) {
+            assert_same_judgement(budget, theirs);
+            assert_eq!(
+                budget.stretches.iter().map(|s| s.steps.len()).collect::<Vec<_>>(),
+                theirs.stretches.iter().map(|s| s.steps.len()).collect::<Vec<_>>()
+            );
+        }
+    }
+    one
+}
+
+/// What a reader holding every one of the first `runs` runs one by one gives.
+fn every_run(generated: &Generated, runs: usize, settings: &AnalysisSettings) -> onebudgetspec_core::history::History {
+    let mut every = SavedRuns::new();
+    for run in &generated.runs[..runs] {
+        every.add(run.run.head_sha.clone(), run.clone());
+    }
+    analyse_every_run(&generated.base, &every, settings)
+}
+
+fn only(history: &onebudgetspec_core::history::History) -> &BudgetHistory {
+    assert_eq!(history.budgets.len(), 1);
+    &history.budgets[0]
+}
+
+fn sha(generated: &Generated, at: usize) -> String {
+    generated.commit(at).sha.clone()
+}
+
+#[test]
+fn a_regression_closed_by_a_change_of_unit_or_command_reads_alike_from_every_run_a_file_or_a_folder() {
+    // Opened and changed inside the 200 runs; opened before them; both before them.
+    for (opens, changes, total) in [(60, 140, 200), (30, 150, 330), (30, 90, 330)] {
+        for unit in [true, false] {
+            let mut budget = shaped("remeasured", total, |at| if at < opens { 100.0 } else { 106.0 });
+            budget.events.push(if unit {
+                Event::Unit {
+                    at: changes,
+                    unit: "ms".into(),
+                    factor: 1000.0,
+                }
+            } else {
+                Event::Command {
+                    at: changes,
+                    command: vec!["node".into(), "measure-again.js".into()],
+                }
+            });
+            let mut scenario = Scenario::new(51, total);
+            scenario.budgets.push(budget);
+            let generated = scenario.generate();
+            let [file] = files_at(&generated, 25, &[total]).try_into().unwrap();
+            let history = alike(&generated, total, &file, &AnalysisSettings::default());
+            let truth = every_run(&generated, total, &AnalysisSettings::default());
+            let budget = only(&history);
+            assert_same_judgement(budget, only(&truth));
+            let [before, after] = &budget.stretches[..] else {
+                panic!("{:?}", budget.stretches);
+            };
+            let [closed] = &before.regressions[..] else {
+                panic!("{:?}", before.regressions);
+            };
+            assert_eq!(closed.state, RegressionState::MeasuredDifferently);
+            assert_eq!(judged(closed).suspects, vec![sha(&generated, opens)]);
+            assert_eq!(closed.closed_at, Some(generated.commit(changes).committed_at));
+            assert_eq!(judged(closed).closed_by, vec![sha(&generated, changes)]);
+            let remeasured = after.remeasured.as_ref().unwrap();
+            assert_eq!(remeasured.at, generated.commit(changes).committed_at);
+            assert_eq!(remeasured.regression.as_ref(), Some(closed));
+            assert!(after.regressions.is_empty(), "{:?}", after.regressions);
+            assert_eq!(after.budget.unit, if unit { "ms" } else { "s" });
+        }
+    }
+}
+
+#[test]
+fn a_regression_opened_more_than_200_runs_ago_stays_open_and_closes_when_a_fix_arrives() {
+    let total = 320;
+    let mut scenario = Scenario::new(53, total);
+    scenario.budgets.push(shaped("old", total, |at| match at {
+        40..300 => 106.0,
+        _ => 100.0,
+    }));
+    let generated = scenario.generate();
+    let files = files_at(&generated, 20, &[100, 290, total]);
+    let settings = AnalysisSettings::default();
+    // When it opened, inside the 200 runs.
+    let young = alike(&generated, 100, &files[0], &settings);
+    let opened = regressions(only(&young)).last().copied().cloned().unwrap();
+    assert!(opened.is_open());
+    assert_eq!(judged(&opened).suspects, vec![sha(&generated, 40)]);
+    // Long after: the same opening, its size what every run gives.
+    let old = alike(&generated, 290, &files[1], &settings);
+    assert_eq!(old.commits[0], *generated.commit(90));
+    assert_same_judgement(only(&old), only(&every_run(&generated, 290, &settings)));
+    let still = regressions(only(&old)).last().copied().cloned().unwrap();
+    assert!(still.is_open());
+    assert_eq!(judged(&still).suspects, judged(&opened).suspects);
+    assert_eq!(still.opened_at, opened.opened_at);
+    assert!((still.amount - 6.0).abs() < 0.1, "{still:?}");
+    // A fix closes it.
+    let fixed = alike(&generated, total, &files[2], &settings);
+    assert_same_judgement(only(&fixed), only(&every_run(&generated, total, &settings)));
+    let closed = regressions(only(&fixed)).last().copied().cloned().unwrap();
+    assert_eq!(closed.state, RegressionState::Fixed);
+    assert_eq!(judged(&closed).closed_by, vec![sha(&generated, 300)]);
+    assert_eq!(closed.opened_at, opened.opened_at);
+}
+
+#[test]
+fn a_regression_opened_before_the_oldest_run_follows_the_readers_settings() {
+    let total = 300;
+    let mut scenario = Scenario::new(55, total);
+    // Open since 30; accepted by a loosening at 60; open since 30 and fixed at 280.
+    scenario.budgets.push(shaped("open", total, |at| if at < 30 { 100.0 } else { 106.0 }));
+    let mut accepted = shaped("accepted", total, |at| if at < 30 { 100.0 } else { 106.0 });
+    accepted.threshold = 104.0;
+    accepted.events.push(Event::Limit {
+        at: 60,
+        threshold: 120.0,
+    });
+    scenario.budgets.push(accepted);
+    scenario.budgets.push(shaped("fixed", total, |at| match at {
+        30..280 => 106.0,
+        _ => 100.0,
+    }));
+    let generated = scenario.generate();
+    let [file] = files_at(&generated, 30, &[total]).try_into().unwrap();
+    let defaults = AnalysisSettings::default();
+    let first = alike(&generated, total, &file, &defaults);
+    let truth = every_run(&generated, total, &defaults);
+    for (budget, theirs) in first.budgets.iter().zip(&truth.budgets) {
+        assert_same_judgement(budget, theirs);
+    }
+    let regression = |history: &onebudgetspec_core::history::History, id: &str| {
+        regressions(history.budget("budgets.yaml", id).unwrap())
+            .last()
+            .copied()
+            .cloned()
+    };
+    let open = regression(&first, "open").unwrap();
+    assert!(open.is_open() && open.saved_steps.is_none(), "{open:?}");
+    let taken = regression(&first, "accepted").unwrap();
+    assert_eq!(taken.state, RegressionState::Accepted);
+    assert_eq!(judged(&taken).closed_by, vec![sha(&generated, 60)]);
+    assert_eq!(judged(&taken).limit, Some((104.0, 120.0)));
+    let mended = regression(&first, "fixed").unwrap();
+    assert_eq!(mended.state, RegressionState::Fixed);
+    assert_eq!(judged(&mended).closed_by, vec![sha(&generated, 280)]);
+
+    // Past its size it is no longer worse; a higher floor shrinks it; each taken back
+    // restores the first answer.
+    let mut strict = defaults;
+    strict.min_noise_ratio = 7.0;
+    let history = alike(&generated, total, &file, &strict);
+    assert!(regression(&history, "open").is_none_or(|r| !r.is_open()));
+    let shown = row(&history, UNIT, "budgets.yaml", "open", &Window::ending(generated.base.commits[0].committed_at)).unwrap();
+    assert_ne!(shown.state, BudgetState::Worse);
+    let mut floored = defaults;
+    floored.noise_floor_percent = 1.5;
+    let history = alike(&generated, total, &file, &floored);
+    let smaller = regression(&history, "open").unwrap();
+    assert!(smaller.is_open() && smaller.noise_ratio < open.noise_ratio - 1.0, "{smaller:?} {open:?}");
+    assert_eq!(smaller.saved_steps, Some(true));
+    assert_eq!(judged(&smaller).suspects, judged(&open).suspects);
+    let again = alike(&generated, total, &file, &defaults);
+    for (budget, before) in again.budgets.iter().zip(&first.budgets) {
+        assert_same_judgement(budget, before);
+    }
+    // Under other settings the loosening still accepts it and the fix still closes it.
+    let mut patient = defaults;
+    patient.min_measurements_after = 4;
+    let history = alike(&generated, total, &file, &patient);
+    let taken_too = regression(&history, "accepted").unwrap();
+    assert_eq!(judged(&taken_too).closed_by, judged(&taken).closed_by);
+    assert_eq!(taken_too.saved_steps, Some(true));
+    assert_eq!(judged(&regression(&history, "fixed").unwrap()).closed_by, judged(&mended).closed_by);
+    // Only `confidence` finds no step, so it alone leaves the steps the reader's own.
+    let mut sure = defaults;
+    sure.confidence = 0.99;
+    let history = alike(&generated, total, &file, &sure);
+    assert_eq!(regression(&history, "open").unwrap().saved_steps, None);
+}
+
+/// Levels of `long` commits each from `start`, each `rise` times the one before, `count` of
+/// them.
+fn rising(start: f64, rise: f64, count: usize, long: usize) -> Vec<f64> {
+    let mut levels = Vec::new();
+    let mut level = start;
+    for _ in 0..count {
+        level *= rise;
+        levels.extend(std::iter::repeat_n(level, long));
+    }
+    levels
+}
+
+/// Every setting changed in turn.
+fn each_setting() -> Vec<AnalysisSettings> {
+    let mut all = Vec::new();
+    let defaults = AnalysisSettings::default();
+    let mut one = defaults;
+    one.min_noise_ratio = 4.0;
+    all.push(one);
+    let mut one = defaults;
+    one.noise_floor_percent = 2.0;
+    all.push(one);
+    let mut one = defaults;
+    one.min_measurements = 7;
+    all.push(one);
+    let mut one = defaults;
+    one.min_measurements_after = 4;
+    all.push(one);
+    let mut one = defaults;
+    one.confidence = 0.99;
+    all.push(one);
+    all
+}
+
+#[test]
+fn a_regression_keeps_its_opening_however_many_later_steps_make_it_worse() {
+    // Sudden: open at 40, 12 more worsening steps, a loosening at 150 that leaves it over,
+    // fixed at 440. Small steps: two too small alone, open once together at 80, 12 more
+    // worsening steps, fixed at 500.
+    let sudden_levels: Vec<f64> = std::iter::repeat_n(100.0, 40)
+        .chain(std::iter::repeat_n(106.0, 15))
+        .chain(rising(106.0, 1.04, 12, 15))
+        .collect();
+    let small_levels: Vec<f64> = std::iter::repeat_n(100.0, 40)
+        .chain(std::iter::repeat_n(103.6, 6))
+        .chain(std::iter::repeat_n(101.9, 34))
+        .chain(std::iter::repeat_n(105.6, 6))
+        .chain(std::iter::repeat_n(103.9, 34))
+        .chain(rising(103.9, 1.04, 12, 15))
+        .collect();
+    for (name, levels, fix, total, opens) in [
+        ("sudden", sudden_levels, 440, 480, 40),
+        ("small", small_levels, 500, 540, 80),
+    ] {
+        let mut budget = shaped(name, total, |at| {
+            if at >= fix { 100.0 } else { levels.get(at).copied().unwrap_or(*levels.last().unwrap()) }
+        });
+        budget.threshold = 104.0;
+        budget.events.push(Event::Limit {
+            at: 150,
+            threshold: 110.0,
+        });
+        let mut scenario = Scenario::new(57, total);
+        scenario.budgets.push(budget);
+        let generated = scenario.generate();
+        let before_fix = fix - 5;
+        let files = files_at(&generated, 15, &[before_fix, total]);
+        let defaults = AnalysisSettings::default();
+        let history = alike(&generated, before_fix, &files[0], &defaults);
+        // The opening and the first later step are older than the 200 runs.
+        assert!(history.commits[0].committed_at > generated.commit(opens + 30).committed_at);
+        let truth = every_run(&generated, before_fix, &defaults);
+        assert_same_judgement(only(&history), only(&truth));
+        let open = regressions(only(&history)).last().copied().cloned().unwrap();
+        assert!(open.is_open(), "{name} {open:?}");
+        assert!((open.normal.mean - 100.0).abs() < 0.2, "{name} {open:?}");
+        if name == "sudden" {
+            assert!(!open.gradual);
+            assert_eq!(judged(&open).suspects, vec![sha(&generated, 40)]);
+        } else {
+            assert!(open.gradual);
+            let span = judged(&open).span.unwrap();
+            assert_eq!(span.0, sha(&generated, 40));
+        }
+        assert!(files[0].carried("budgets.yaml", name).unwrap().steps <= 13);
+        // Each setting gives one answer from the file, every run and a folder alike.
+        for settings in each_setting() {
+            let changed = alike(&generated, before_fix, &files[0], &settings);
+            let theirs = regressions(only(&changed)).last().copied().cloned().unwrap();
+            assert!(theirs.is_open(), "{name} {settings:?} {theirs:?}");
+        }
+        let again = alike(&generated, before_fix, &files[0], &defaults);
+        assert_same_judgement(only(&again), only(&history));
+        // One fix closes it, the opening unchanged, also from a file built 40 runs later.
+        let fixed = alike(&generated, total, &files[1], &defaults);
+        assert_same_judgement(only(&fixed), only(&every_run(&generated, total, &defaults)));
+        let closed = regressions(only(&fixed)).last().copied().cloned().unwrap();
+        assert_eq!(closed.state, RegressionState::Fixed, "{name}");
+        assert_eq!(judged(&closed).closed_by, vec![sha(&generated, fix)]);
+        assert_eq!(closed.opened_at, open.opened_at);
+        assert_eq!(judged(&closed).suspects, judged(&open).suspects);
+    }
+}
