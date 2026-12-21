@@ -36,7 +36,9 @@ pub(super) struct Level {
     pub high: f64,
 }
 
-/// How large a move is.
+/// A move's size. Inside `segment` its `amount` is in the scaled values until `unscale`
+/// multiplies it back; `percent` and `noise_ratio` are ratios, which scaling leaves as
+/// they are.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) struct Size {
     pub amount: f64,

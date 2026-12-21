@@ -464,7 +464,8 @@ impl Scenario {
             .collect()
     }
 
-    /// The commits with a saved run.
+    /// The commits with a saved run: every one but those `unmeasured` names and the random
+    /// `gaps`, which never fall on a commit an event names, so that each event is saved.
     fn measured_commits(&self) -> Vec<usize> {
         let named: BTreeSet<usize> = self
             .budgets
@@ -546,7 +547,8 @@ impl Scenario {
         Some((declared, result, extras))
     }
 
-    /// The saved run of commit `at`, holding `taken`.
+    /// Saved as attempt 2 and completed half an hour after its commit, so that an earlier
+    /// attempt or a later completion of the same commit can be made beside it.
     fn run(
         &self,
         at: usize,
@@ -572,7 +574,6 @@ impl Scenario {
                 self.repository,
                 1_000_000 + at
             ),
-            // Attempt 2, so that an earlier attempt of the same commit can be saved too.
             attempt: 2,
             completed_at: (commit.committed_at + Duration::minutes(30)).to_rfc3339(),
             catalog,
