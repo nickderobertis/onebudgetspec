@@ -137,6 +137,13 @@ test("a value or sample that is not finite, or figures of the wrong shape, are r
   }
   // What a JavaScript caller, unchecked by the compiler, can pass.
   const loose = record as (options: unknown) => Promise<CheckReport>;
+  // JSON would write these samples as `[]`, recording none rather than the two checked, and
+  // this link as `1`.
+  const hooked = {
+    samples: Object.assign([1, 2], { toJSON: () => [] }),
+    link: { url: "https://x.test", label: "x", toJSON: () => 1 },
+  };
+  expect(JSON.stringify(hooked)).toBe('{"samples":[],"link":1}');
   // Members JSON would write as `null` or drop, which would read as absent, are refused.
   for (const [figure, reason] of [
     [{ id: "max-over", value: 1, samples: Number.NaN }, /its samples NaN is not a finite number/],
@@ -149,15 +156,8 @@ test("a value or sample that is not finite, or figures of the wrong shape, are r
     ],
     // biome-ignore lint/suspicious/noSparseArray: the hole is the case, an element JSON writes as null.
     [{ id: "max-over", value: 1, samples: [1, , 2] }, /its samples\[1\] is missing/],
-    // JSON would write these samples as `[]`, which records none rather than the two checked.
-    [
-      { id: "max-over", value: 1, samples: Object.assign([1, 2], { toJSON: () => [] }) },
-      /its samples is an array with its own serialization/,
-    ],
-    [
-      { id: "max-over", value: 1, link: { url: "https://x.test", label: "x", toJSON: () => 1 } },
-      /its link is \[object Object\], which JSON cannot/,
-    ],
+    [{ id: "max-over", value: 1, samples: hooked.samples }, /its samples is an array with its own/],
+    [{ id: "max-over", value: 1, link: hooked.link }, /its link is \[object Object\], which JSON/],
   ] as const) {
     await expect(loose({ figures: [figure], binary: noBinary })).rejects.toThrow(
       new RegExp(`figures\\[0\\] \\("max-over"\\): ${reason.source}`),

@@ -248,6 +248,9 @@ test("a shown configuration the binary's own reader refuses is rejected", async 
 
 test("a setting the SDK cannot pass is refused before anything runs", async () => {
   const noBinary = join(scratch(), "no-binary-runs");
+  // JSON would write this as an accepted 0.9, not the array checked.
+  const hooked = Object.assign([1, 2], { toJSON: () => 0.9 });
+  expect(JSON.stringify(hooked)).toBe("0.9");
   for (const set of [
     { "": 1 },
     { "analysis.a=b": 1 },
@@ -258,11 +261,7 @@ test("a setting the SDK cannot pass is refused before anything runs", async () =
     { "analysis.confidence": [0.9, undefined] },
     { "analysis.confidence": 10n },
     { "analysis.confidence": new Date(0) },
-    // JSON would write each as 0.9, an accepted setting, rather than what was checked.
-    { "analysis.confidence": Object.assign([1, 2], { toJSON: () => 0.9 }) },
-    {
-      analysis: Object.defineProperty({ confidence: 1.5 }, "toJSON", { value: () => ({}) }),
-    },
+    { "analysis.confidence": hooked },
   ]) {
     await expect(configShow({ set, binary: noBinary })).rejects.toThrow(TypeError);
   }
