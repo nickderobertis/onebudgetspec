@@ -8,7 +8,9 @@
 //! 15 seconds while the provider holds its answer, and the one waiting is never granted it
 //! meanwhile. A holder killed mid-listing or mid-download leaves the one waiting to make that
 //! request again, and no other; a holder whose request fails leaves it to ask for itself. A
-//! cache that knows only `get` and `put` still leaves both with the full history.
+//! cache that knows only `get` and `put` still leaves both with the full history. The
+//! README's cache program refuses a malformed request, keeps a claim to its holder's mark, and
+//! clears the directory a dead taker left once it is older than any claim.
 
 use std::fs;
 use std::io::{BufRead as _, BufReader, Read as _};
@@ -482,4 +484,106 @@ fn takers_of_a_claim_that_ran_out_are_granted_it_one_at_most_by_the_readme_s_cac
         .expect("answered");
     assert!(!refused.status.success());
     assert!(String::from_utf8_lossy(&refused.stderr).contains("not a request"));
+}
+
+/// What the README's cache program of `setup` answers `request`: its stdout, whether it
+/// succeeded, and its stderr.
+fn ask_readme_cache(setup: &Setup, request: &str) -> (Value, bool, String) {
+    let mut command = Command::new("node");
+    command
+        .arg(setup.path().join("budget-cache.mjs"))
+        .arg(setup.program_cache())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = spawn(&mut command);
+    std::io::Write::write_all(&mut child.stdin.take().expect("stdin"), request.as_bytes())
+        .expect("the request is sent");
+    let output = child.wait_with_output().expect("answered");
+    let stdout = serde_json::from_slice(&output.stdout).unwrap_or(Value::Null);
+    (
+        stdout,
+        output.status.success(),
+        String::from_utf8_lossy(&output.stderr).into_owned(),
+    )
+}
+
+#[test]
+fn the_readme_s_cache_refuses_malformed_requests_keeps_claims_to_their_holders_and_clears_a_dead_taker()
+ {
+    let host = Host::new();
+    let setup = Setup::new(&host, CacheKind::Program, "");
+    for request in [
+        r#"{"op":"get"}"#,
+        r#"{"op":"get","key":""}"#,
+        r#"{"op":"forget","key":"k"}"#,
+        r#"{"op":"put","key":"k"}"#,
+        r#"{"op":"claim","key":"k","seconds":-1}"#,
+        r#"{"op":"claim","key":"k","seconds":15,"claim":""}"#,
+        r#"{"op":"release","key":"k"}"#,
+    ] {
+        let (answer, succeeded, stderr) = ask_readme_cache(&setup, request);
+        assert!(!succeeded, "{request} was answered {answer}");
+        assert!(stderr.contains("not a request"), "{request}: {stderr}");
+    }
+
+    // A claim is its holder's alone: another mark neither renews nor releases it.
+    let (granted, ..) = ask_readme_cache(&setup, r#"{"op":"claim","key":"k","seconds":15}"#);
+    assert_eq!(granted["state"], "granted", "{granted}");
+    let mark = granted["claim"].as_str().expect("a mark").to_owned();
+    let claim = |extra: &str| {
+        ask_readme_cache(
+            &setup,
+            &format!(r#"{{"op":"claim","key":"k","seconds":15{extra}}}"#),
+        )
+        .0
+    };
+    assert_eq!(claim("")["state"], "held");
+    assert_eq!(claim(r#","claim":"not-mine""#)["state"], "held");
+    assert_eq!(
+        claim(&format!(r#","claim":"{mark}""#)),
+        serde_json::json!({"state": "granted", "claim": mark}),
+        "its holder renews it"
+    );
+    ask_readme_cache(&setup, r#"{"op":"release","key":"k","claim":"not-mine"}"#);
+    assert_eq!(claim("")["state"], "held", "another mark released nothing");
+    ask_readme_cache(
+        &setup,
+        &format!(r#"{{"op":"release","key":"k","claim":"{mark}"}}"#),
+    );
+
+    // A taker that died left its `.taking` directory: young, it is left alone; once older
+    // than any claim, the next asker clears it, and the one after is granted the claim.
+    let claims: Vec<_> = fs::read_dir(setup.program_cache())
+        .expect("the cache's directory")
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.extension()
+                .is_some_and(|extension| extension == "claim")
+        })
+        .collect();
+    assert!(claims.is_empty(), "released: {claims:?}");
+    let (value, ..) = ask_readme_cache(&setup, r#"{"op":"put","key":"k","value":"djE="}"#);
+    assert_eq!(value, serde_json::json!({}));
+    let stored = fs::read_dir(setup.program_cache())
+        .expect("the cache's directory")
+        .flatten()
+        .map(|entry| entry.path())
+        .find(|path| path.extension().is_none())
+        .expect("the value's file");
+    let taking = stored.with_extension("taking");
+    fs::create_dir(&taking).expect("a taker's directory");
+    assert_eq!(claim("")["state"], "held");
+    assert!(taking.is_dir(), "a young one is left alone");
+    let aged = Command::new("node")
+        .arg("-e")
+        .arg("const fs = require('fs'); const old = new Date(Date.now() - 120000); fs.utimesSync(process.argv[1], old, old);")
+        .arg(&taking)
+        .status()
+        .expect("node runs");
+    assert!(aged.success());
+    assert_eq!(claim("")["state"], "held", "the asker that clears it waits");
+    assert!(!taking.exists(), "an old one is cleared");
+    assert_eq!(claim("")["state"], "granted");
 }
