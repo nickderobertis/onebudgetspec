@@ -907,41 +907,56 @@ fn a_renewal_that_fails_leaves_the_fetch_to_finish_and_store_its_answer() {
 
 #[test]
 fn a_held_history_judges_a_current_run_as_analyse_does() {
-    let mut scenario = Scenario::new(13, 30);
-    let mut budget = BudgetScenario::new("build-seconds", 100.0, 3.0);
-    budget.events.push(Event::Shift { at: 18, by: 8.0 });
-    scenario.budgets.push(budget);
-    let generated = scenario.generate();
-    let mut oldest_first = generated.base.commits.clone();
-    oldest_first.reverse();
-    let packed = pack_append(None, &generated.runs, &oldest_first).unwrap();
-    let bytes = serde_json::to_vec(&packed.history).unwrap();
-    let newest = generated.commit(29);
-    let store = Store::new(
-        Serving {
-            entry: ListedEntry::new("only", "main", &newest.sha, newest.committed_at),
-            pack: bytes.clone(),
-            downloads: Mutex::new(0),
-        },
-        Memory::default(),
-    );
-    let held = history::held(&store, &Unit::new("owner/repo")).unwrap();
-    let mut commits = packed.history.earlier();
-    commits.extend(packed.history.commits());
-    commits.reverse();
-    let base = history::Base::new("owner/repo", "main", commits);
-    let mut saved = history::SavedRuns::new();
-    saved.read(format!("only/{PACK_FILE}"), &bytes);
-    let settings = history::AnalysisSettings::default();
-
-    // A change's run, and a base commit already held, each judged as analyse judges it.
-    let mut change = generated.runs[29].clone();
-    change.run.head_sha = "change".into();
-    for current in [&change, &generated.runs[29], &generated.runs[12]] {
-        assert_eq!(
-            held.analyse(Some(current), &settings),
-            history::analyse(&base, &saved, Some(current), &settings)
+    // 30 commits, all held; then 230, more than the 200 runs a compact history keeps, so
+    // the older ones are folded.
+    for (commits, shift, judged) in [(30, 18, &[29, 12][..]), (230, 150, &[229, 120, 5][..])] {
+        let mut scenario = Scenario::new(13, commits);
+        let mut budget = BudgetScenario::new("build-seconds", 100.0, 3.0);
+        budget.events.push(Event::Shift { at: shift, by: 8.0 });
+        scenario.budgets.push(budget);
+        let generated = scenario.generate();
+        let mut oldest_first = generated.base.commits.clone();
+        oldest_first.reverse();
+        let packed = pack_append(None, &generated.runs, &oldest_first).unwrap();
+        let bytes = serde_json::to_vec(&packed.history).unwrap();
+        let newest = generated.commit(commits - 1);
+        let store = Store::new(
+            Serving {
+                entry: ListedEntry::new("only", "main", &newest.sha, newest.committed_at),
+                pack: bytes.clone(),
+                downloads: Mutex::new(0),
+            },
+            Memory::default(),
         );
+        let held = history::held(&store, &Unit::new("owner/repo")).unwrap();
+        assert_eq!(held.commits().len(), commits.min(200), "{commits} commits");
+        let mut base_commits = packed.history.earlier();
+        base_commits.extend(packed.history.commits());
+        base_commits.reverse();
+        let base = history::Base::new("owner/repo", "main", base_commits);
+        let mut saved = history::SavedRuns::new();
+        saved.read(format!("only/{PACK_FILE}"), &bytes);
+        let settings = history::AnalysisSettings::default();
+
+        // A change's run, and base commits already held or folded, each judged as analyse
+        // judges it.
+        let mut change = generated.runs[commits - 1].clone();
+        change.run.head_sha = "change".into();
+        let mut currents = vec![&change];
+        currents.extend(judged.iter().map(|at| &generated.runs[*at]));
+        for current in currents {
+            let answer = held.analyse(Some(current), &settings);
+            assert!(
+                answer.budgets.iter().any(|budget| budget.current.is_some()),
+                "{commits}: a result is judged"
+            );
+            assert_eq!(
+                answer,
+                history::analyse(&base, &saved, Some(current), &settings),
+                "{commits} commits, current {}",
+                current.run.head_sha
+            );
+        }
     }
 }
 
