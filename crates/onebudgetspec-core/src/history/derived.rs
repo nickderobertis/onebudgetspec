@@ -600,12 +600,7 @@ impl HeldBudget {
 
     /// The budget `doc` and its encoded readings `section` describe, of a history of
     /// `count` commits whose runs are at `held_positions`, when it holds together.
-    fn read(
-        doc: BudgetDoc,
-        section: &[u8],
-        count: usize,
-        held_positions: &[bool],
-    ) -> Option<Self> {
+    fn read(doc: BudgetDoc, section: &[u8], count: usize, held_positions: &[bool]) -> Option<Self> {
         {
             let versions: Vec<(ListedBudget, BudgetExtras)> = doc
                 .versions

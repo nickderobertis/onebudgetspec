@@ -1001,9 +1001,13 @@ pub(in crate::history) fn judge_each<'a, T: Send, R: Send>(
 /// more threads.
 const BUDGETS_A_THREAD: usize = 64;
 
+/// How many chunks [`side_by_side`] cuts each thread's share into.
+const CHUNKS_A_THREAD: usize = 8;
+
 /// `work` done on each of `items`, in their order, spread over the threads the host offers:
 /// each budget's history is worked out alone, so the order of the answer never depends on
-/// how many there are.
+/// how many there are. Each thread takes the next few items as it finishes the last, so
+/// one slow stretch of items holds none of the others back.
 pub(in crate::history) fn side_by_side<T: Send, R: Send>(
     items: Vec<T>,
     work: impl Fn(T) -> R + Sync,
@@ -1015,48 +1019,53 @@ pub(in crate::history) fn side_by_side<T: Send, R: Send>(
     if threads == 1 {
         return items.into_iter().map(work).collect();
     }
-    let size = items.len().div_ceil(threads);
-    let mut chunks: Vec<Vec<T>> = Vec::with_capacity(threads);
+    // Several chunks a thread, so that a thread finishing early takes more.
+    let size = items.len().div_ceil(threads * CHUNKS_A_THREAD).max(1);
+    let mut chunks: Vec<std::sync::Mutex<(Vec<T>, Vec<R>)>> = Vec::new();
     let mut items = items.into_iter();
     loop {
         let chunk: Vec<T> = items.by_ref().take(size).collect();
         if chunk.is_empty() {
             break;
         }
-        chunks.push(chunk);
+        chunks.push(std::sync::Mutex::new((chunk, Vec::new())));
     }
-    let work = &work;
-    // Each chunk waits in its slot, so one no thread could be started for is worked out here.
-    let slots: Vec<std::sync::Mutex<Vec<T>>> =
-        chunks.into_iter().map(std::sync::Mutex::new).collect();
-    let take = |slot: &std::sync::Mutex<Vec<T>>| {
-        std::mem::take(
-            &mut *slot
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    // Work out chunks until none is left; a chunk is taken once, by whoever takes its index.
+    let drain = || {
+        loop {
+            let index = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let Some(slot) = chunks.get(index) else {
+                break;
+            };
+            let mut slot = slot
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
-        )
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let taken = std::mem::take(&mut slot.0);
+            slot.1 = taken.into_iter().map(&work).collect();
+        }
     };
-    let take = &take;
+    let drain = &drain;
     std::thread::scope(|scope| {
-        let handles: Vec<_> = slots
-            .iter()
-            .map(|slot| {
-                let started = std::thread::Builder::new().spawn_scoped(scope, move || {
-                    take(slot).into_iter().map(work).collect::<Vec<R>>()
-                });
-                (slot, started)
-            })
+        // A thread that cannot be started leaves its share to the others and to this one.
+        let handles: Vec<_> = (1..threads)
+            .filter_map(|_| std::thread::Builder::new().spawn_scoped(scope, drain).ok())
             .collect();
-        handles
-            .into_iter()
-            .flat_map(|(slot, started)| match started {
-                Ok(handle) => handle
-                    .join()
-                    .unwrap_or_else(|panicked| std::panic::resume_unwind(panicked)),
-                Err(_) => take(slot).into_iter().map(work).collect(),
-            })
-            .collect()
-    })
+        drain();
+        for handle in handles {
+            if let Err(panicked) = handle.join() {
+                std::panic::resume_unwind(panicked);
+            }
+        }
+    });
+    chunks
+        .into_iter()
+        .flat_map(|slot| {
+            slot.into_inner()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .1
+        })
+        .collect()
 }
 
 /// Each budget's reading in every run of `window`, oldest first, each run read once
