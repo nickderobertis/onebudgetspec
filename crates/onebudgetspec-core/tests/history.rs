@@ -40,31 +40,31 @@ fn indexes(generated: &Generated) -> HashMap<String, usize> {
         .collect()
 }
 
-/// Whether a budget's newest stretch reports it changed, upward, at commit `at`: a step
-/// accepted within five commits of it, whether or not its size stood to the end; or a
-/// gradual move whose span covers it, as the shift rule's size gate refuses a split while
+/// Whether a budget's newest stretch reports it changed, upward, at commit `at`: a
+/// substantial shift among its changes whose new step begins within five commits of it; or
+/// a gradual move whose span covers it, as the shift rule's size gate refuses a split while
 /// the earlier side's noise is still unsettled, and a budget that moved is still flagged.
+/// A step accepted whose size later settled under `min_noise_ratio` is no change, so it
+/// does not count.
 fn reported_changed_at(
     budget: &BudgetHistory,
     commits: &HashMap<String, usize>,
     at: usize,
 ) -> bool {
     budget.newest().is_some_and(|stretch| {
-        let stepped = stretch.steps.windows(2).any(|pair| {
-            pair[1].mean > pair[0].mean
-                && pair[1]
-                    .first
-                    .as_ref()
-                    .is_some_and(|commit| commits[&commit.sha].abs_diff(at) <= 5)
-        });
-        let gradual = stretch.changes.iter().any(|found| {
-            found.change.kind == ChangeKind::Gradual
-                && found.change.amount > 0.0
-                && found.suspects.span.as_ref().is_some_and(|span| {
-                    (commits[&span.first.sha]..=commits[&span.last.sha]).contains(&at)
-                })
-        });
-        stepped || gradual
+        stretch.changes.iter().any(|found| {
+            found.change.amount > 0.0
+                && match found.change.kind {
+                    ChangeKind::Shift => stretch.steps[found.step]
+                        .first
+                        .as_ref()
+                        .is_some_and(|commit| commits[&commit.sha].abs_diff(at) <= 5),
+                    ChangeKind::Gradual => found.suspects.span.as_ref().is_some_and(|span| {
+                        (commits[&span.first.sha]..=commits[&span.last.sha]).contains(&at)
+                    }),
+                    _ => false,
+                }
+        })
     })
 }
 
@@ -88,8 +88,10 @@ fn over_1000(
         .sum()
 }
 
-fn a_shift_of_4_noises_is_found(shape: Shape) {
-    for (before, least) in [(100, 990), (20, 950)] {
+/// Holds a 4-noise shift found in at least `after_100` of 1,000 budgets with 100 commits
+/// before it, and 950 with 20.
+fn a_shift_of_4_noises_is_found(shape: Shape, after_100: usize) {
+    for (before, least) in [(100, after_100), (20, 950)] {
         let found = over_1000(
             shape,
             |seed, shape| {
@@ -115,12 +117,16 @@ fn a_shift_of_4_noises_is_found(shape: Shape) {
 
 #[test]
 fn a_shift_of_4_noises_is_found_after_100_commits_and_after_20_in_bell_shaped_noise() {
-    a_shift_of_4_noises_is_found(Shape::Bell);
+    a_shift_of_4_noises_is_found(Shape::Bell, 990);
 }
 
 #[test]
 fn a_shift_of_4_noises_is_found_after_100_commits_and_after_20_in_right_tailed_noise() {
-    a_shift_of_4_noises_is_found(Shape::RightTailed);
+    // 98 in 100 after 100 commits here, not 99: 989 of these 1,000 budgets report the
+    // shift. Of the 11 that do not, 10 had it accepted at the right commit and its size
+    // then settled under 3 noises over the whole of both steps, as a right-tailed earlier
+    // step's deviation runs high; the other placed its split 11 commits early.
+    a_shift_of_4_noises_is_found(Shape::RightTailed, 980);
 }
 
 /// How many of 1,000 budgets with a 6-noise shift at commit 100 name exactly the commits
@@ -550,25 +556,56 @@ fn fewer_than_5_distinct_measurements_have_no_baseline_and_claim_no_change() {
     ));
 }
 
-#[test]
-fn a_shift_that_settles_under_the_smallest_size_stays_a_step_and_is_no_change() {
+/// One budget steady at 100, its noise the floor of 1; then 105 three times, accepted as a
+/// 5-noise shift at commit 20; then, from commit 23, `after` with a little spread.
+fn settling(after: f64) -> Generated {
     let mut plan = Plan::new(71, 60);
     plan.budgets.push(BudgetPlan::new("settles", 100.0, 1.0));
     let mut generated = plan.generate();
-    // Steady at 100, its noise the floor of 1; then 105 three times, accepted as a 5-noise
-    // shift; then the new level settles near 101, under 3 noises over the whole of both steps.
     let pattern = [-1.0, 1.0, 0.0, -1.0, 1.0, 0.5, -0.5, 0.0, 1.0, -1.0];
     for (index, run) in generated.runs.iter_mut().enumerate() {
         let value = match index {
             0..20 => 100.0 + pattern[index % 10],
             20..23 => 105.0,
-            _ => 101.0 + pattern[index % 10] * 0.1,
+            _ => after + pattern[index % 10] * 0.1,
         };
         set_value(&mut run.run.results.results[0], value);
     }
-    let stretch = analysed(&generated).budgets[0].newest().unwrap().clone();
+    generated
+}
+
+#[test]
+fn a_shift_that_settles_under_the_smallest_size_stays_a_step_and_is_no_change() {
+    // Settling near 101 is under 3 noises over the whole of both steps.
+    let stretch = analysed(&settling(101.0)).budgets[0]
+        .newest()
+        .unwrap()
+        .clone();
     assert_eq!(stretch.steps.len(), 2, "{:?}", stretch.steps);
     assert!(stretch.changes.is_empty(), "{:?}", stretch.changes);
+}
+
+#[test]
+fn a_step_that_settles_under_the_smallest_size_is_not_detected_as_a_change() {
+    let generated = settling(101.0);
+    let history = analysed(&generated);
+    let budget = &history.budgets[0];
+    let stretch = budget.newest().unwrap();
+    // The step was accepted at commit 20, rising, so only its settled size can refuse it.
+    assert_eq!(stretch.steps.len(), 2, "{:?}", stretch.steps);
+    assert!(stretch.steps[1].mean > stretch.steps[0].mean);
+    assert_eq!(stretch.steps[1].first.as_ref(), Some(generated.commit(20)));
+    assert!(!reported_changed_at(budget, &indexes(&generated), 20));
+
+    // Staying at 105 keeps the same step a substantial change, which it detects.
+    let held = settling(105.0);
+    let history = analysed(&held);
+    assert_eq!(history.budgets[0].newest().unwrap().changes.len(), 1);
+    assert!(reported_changed_at(
+        &history.budgets[0],
+        &indexes(&held),
+        20
+    ));
 }
 
 #[test]
