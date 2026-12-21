@@ -20,7 +20,7 @@ use onebudgetspec_core::history::provider::{
     ProgramProvider, Provider, ProviderError, Workspace,
 };
 use onebudgetspec_core::history::{
-    self, CacheChoice, HistorySetup, Measurements, PACK_FILE, Quiet, Reading, Store, Unit,
+    self, CacheChoice, Held, HistorySetup, Measurements, PACK_FILE, Quiet, Reading, Store, Unit,
     pack_append,
 };
 use onebudgetspec_core::testing::{BudgetScenario, Event, ReplayTimes, Replays, Scenario};
@@ -2418,30 +2418,67 @@ fn a_derived_file_with_impossible_samples_or_an_overflowing_number_is_rebuilt() 
     assert_eq!(store.spent().since(spent).requests(), 0, "asking nothing");
 }
 
-/// Every way a derived file can decode yet not be one its library wrote is read as none:
-/// the file is rebuilt from the entries held, asking nothing, and answers as before.
-#[test]
-fn a_derived_file_damaged_in_its_header_or_its_readings_is_rebuilt() {
-    let mut scenario = Scenario::new(23, 6);
-    let mut budget = BudgetScenario::new("sampled", 5.0, 1.0);
-    budget.samples = 3;
-    budget.link = true;
-    scenario.budgets.push(budget);
-    let generated = scenario.generate();
-    let memory = Memory::default();
-    let store = Store::new(Serving::newest(&generated), memory.clone());
-    let unit = Unit::new("owner/repo");
-    let held = history::held(&store, &unit).unwrap();
-    let key = "v1/derived/owner/repo/main";
-    let derived = memory.value(key).unwrap();
-    let spent = store.spent();
-    let rebuilt = |what: &str| {
-        assert_eq!(history::held(&store, &unit).unwrap(), held, "{what}");
-        assert_eq!(memory.value(key).unwrap(), derived, "{what} rebuilt");
-    };
+/// A held history of one budget with samples and links, its derived file, and the cache
+/// that file is kept in, for a test to damage it and see it rebuilt.
+struct DerivedCase {
+    memory: Memory,
+    store: Store,
+    unit: Unit,
+    held: Held,
+    derived: Vec<u8>,
+}
 
+const DERIVED_KEY: &str = "v1/derived/owner/repo/main";
+
+impl DerivedCase {
+    fn new() -> Self {
+        let mut scenario = Scenario::new(23, 6);
+        let mut budget = BudgetScenario::new("sampled", 5.0, 1.0);
+        budget.samples = 3;
+        budget.link = true;
+        scenario.budgets.push(budget);
+        let generated = scenario.generate();
+        let memory = Memory::default();
+        let store = Store::new(Serving::newest(&generated), memory.clone());
+        let unit = Unit::new("owner/repo");
+        let held = history::held(&store, &unit).unwrap();
+        let derived = memory.value(DERIVED_KEY).unwrap();
+        Self {
+            memory,
+            store,
+            unit,
+            held,
+            derived,
+        }
+    }
+
+    /// Asserts the damaged file was read as none: rebuilt, asking nothing, as it was.
+    fn rebuilt(&self, what: &str) {
+        let spent = self.store.spent();
+        assert_eq!(
+            history::held(&self.store, &self.unit).unwrap(),
+            self.held,
+            "{what}"
+        );
+        assert_eq!(
+            self.memory.value(DERIVED_KEY).unwrap(),
+            self.derived,
+            "{what} rebuilt"
+        );
+        assert_eq!(self.store.spent().since(spent).requests(), 0, "{what}");
+    }
+}
+
+/// A change to a derived file's JSON view.
+type Damage = fn(&mut serde_json::Value);
+
+/// A derived file that decodes but holds what no run could have given is read as none and
+/// rebuilt from the entries held.
+#[test]
+fn a_derived_file_holding_what_no_run_gives_is_rebuilt() {
+    let case = DerivedCase::new();
     // Through the file's JSON view: what decodes but no run could have given.
-    let view_damages: [(&str, fn(&mut serde_json::Value)); 3] = [
+    let damages: [(&str, Damage); 3] = [
         ("a commit with no hash", |derived| {
             derived["commits"][0]["sha"] = serde_json::json!("");
         }),
@@ -2453,50 +2490,85 @@ fn a_derived_file_damaged_in_its_header_or_its_readings_is_rebuilt() {
             derived["budgets"][0]["versions"][0]["listed"]["command"] = serde_json::json!([]);
         }),
     ];
-    for (what, damage) in view_damages {
-        memory.alter_derived(key, damage);
-        rebuilt(what);
+    for (what, damage) in damages {
+        case.memory.alter_derived(DERIVED_KEY, damage);
+        case.rebuilt(what);
     }
+}
 
-    // In its bytes: the header, its one budget's readings, and where each part of the first
-    // reading begins, as `ReadDoc::write` lays it out.
+/// Where each part of a derived file's first reading begins, as `ReadDoc::write` lays it
+/// out, for a test to damage one.
+struct Layout {
+    flags: u8,
+    first_time: usize,
+    url_text: usize,
+    sample_values: usize,
+}
+
+impl Layout {
+    fn of(readings: &[u8]) -> Self {
+        assert!(
+            readings[0] < 0x80 && readings[1] < 0x80,
+            "one-byte position and version"
+        );
+        let flags = readings[2];
+        assert_eq!(
+            flags & 0x59,
+            0x59,
+            "a value, an end time, a link and sample values"
+        );
+        let first_time = 3 + 8;
+        let times = [0x02u8, 0x04, 0x08]
+            .iter()
+            .filter(|flag| flags & **flag != 0)
+            .count();
+        let url = first_time + 12 * times;
+        assert!(readings[url] < 0x80, "a short address");
+        let url_text = url + 1;
+        let label = url_text + usize::from(readings[url]);
+        let samples = label + 1 + usize::from(readings[label]);
+        let sample_values = if flags & 0x20 == 0 {
+            samples
+        } else {
+            samples + 1 + 16
+        };
+        assert!(readings[sample_values] < 0x80, "a few sample values");
+        Self {
+            flags,
+            first_time,
+            url_text,
+            sample_values,
+        }
+    }
+}
+
+/// A derived file whose bytes do not hold together, in its header or in a reading, is read
+/// as none and rebuilt from the entries held.
+#[test]
+fn a_derived_file_whose_bytes_do_not_hold_together_is_rebuilt() {
+    let case = DerivedCase::new();
+    let derived = &case.derived;
     let length = usize::try_from(u64::from_le_bytes(derived[..8].try_into().unwrap())).unwrap();
     let header: serde_json::Value = serde_json::from_slice(&derived[8..8 + length]).unwrap();
     let readings = derived[8 + length..].to_vec();
     assert_eq!(header["budgets"].as_array().unwrap().len(), 1, "one budget");
-    assert!(
-        readings[0] < 0x80 && readings[1] < 0x80,
-        "one-byte position and version"
-    );
-    let flags = readings[2];
-    assert_eq!(
-        flags & 0x59,
-        0x59,
-        "a value, an end time, a link and sample values"
-    );
-    let first_time = 3 + 8;
-    let times = [0x02u8, 0x04, 0x08]
-        .iter()
-        .filter(|flag| flags & **flag != 0)
-        .count();
-    let url = first_time + 12 * times;
-    assert!(readings[url] < 0x80, "a short address");
-    let url_text = url + 1;
-    let label = url_text + usize::from(readings[url]);
-    let samples = label + 1 + usize::from(readings[label]);
-    let sample_values = if flags & 0x20 == 0 {
-        samples
-    } else {
-        samples + 1 + 16
-    };
-    assert!(readings[sample_values] < 0x80, "a few sample values");
+    let Layout {
+        flags,
+        first_time,
+        url_text,
+        sample_values,
+    } = Layout::of(&readings);
 
     let write = |header: &serde_json::Value, readings: &[u8]| {
         let header = serde_json::to_vec(header).unwrap();
         let mut bytes = (header.len() as u64).to_le_bytes().to_vec();
         bytes.extend_from_slice(&header);
         bytes.extend_from_slice(readings);
-        memory.0.lock().unwrap().insert(key.to_owned(), bytes);
+        case.memory
+            .0
+            .lock()
+            .unwrap()
+            .insert(DERIVED_KEY.to_owned(), bytes);
     };
     let with = |pointer: &str, change: &dyn Fn(u64) -> u64| {
         let mut header = header.clone();
@@ -2559,7 +2631,6 @@ fn a_derived_file_damaged_in_its_header_or_its_readings_is_rebuilt() {
     ];
     for (what, header, readings) in raw_damages {
         write(&header, &readings);
-        rebuilt(what);
+        case.rebuilt(what);
     }
-    assert_eq!(store.spent().since(spent).requests(), 0, "asking nothing");
 }
