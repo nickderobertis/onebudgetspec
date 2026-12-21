@@ -741,15 +741,18 @@ function requiredInput(value: string): string {
 /** A budget's state in a history: `worse`, `fixed`, `accepted`, `better`, `normal`,
  * `learning` or `unmeasured`. */
 export type HistoryState = BudgetRow["state"];
-const HISTORY_STATES: readonly HistoryState[] = [
-  "worse",
-  "fixed",
-  "accepted",
-  "better",
-  "normal",
-  "learning",
-  "unmeasured",
-];
+// Keyed by every generated state, so a state the schema adds fails the type check until
+// it is accepted here too.
+const HISTORY_STATE_KEYS: Record<HistoryState, true> = {
+  worse: true,
+  fixed: true,
+  accepted: true,
+  better: true,
+  normal: true,
+  learning: true,
+  unmeasured: true,
+};
+const HISTORY_STATES = Object.keys(HISTORY_STATE_KEYS) as HistoryState[];
 /** The order of rows: by the change in standard deviations, largest first, or by name. */
 export type HistorySort = "change" | "name";
 /** A time a history window starts or ends at: a `Date`, or an RFC 3339 date-time with an

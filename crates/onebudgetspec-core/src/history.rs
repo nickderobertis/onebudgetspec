@@ -164,7 +164,7 @@ pub use pack::{
     PACK_LIMIT_BYTES, PACK_RUNS, PackError, Packed, pack_append, pack_append_shrinking_toward,
 };
 pub use query::{
-    BudgetQuery, ChangeRowsQuery, ExportChange, ExportQuery, Filter, ListQuery, PAGE_ROWS,
+    BudgetQuery, ChangeRowsQuery, Cursor, ExportChange, ExportQuery, Filter, ListQuery, PAGE_ROWS,
     QueryError, Reader, ShiftsQuery, Sort, TreeQuery, budget, export, list, shifts, tree,
 };
 pub use setup::{
@@ -1002,17 +1002,34 @@ pub(in crate::history) fn side_by_side<T: Send, R: Send>(
         chunks.push(chunk);
     }
     let work = &work;
+    // Each chunk waits in its slot, so one no thread could be started for is worked out here.
+    let slots: Vec<std::sync::Mutex<Vec<T>>> =
+        chunks.into_iter().map(std::sync::Mutex::new).collect();
+    let take = |slot: &std::sync::Mutex<Vec<T>>| {
+        std::mem::take(
+            &mut *slot
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        )
+    };
+    let take = &take;
     std::thread::scope(|scope| {
-        let handles: Vec<_> = chunks
-            .into_iter()
-            .map(|chunk| scope.spawn(move || chunk.into_iter().map(work).collect::<Vec<R>>()))
+        let handles: Vec<_> = slots
+            .iter()
+            .map(|slot| {
+                let started = std::thread::Builder::new().spawn_scoped(scope, move || {
+                    take(slot).into_iter().map(work).collect::<Vec<R>>()
+                });
+                (slot, started)
+            })
             .collect();
         handles
             .into_iter()
-            .flat_map(|handle| {
-                handle
+            .flat_map(|(slot, started)| match started {
+                Ok(handle) => handle
                     .join()
-                    .unwrap_or_else(|panicked| std::panic::resume_unwind(panicked))
+                    .unwrap_or_else(|panicked| std::panic::resume_unwind(panicked)),
+                Err(_) => take(slot).into_iter().map(work).collect(),
             })
             .collect()
     })

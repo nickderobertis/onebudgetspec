@@ -872,6 +872,19 @@ pub fn scale_repository(index: usize) -> String {
     format!("example.test/scale/repository-{index:02}")
 }
 
+/// The budgets of the scale workload's repository `index`: [`SCALE_LARGEST`] in the first,
+/// the rest shared among the others, the first of them taking one more each until every one
+/// of [`SCALE_BUDGETS`] is held.
+#[must_use]
+pub fn scale_budgets_of(index: usize) -> usize {
+    let rest = SCALE_BUDGETS - SCALE_LARGEST;
+    let others = SCALE_REPOSITORIES - 1;
+    match index {
+        0 => SCALE_LARGEST,
+        _ => rest / others + usize::from(index <= rest % others),
+    }
+}
+
 /// Fill the host cache `directory` with the scale workload, as a provider would have, each
 /// repository's compact history and derived file; budgets spread over nested folders, a
 /// share of them moving.
@@ -879,11 +892,10 @@ pub fn scale_repository(index: usize) -> String {
 /// # Panics
 /// When the histories cannot be packed or the directory written.
 pub fn write_scale_cache(directory: &Path) {
-    let others = (SCALE_BUDGETS - SCALE_LARGEST) / (SCALE_REPOSITORIES - 1);
     std::thread::scope(|scope| {
         for index in 0..SCALE_REPOSITORIES {
             scope.spawn(move || {
-                let count = if index == 0 { SCALE_LARGEST } else { others };
+                let count = scale_budgets_of(index);
                 let mut scenario =
                     Scenario::new(1_000 + u64::try_from(index).unwrap_or(0), SCALE_COMMITS);
                 scenario.repository = scale_repository(index);

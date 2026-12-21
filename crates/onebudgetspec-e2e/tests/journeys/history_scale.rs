@@ -164,7 +164,7 @@ fn ranked_budgets_over_ten_times_today_s_data_are_listed_from_the_cache_alone() 
     );
     assert_eq!(
         answer["totals"]["budgets"].as_u64(),
-        Some(SCALE_BUDGETS as u64 - 3)
+        Some(SCALE_BUDGETS as u64)
     );
     assert_eq!(answer["rows"].as_array().map(Vec::len), Some(50));
     assert_eq!(

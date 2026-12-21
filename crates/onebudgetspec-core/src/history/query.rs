@@ -146,16 +146,22 @@ impl<'a> Reader<'a> {
         std::thread::scope(|scope| {
             let loading: Vec<_> = units
                 .iter()
-                .map(|unit| scope.spawn(move || self.load(unit)))
+                .map(|unit| {
+                    let started =
+                        std::thread::Builder::new().spawn_scoped(scope, move || self.load(unit));
+                    (unit, started)
+                })
                 .collect();
             loading
                 .into_iter()
-                .map(|handle| {
-                    handle.join().unwrap_or_else(|_| {
+                .map(|(unit, started)| match started {
+                    Ok(handle) => handle.join().unwrap_or_else(|_| {
                         Err(QueryError::Invalid(
                             "a repository's history could not be read".into(),
                         ))
-                    })
+                    }),
+                    // No thread could be started: this repository is read here instead.
+                    Err(_) => self.load(unit),
                 })
                 .collect()
         })
@@ -283,7 +289,7 @@ pub struct ListQuery {
     /// The rows a page holds; [`PAGE_ROWS`] by default.
     pub limit: Option<u32>,
     /// Where the page starts: a `next_cursor` an earlier answer gave.
-    pub cursor: Option<String>,
+    pub cursor: Option<Cursor>,
     /// Look for newer results first.
     pub refresh: bool,
 }
@@ -397,8 +403,8 @@ pub struct ChangeRowsQuery {
     pub sort: Sort,
     /// The rows a page holds; [`PAGE_ROWS`] by default, every row for `Some(u32::MAX)`.
     pub limit: Option<u32>,
-    /// Where the page starts.
-    pub cursor: Option<String>,
+    /// Where the page starts: a `next_cursor` an earlier answer gave.
+    pub cursor: Option<Cursor>,
     /// Look for newer results first.
     pub refresh: bool,
 }
@@ -573,11 +579,35 @@ fn compare(sort: Sort, left: &BudgetRow, right: &BudgetRow) -> Ordering {
     }
 }
 
+/// Where a page starts, as a `next_cursor` an answer gave it: the rows before it in the
+/// question's order. Read from the text an answer wrote, and refused when it is no such
+/// position; one past the rows a question has is refused when that question is answered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Cursor(usize);
+
+impl std::str::FromStr for Cursor {
+    type Err = QueryError;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        text.parse::<usize>().map(Cursor).map_err(|_| {
+            QueryError::Invalid(format!(
+                "{text:?} is not a cursor this question gave; start again without one"
+            ))
+        })
+    }
+}
+
+impl fmt::Display for Cursor {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "{}", self.0)
+    }
+}
+
 /// The page of `rows` `cursor` starts and `limit` holds, and the next page's cursor.
 fn page<T>(
     mut rows: Vec<T>,
     limit: Option<u32>,
-    cursor: Option<&str>,
+    cursor: Option<Cursor>,
 ) -> Result<(Vec<T>, Option<String>), QueryError> {
     let limit = limit.unwrap_or(PAGE_ROWS);
     if limit == 0 {
@@ -587,18 +617,15 @@ fn page<T>(
     }
     let start = match cursor {
         None => 0,
-        Some(cursor) => cursor
-            .parse::<usize>()
-            .ok()
-            .filter(|start| *start <= rows.len())
-            .ok_or_else(|| {
-                QueryError::Invalid(format!(
-                    "{cursor:?} is not a cursor this question gave; start again without one"
-                ))
-            })?,
+        Some(Cursor(start)) if start <= rows.len() => start,
+        Some(cursor) => {
+            return Err(QueryError::Invalid(format!(
+                "\"{cursor}\" is not a cursor this question gave; start again without one"
+            )));
+        }
     };
     let end = start.saturating_add(limit as usize).min(rows.len());
-    let next = (end < rows.len()).then(|| end.to_string());
+    let next = (end < rows.len()).then(|| Cursor(end).to_string());
     rows.truncate(end);
     rows.drain(..start);
     Ok((rows, next))
@@ -628,7 +655,7 @@ pub fn list(reader: &Reader<'_>, query: &ListQuery) -> Result<HistoryList, Query
     let all = totals(&rows);
     rows.retain(|row| query.states.is_empty() || query.states.contains(&row.state));
     rows.sort_by(|left, right| compare(query.sort, left, right));
-    let (rows, next_cursor) = page(rows, query.limit, query.cursor.as_deref())?;
+    let (rows, next_cursor) = page(rows, query.limit, query.cursor)?;
     let notes = notes(&loaded);
     release(loaded);
     Ok(HistoryList {
@@ -1122,7 +1149,7 @@ pub fn change(reader: &Reader<'_>, query: &ChangeRowsQuery) -> Result<HistoryCha
         .rows
         .sort_by(|left, right| compare(query.sort, left, right));
     let rows = std::mem::take(&mut document.rows);
-    let (rows, next) = page(rows, query.limit, query.cursor.as_deref())?;
+    let (rows, next) = page(rows, query.limit, query.cursor)?;
     document.rows = rows;
     document.next_cursor = next;
     Ok(document)

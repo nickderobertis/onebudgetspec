@@ -498,7 +498,8 @@ test("a run report gave, recorded in a folder, is read back with its value, time
       `    command: [${JSON.stringify(process.execPath)}, measure.ts]\n` +
       "    unit: ms\n    direction: max\n    threshold: 15\n",
   );
-  // `check` takes no `--record`: the run lands in the folder through the binary itself.
+  // The binary's own `check --record` lands the run in the folder; the SDK's `check` has no
+  // such option.
   const recorded = runCli(["check", "--record"], cwd);
   expect({ status: recorded.status, stderr: recorded.stderr }).toMatchObject({ status: 1 });
   expect(readdirSync(join(cwd, "runs"))).toHaveLength(1);

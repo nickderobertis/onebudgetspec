@@ -222,7 +222,7 @@ fn library(fixture: &FixtureReader, question: &Value, out: &Path) -> Value {
             query.limit = question["limit"]
                 .as_u64()
                 .map(|limit| u32::try_from(limit).expect("small"));
-            query.cursor = text(question, "cursor");
+            query.cursor = text(question, "cursor").map(|cursor| cursor.parse().expect("a cursor"));
             serde_json::to_value(history::list(&reader, &query).expect("answered"))
         }
         "tree" => {
@@ -262,7 +262,7 @@ fn library(fixture: &FixtureReader, question: &Value, out: &Path) -> Value {
             query.limit = question["limit"]
                 .as_u64()
                 .map(|limit| u32::try_from(limit).expect("small"));
-            query.cursor = text(question, "cursor");
+            query.cursor = text(question, "cursor").map(|cursor| cursor.parse().expect("a cursor"));
             serde_json::to_value(history::query::change(&reader, &query).expect("answered"))
         }
         "config" => {

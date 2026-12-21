@@ -497,18 +497,7 @@ fn settled(answer: Result<std::io::Result<()>, Unanswered>) -> Result<i32, Error
 }
 
 fn states(args: &cli::RowsArgs) -> Vec<history::BudgetState> {
-    args.states
-        .iter()
-        .map(|state| match state {
-            cli::StateArg::Worse => history::BudgetState::Worse,
-            cli::StateArg::Fixed => history::BudgetState::Fixed,
-            cli::StateArg::Accepted => history::BudgetState::Accepted,
-            cli::StateArg::Better => history::BudgetState::Better,
-            cli::StateArg::Normal => history::BudgetState::Normal,
-            cli::StateArg::Learning => history::BudgetState::Learning,
-            cli::StateArg::Unmeasured => history::BudgetState::Unmeasured,
-        })
-        .collect()
+    args.states.clone()
 }
 
 fn sort(args: &cli::RowsArgs) -> history::Sort {

@@ -690,7 +690,8 @@ impl ReadDoc {
     }
 
     /// The reading, when it names a declaration and commit there are and every figure it
-    /// holds is finite, a sample range's lowest no higher than its highest.
+    /// holds is finite, a sample range's lowest no higher than its highest and every sample
+    /// inside it.
     fn held(self, versions: usize, commits: usize) -> Option<HeldRead> {
         let backwards = matches!(
             (self.started_at, self.ended_at),
@@ -719,6 +720,13 @@ impl ReadDoc {
             .map(finite)
             .collect::<Option<_>>()?;
         if sample_values.len() != samples.map_or(0, |range| range.count as usize) {
+            return None;
+        }
+        if let Some(range) = samples
+            && sample_values
+                .iter()
+                .any(|value| *value < range.low || *value > range.high)
+        {
             return None;
         }
         Some(HeldRead {
@@ -826,7 +834,13 @@ impl<'a> Cursor<'a> {
         let mut value = 0u64;
         for shift in (0..64).step_by(7) {
             let byte = self.byte()?;
-            value |= u64::from(byte & 0x7f).checked_shl(shift)?;
+            let payload = u64::from(byte & 0x7f);
+            let shifted = payload.checked_shl(shift)?;
+            // A payload whose high bits a shift would drop overflows: the encoding is damaged.
+            if shifted >> shift != payload {
+                return None;
+            }
+            value |= shifted;
             if byte & 0x80 == 0 {
                 return Some(value);
             }
@@ -1056,7 +1070,8 @@ mod tests {
         assert_eq!(read(&written, &built_from), Some(held));
         assert_eq!(read(&written, &[]), None, "behind what is held");
         let nan = f64::NAN.to_bits();
-        let damages: [(&str, Damage); 10] = [
+        let far = 1.0e9_f64.to_bits();
+        let damages: [(&str, Damage); 11] = [
             ("another layout", Box::new(|file| file["layout"] = json!(0))),
             (
                 "runs out of order",
@@ -1121,11 +1136,29 @@ mod tests {
                     samples[0] = json!(3);
                 }),
             ),
+            (
+                "a sample outside its range",
+                Box::new(move |file| {
+                    let read = &mut file["budgets"][0]["reads"][0];
+                    assert_eq!(read["sample_values"].as_array().map(Vec::len), Some(3));
+                    read["sample_values"][0] = json!(far);
+                }),
+            ),
         ];
         for (damage, apply) in damages {
             let mut file = written.clone();
             apply(&mut file);
             assert_eq!(read(&file, &built_from), None, "{damage}");
         }
+    }
+
+    #[test]
+    fn a_number_whose_high_bits_would_be_dropped_is_damaged() {
+        let mut most = vec![0xff_u8; 9];
+        most.push(0x01);
+        assert_eq!(super::Cursor(&most).number(), Some(u64::MAX));
+        let mut over = vec![0xff_u8; 9];
+        over.push(0x02);
+        assert_eq!(super::Cursor(&over).number(), None);
     }
 }

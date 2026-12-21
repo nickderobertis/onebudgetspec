@@ -13,15 +13,16 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import pytest
 from conftest import ROOT
-from pydantic import BaseModel, JsonValue
+from pydantic import BaseModel, ConfigDict, JsonValue, field_validator
 
 from onebudgetspec_sdk import (
     BudgetRow,
     BudgetState,
+    ExportChange,
     HistoryList,
     OnebudgetspecError,
     config_show,
@@ -125,24 +126,64 @@ def _exported(out: Path) -> dict[str, JsonValue]:
     }
 
 
-def _ask(question: dict[str, Any], reader: Reader, binary: Path) -> JsonValue:
+class Question(BaseModel):
+    """One question of ``conformance/history/questions.json``, as every layer asks it."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: str
+    verb: Literal["list", "tree", "budget", "shifts", "change", "config", "export"]
+    unit: str | None = None
+    units: list[str] | None = None
+    path: str | None = None
+    labels: list[str] | None = None
+    search: str | None = None
+    states: list[BudgetState] | None = None
+    sort: Literal["change", "name"] | None = None
+    limit: int | None = None
+    cursor: str | None = None
+    id: str | None = None
+    file: str | None = None
+    reference: str | None = None
+    head: str | None = None
+    commit: str | None = None
+    since: str | None = None
+    until: str | None = None
+    set: dict[str, JsonValue] | None = None
+    user_file: str | None = None
+    changes: list[ExportChange] = []
+
+    @field_validator("changes", mode="before")
+    @classmethod
+    def _named(cls, changes: list[list[str]]) -> list[ExportChange]:
+        """Each change's unit, reference and head, as the file lists them."""
+        return [ExportChange(*change) for change in changes]
+
+    def needed(self, value: str | None, key: str) -> str:
+        """``value``, which this question's verb cannot be asked without."""
+        assert value is not None, f"{self.name} asks {self.verb} with no {key}"
+        return value
+
+
+def _ask(question: Question, reader: Reader, binary: Path) -> JsonValue:
     """The SDK's answer to ``question``, as JSON."""
-    common: dict[str, Any] = {"cwd": reader.path, "binary": binary, "set": question.get("set")}
-    window = {"since": question.get("since"), "until": question.get("until")}
-    match question["verb"]:
+    common: dict[str, Any] = {"cwd": reader.path, "binary": binary, "set": question.set}
+    window = {"since": question.since, "until": question.until}
+    unit = question.unit
+    match question.verb:
         case "list":
             return _json(
                 history_list(
                     **common,
                     **window,
-                    units=question.get("units"),
-                    path=question.get("path"),
-                    labels=question.get("labels"),
-                    search=question.get("search"),
-                    states=question.get("states"),
-                    sort=question.get("sort"),
-                    limit=question.get("limit"),
-                    cursor=question.get("cursor"),
+                    units=question.units,
+                    path=question.path,
+                    labels=question.labels,
+                    search=question.search,
+                    states=question.states,
+                    sort=question.sort,
+                    limit=question.limit,
+                    cursor=question.cursor,
                 )
             )
         case "tree":
@@ -150,50 +191,47 @@ def _ask(question: dict[str, Any], reader: Reader, binary: Path) -> JsonValue:
                 history_tree(
                     **common,
                     **window,
-                    unit=question["unit"],
-                    path=question.get("path"),
-                    labels=question.get("labels"),
-                    search=question.get("search"),
+                    unit=question.needed(unit, "unit"),
+                    path=question.path,
+                    labels=question.labels,
+                    search=question.search,
                 )
             )
         case "budget":
             return _json(
                 history_budget(
-                    question["id"],
+                    question.needed(question.id, "id"),
                     **common,
                     **window,
-                    unit=question["unit"],
-                    file=question.get("file"),
+                    unit=question.needed(unit, "unit"),
+                    file=question.file,
                 )
             )
         case "shifts":
-            return _json(history_shifts(**common, **window, units=question.get("units")))
+            return _json(history_shifts(**common, **window, units=question.units))
         case "change":
             return _json(
                 history_change(
-                    question["reference"],
+                    question.needed(question.reference, "reference"),
                     **common,
-                    unit=question["unit"],
-                    head=question.get("head"),
-                    commit=question.get("commit"),
-                    search=question.get("search"),
-                    states=question.get("states"),
-                    sort=question.get("sort"),
-                    limit=question.get("limit"),
-                    cursor=question.get("cursor"),
+                    unit=question.needed(unit, "unit"),
+                    head=question.head,
+                    commit=question.commit,
+                    search=question.search,
+                    states=question.states,
+                    sort=question.sort,
+                    limit=question.limit,
+                    cursor=question.cursor,
                 )
             )
         case "config":
-            return _json(config_show(**common, unit=question["unit"]).analysis)
+            return _json(config_show(**common, unit=question.needed(unit, "unit")).analysis)
         case "export":
-            out = reader.path / f"export-{question['name']}"
-            changes = [tuple(change) for change in question.get("changes", [])]
-            index = history_export(out, **common, units=question.get("units"), changes=changes)
+            out = reader.path / f"export-{question.name}"
+            index = history_export(out, **common, units=question.units, changes=question.changes)
             files = _exported(out)
             assert _steady(_json(index), True) == _steady(files["index.json"], True)
             return files
-        case verb:
-            raise AssertionError(f"questions.json asks the verb {verb!r}, which no call answers")
 
 
 def test_every_shared_question_is_answered_as_the_binary_and_library_answer_it(
@@ -203,15 +241,15 @@ def test_every_shared_question_is_answered_as_the_binary_and_library_answer_it(
 
     Asked again, it sends the provider no request.
     """
-    questions = json.loads((HISTORY / "questions.json").read_text())["questions"]
+    listed = json.loads((HISTORY / "questions.json").read_text())["questions"]
+    questions = [Question.model_validate(question) for question in listed]
     answers = json.loads((HISTORY / "answers.json").read_text())
-    assert {question["name"] for question in questions} == set(answers)
+    assert {question.name for question in questions} == set(answers)
     for question in questions:
-        name, windows = question["name"], question["verb"] == "export"
-        user_file = question.get("user_file")
-        if user_file is not None:
+        name, windows = question.name, question.verb == "export"
+        if question.user_file is not None:
             fixture.user_file().parent.mkdir(parents=True, exist_ok=True)
-            fixture.user_file().write_text(user_file)
+            fixture.user_file().write_text(question.user_file)
         try:
             answer = _steady(_ask(question, fixture, built_binary), windows)
             filled = fixture.requests()
@@ -279,22 +317,18 @@ def test_an_export_holds_each_change_it_is_told_to_as_history_change_answers_it(
     Each ``changes/<key>.json`` is the whole answer ``history_change`` gives; without the
     option there is no such file.
     """
-    asked: list[tuple[str, str] | tuple[str, str, str]] = [
-        (WIDGETS, "pull/7", "7" * 40),
-        (WIDGETS, "feature/six"),
-        (WIDGETS, "pull/8", "8" * 40),
+    asked = [
+        ExportChange(WIDGETS, "pull/7", "7" * 40),
+        ExportChange(WIDGETS, "feature/six"),
+        ExportChange(WIDGETS, "pull/8", "8" * 40),
     ]
     out = fixture.path / "export"
     index = history_export(out, fixture.path, changes=asked, binary=built_binary)
     files = _exported(out)
-    named = [(entry.unit, entry.ref, entry.head) for entry in index.exported_changes]
-    assert named == [
-        (WIDGETS, "pull/7", "7" * 40),
-        (WIDGETS, "feature/six", None),
-        (WIDGETS, "pull/8", "8" * 40),
-    ]
+    named = [ExportChange(entry.unit, entry.ref, entry.head) for entry in index.exported_changes]
+    assert named == asked
     answers = []
-    for entry, (unit, reference, head) in zip(index.exported_changes, named, strict=True):
+    for entry, (unit, reference, head) in zip(index.exported_changes, asked, strict=True):
         answer = history_change(
             reference, fixture.path, unit=unit, head=head, limit=1000, binary=built_binary
         )

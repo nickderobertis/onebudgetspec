@@ -2,7 +2,10 @@
 
 use std::path::PathBuf;
 
+use clap::builder::TypedValueParser as _;
 use clap::{Args, Parser, Subcommand, ValueEnum};
+
+use onebudgetspec_core::history::BudgetState;
 
 /// Register measurable budgets in budgets.yaml files and gate on them.
 ///
@@ -208,24 +211,24 @@ pub enum SortArg {
     Name,
 }
 
-/// A budget's state, as `--state` names it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
-pub enum StateArg {
-    Worse,
-    Fixed,
-    Accepted,
-    Better,
-    Normal,
-    Learning,
-    Unmeasured,
+/// `--state`'s values: every budget state, by the name the history's documents give it.
+fn budget_state() -> impl clap::builder::TypedValueParser<Value = BudgetState> {
+    clap::builder::PossibleValuesParser::new(BudgetState::ALL.map(BudgetState::name)).try_map(
+        |name: String| {
+            BudgetState::ALL
+                .into_iter()
+                .find(|state| state.name() == name)
+                .ok_or("not a budget state")
+        },
+    )
 }
 
 /// Paging and narrowing rows.
 #[derive(Debug, Args)]
 pub struct RowsArgs {
     /// Keep only rows in this state (repeatable); the totals still count every state.
-    #[arg(long = "state", value_name = "STATE", value_enum)]
-    pub states: Vec<StateArg>,
+    #[arg(long = "state", value_name = "STATE", value_parser = budget_state())]
+    pub states: Vec<BudgetState>,
     /// The order of rows.
     #[arg(long, value_enum, default_value_t = SortArg::Change)]
     pub sort: SortArg,
@@ -234,7 +237,7 @@ pub struct RowsArgs {
     pub limit: u32,
     /// Where the page starts: the `next_cursor` of the page before.
     #[arg(long, value_name = "CURSOR")]
-    pub cursor: Option<String>,
+    pub cursor: Option<onebudgetspec_core::history::Cursor>,
 }
 
 #[derive(Debug, Args)]

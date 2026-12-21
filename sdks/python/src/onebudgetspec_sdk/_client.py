@@ -14,7 +14,7 @@ import subprocess
 from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Literal, TypeVar
+from typing import Any, Literal, NamedTuple, TypeVar
 
 from jsonschema import Draft202012Validator, FormatChecker
 from pydantic import BaseModel, JsonValue, ValidationError
@@ -832,23 +832,37 @@ def history_refresh(
     return _run(binary, args, cwd, reported=_ANSWERED).decode("utf-8")
 
 
-#: A change an export holds: its repository and reference, and optionally its head commit.
-ExportChange = tuple[str, str] | tuple[str, str, str]
+class ExportChange(NamedTuple):
+    """A change an export holds, as :func:`history_change` is asked about it."""
+
+    unit: str
+    """Its repository."""
+    reference: str
+    """What it is known by: with no ``head``, the branch whose newest result is judged."""
+    head: str | None = None
+    """Its head commit, whose newest result is judged."""
 
 
-def _export_change(index: int, change: ExportChange) -> str:
+def _export_change(
+    index: int, change: ExportChange | tuple[str, str] | tuple[str, str, str]
+) -> str:
     """``--change=UNIT:REF[:HEAD]``, refusing a part the binary would split differently."""
     match change:
-        case (str(), str()) | (str(), str(), str()):
-            pass
+        case ExportChange(str(), str(), str() | None):
+            named = change
+        case (str() as unit, str() as reference):
+            named = ExportChange(unit, reference)
+        case (str() as unit, str() as reference, str() as head):
+            named = ExportChange(unit, reference, head)
         case _:
             raise TypeError(
-                f"changes[{index}] must be a (unit, reference) or (unit, reference, head) "
-                f"tuple of strings, not {change!r}"
+                f"changes[{index}] must be an ExportChange, or a (unit, reference) or "
+                f"(unit, reference, head) tuple of strings, not {change!r}"
             )
-    if any(":" in part for part in change):
+    parts = [named.unit, named.reference, *([] if named.head is None else [named.head])]
+    if any(":" in part for part in parts):
         raise ValueError(f"changes[{index}]: no part of {change!r} may contain ':'")
-    return f"--change={':'.join(change)}"
+    return f"--change={':'.join(parts)}"
 
 
 def history_export(
@@ -856,7 +870,7 @@ def history_export(
     cwd: StrPath | None = None,
     *,
     units: Sequence[str] | None = None,
-    changes: Sequence[ExportChange] | None = None,
+    changes: Sequence[ExportChange | tuple[str, str] | tuple[str, str, str]] | None = None,
     refresh: bool = False,
     config: StrPath | None = None,
     set: Mapping[str, JsonValue] | None = None,
@@ -871,8 +885,8 @@ def history_export(
         out: the directory written; relative to ``cwd``.
         cwd: as for :func:`history_list`.
         units: as for :func:`history_list`.
-        changes: the changes to hold, each ``(unit, reference)`` or
-            ``(unit, reference, head)``.
+        changes: the changes to hold, each an :class:`ExportChange`, or a
+            ``(unit, reference)`` or ``(unit, reference, head)`` tuple.
         refresh: as for :func:`history_list`.
         config: as for :func:`check`.
         set: as for :func:`check`.
@@ -882,7 +896,8 @@ def history_export(
         The index it wrote to ``out/index.json``.
 
     Raises:
-        TypeError: a change is not a tuple of two or three strings; nothing ran.
+        TypeError: a change is no ExportChange of strings, nor a tuple of two or three
+            strings; nothing ran.
         ValueError: a change's part contains ``:``; nothing ran.
         OnebudgetspecError: as for :func:`history_list`.
     """
