@@ -14,6 +14,9 @@ use super::{
 use crate::measured::Link;
 use crate::{Direction, Verdict, judge};
 
+/// Why a budget whose earlier history its compact history left out for size is learning.
+pub const HISTORY_LEFT_OUT: &str = "earlier history left out for size";
+
 /// The default window: the last this many days.
 pub const WINDOW_DAYS: u32 = 7;
 /// The most points a row's trend holds.
@@ -542,17 +545,22 @@ fn state_of(
     change: Option<&Change>,
 ) -> (BudgetState, Option<String>) {
     let direction = newest.budget.direction;
-    let measured = budget
-        .stretches
-        .iter()
-        .any(|stretch| stretch.points.iter().any(|point| point.value().is_some()));
+    // A carried step summarises measurements no run held one by one holds.
+    let measured = budget.stretches.iter().any(|stretch| {
+        !stretch.steps.is_empty() || stretch.points.iter().any(|point| point.value().is_some())
+    });
     if !measured {
         (
             BudgetState::Unmeasured,
             Some("no result in the analysed history".to_owned()),
         )
     } else if let Baseline::Learning { reason } = &newest.baseline {
-        (BudgetState::Learning, Some(reason.clone()))
+        let reason = if budget.history_left_out {
+            HISTORY_LEFT_OUT.to_owned()
+        } else {
+            reason.clone()
+        };
+        (BudgetState::Learning, Some(reason))
     } else if open.is_some() {
         (BudgetState::Worse, None)
     } else if let Some(regression) = closed {

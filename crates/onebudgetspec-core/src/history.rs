@@ -144,7 +144,7 @@ pub use regressions::{
     Level, LimitChange, MeasuredAs, Regression, RegressionState, Remeasure, Remeasured, Removed,
 };
 pub use rows::{
-    BudgetRow, BudgetState, Overview, SampleRange, TREND_POINTS, Totals, TrendPoint, Unconfirmed,
+    BudgetRow, BudgetState, HISTORY_LEFT_OUT, Overview, SampleRange, TREND_POINTS, Totals, TrendPoint, Unconfirmed,
     WINDOW_DAYS, Window, compare_rows, open_regression, overview, rank, row, totals,
 };
 
@@ -776,25 +776,68 @@ pub fn analyse(
     current: Option<&MeasuredRun>,
     settings: &AnalysisSettings,
 ) -> History {
+    analyse_holding(base, saved, current, settings, HISTORY_COMMITS)
+}
+
+/// [`analyse`], holding at most `most` runs one by one and folding the older ones into a
+/// carried history.
+pub(crate) fn analyse_holding(
+    base: &Base,
+    saved: &SavedRuns,
+    current: Option<&MeasuredRun>,
+    settings: &AnalysisSettings,
+    most: usize,
+) -> History {
     let mut rejected = Vec::new();
-    let Held {
-        reach,
-        runs: window,
-        pack,
-    } = window(base, saved, current, &mut rejected);
-    let carried = pack
+    let held = window(base, saved, current, most, &mut rejected);
+    let carried = held
+        .pack
         .as_ref()
         .map(|pack| pack.carried_budgets())
         .unwrap_or_default();
     let ctx = Context {
         base,
         settings,
-        saved: pack.as_ref().map(|pack| pack.settings()),
+        saved: held.pack.as_ref().map(|pack| pack.settings()),
     };
     let current_error = current.and_then(|current| comparison::validate_run(&current.run).err());
-    // Each run is read once, whatever the number of budgets.
+    let current = current
+        .filter(|_| current_error.is_none())
+        .map(|run| (run, Index::new(run)));
+    let judging = Judging {
+        ctx: &ctx,
+        window: &held.runs,
+        current: current.as_ref(),
+        current_error: current_error.as_deref(),
+    };
+    let budgets = readings(&held.runs, current.as_ref().map(|(run, _)| *run))
+        .into_iter()
+        .map(|((file, id), reads)| {
+            judging.budget(file, id, reads, carried.get(&(file.to_owned(), id.to_owned())))
+        })
+        .collect();
+    History {
+        reach: held.reach,
+        commits: held
+            .runs
+            .iter()
+            .map(|(position, _)| base.commits[*position].clone())
+            .collect(),
+        budgets,
+        rejected,
+        settings: *settings,
+        dropped: held.pack.as_ref().and_then(|pack| pack.dropped()),
+    }
+}
+
+/// Each budget's reading in every run of `window`, oldest first, each run read once
+/// whatever the number of budgets; a budget only `current` catalogs has none.
+fn readings<'a>(
+    window: &[(usize, &'a MeasuredRun)],
+    current: Option<&'a MeasuredRun>,
+) -> BTreeMap<(&'a str, &'a str), Vec<Read<'a>>> {
     let mut readings: BTreeMap<(&str, &str), Vec<Read<'_>>> = BTreeMap::new();
-    for (position, run) in &window {
+    for (position, run) in window {
         let index = Index::new(run);
         for budget in &run.run.catalog {
             readings
@@ -811,77 +854,77 @@ pub fn analyse(
                 });
         }
     }
-    let current = current
-        .filter(|_| current_error.is_none())
-        .map(|run| (run, Index::new(run)));
-    if let Some((run, _)) = &current {
-        for budget in &run.run.catalog {
-            readings
-                .entry((budget.file.as_str(), budget.id.as_str()))
-                .or_default();
-        }
+    for budget in current.iter().flat_map(|run| &run.run.catalog) {
+        readings
+            .entry((budget.file.as_str(), budget.id.as_str()))
+            .or_default();
     }
-    let newest = window.last();
-    let budgets = readings
-        .into_iter()
-        .map(|((file, id), reads)| {
-            let last = reads.last().map(|read| read.position);
-            let carried = carried.get(&(file.to_owned(), id.to_owned()));
-            let (worked, limit_known_from) = stretches(&ctx, reads, carried);
-            let stretches: Vec<Stretch> = worked.into_iter().map(|worked| worked.stretch).collect();
-            let current = match (&current, &current_error) {
-                (_, Some(reason)) => Some(Current {
-                    reading: Reading::Absent {
-                        reason: reason.clone(),
-                    },
-                    standing: Standing::Unjudged {
-                        reason: format!("the current run is not valid: {reason}"),
-                    },
+    readings
+}
+
+/// What every budget's history is worked out and its current result judged with.
+struct Judging<'a> {
+    ctx: &'a Context<'a>,
+    window: &'a [(usize, &'a MeasuredRun)],
+    current: Option<&'a (&'a MeasuredRun, Index<'a>)>,
+    current_error: Option<&'a str>,
+}
+
+impl Judging<'_> {
+    /// The history of budget `id` of `file` from its `reads` and `carried` history.
+    fn budget(
+        &self,
+        file: &str,
+        id: &str,
+        reads: Vec<Read<'_>>,
+        carried: Option<&CarriedBudget>,
+    ) -> BudgetHistory {
+        let base = self.ctx.base;
+        let last = reads.last().map(|read| read.position);
+        let (worked, limit_known_from) = stretches(self.ctx, reads, carried);
+        let stretches: Vec<Stretch> = worked.into_iter().map(|worked| worked.stretch).collect();
+        let current = match (self.current, self.current_error) {
+            (_, Some(reason)) => Some(Current {
+                reading: Reading::Absent {
+                    reason: reason.to_owned(),
+                },
+                standing: Standing::Unjudged {
+                    reason: format!("the current run is not valid: {reason}"),
+                },
+            }),
+            (Some((run, index)), None) => run
+                .run
+                .catalog
+                .iter()
+                .find(|b| b.file == file && b.id == id)
+                .map(|budget| {
+                    let commit_related = run
+                        .budget_extras(file, id)
+                        .is_none_or(|extras| extras.commit_related);
+                    judge_current(
+                        &run.run,
+                        index.taken(budget),
+                        budget,
+                        stretches.last(),
+                        commit_related,
+                        self.ctx.settings,
+                    )
                 }),
-                (Some((run, index)), None) => run
-                    .run
-                    .catalog
-                    .iter()
-                    .find(|b| b.file == file && b.id == id)
-                    .map(|budget| {
-                        let commit_related = run
-                            .budget_extras(file, id)
-                            .is_none_or(|extras| extras.commit_related);
-                        judge_current(
-                            &run.run,
-                            index.taken(budget),
-                            budget,
-                            stretches.last(),
-                            commit_related,
-                            settings,
-                        )
-                    }),
-                (None, None) => None,
-            };
-            BudgetHistory {
-                file: file.to_owned(),
-                id: id.to_owned(),
-                removed: last.and_then(|last| removed(base, &window, newest, last, file, id)),
-                limit_known_from,
-                stretches,
-                current,
-                left_out: carried
-                    .map(|carried| carried.left_out)
-                    .filter(|left_out| !left_out.is_empty()),
-                history_left_out: carried.is_some_and(CarriedBudget::emptied),
-            }
-        })
-        .collect();
-    History {
-        reach,
-        commits: window
-            .iter()
-            .map(|(position, _)| base.commits[*position].clone())
-            .collect(),
-        budgets,
-        rejected,
-        settings: *settings,
-        dropped: pack.as_ref().and_then(|pack| pack.dropped()),
+            (None, None) => None,
+        };
+        let newest = self.window.last();
+        BudgetHistory {
+            file: file.to_owned(),
+            id: id.to_owned(),
+            removed: last.and_then(|last| removed(base, self.window, newest, last, file, id)),
+            limit_known_from,
+            stretches,
+            current,
+            left_out: carried
+                .map(|carried| carried.left_out)
+                .filter(|left_out| !left_out.is_empty()),
+            history_left_out: carried.is_some_and(CarriedBudget::emptied),
+        }
     }
 }
 
@@ -923,11 +966,12 @@ struct Held<'a> {
 
 /// The runs a history analyses, each one left out as invalid in `rejected`. Runs older than
 /// the newest compact history's oldest are already in its carried history; where more than
-/// [`HISTORY_COMMITS`] remain, the older ones are folded into it, as a folder's are.
+/// `most` remain, the older ones are folded into it, as a folder's are.
 fn window<'a>(
     base: &Base,
     saved: &'a SavedRuns,
     current: Option<&MeasuredRun>,
+    most: usize,
     rejected: &mut Vec<Rejected>,
 ) -> Held<'a> {
     let positions: HashMap<&str, usize> = base
@@ -1004,13 +1048,13 @@ fn window<'a>(
     });
     let mut window: Vec<(usize, &MeasuredRun)> = chosen.into_iter().collect();
     window.reverse();
-    if window.len() > HISTORY_COMMITS {
+    if window.len() > most {
         let oldest_first: Vec<Commit> = base.commits.iter().rev().cloned().collect();
         let runs: Vec<&MeasuredRun> = window.iter().map(|(_, run)| *run).collect();
         if let Ok(folded) = pack::fold(pack.as_deref(), &runs, &oldest_first) {
             pack = Some(Cow::Owned(folded));
         }
-        window.drain(..window.len() - HISTORY_COMMITS);
+        window.drain(..window.len() - most);
     }
     Held {
         reach,
