@@ -196,7 +196,7 @@ def test_the_full_size_history_crate_skips_its_edge_only_while_it_names_the_sour
     ]
 
 
-def _affected(changed: str, tmp_path: Path) -> set[str]:
+def _affected(changed: str, tmp_path: Path) -> set[graph.ProjectName]:
     """The projects Nx selects for a change to ``changed``."""
     affected = subprocess.run(
         [
@@ -221,7 +221,7 @@ def _affected(changed: str, tmp_path: Path) -> set[str]:
         check=False,
     )
     assert affected.returncode == 0, (affected.stdout, affected.stderr)
-    return set(json.loads(affected.stdout))
+    return {graph.ProjectName(name) for name in json.loads(affected.stdout)}
 
 
 CORE = "crates/onebudgetspec-core"

@@ -50,10 +50,9 @@ ALLOWED: dict[ProjectType, set[ProjectType]] = {
 #: history case builds against the SDK, but an edge would run it for every change there; its
 #: targets name as inputs the SDK sources the compact history is built from, so Nx selects it
 #: for a change to one of those and for no other.
-WITHOUT_EDGE: dict[str, dict[str, str]] = {
-    "onebudgetspec-history-scale": {
-        "onebudgetspec-core": "selected by the compact history's own sources, named as its inputs",
-    },
+_SCALE_REASON = "selected by the compact history's own sources, named as its inputs"
+WITHOUT_EDGE: dict[ProjectName, dict[ProjectName, str]] = {
+    ProjectName("onebudgetspec-history-scale"): {ProjectName("onebudgetspec-core"): _SCALE_REASON},
 }
 
 
@@ -212,7 +211,7 @@ def problems(root: Path = ROOT) -> list[str]:
         if manifest.is_file():
             cargo = tomllib.loads(manifest.read_text())
             crates = {
-                dependency
+                ProjectName(dependency)
                 for table in ("dependencies", "dev-dependencies", "build-dependencies")
                 for dependency in cargo.get(table, {})
                 # A crate's dev-dependency on itself turns on its own feature for its
@@ -224,7 +223,7 @@ def problems(root: Path = ROOT) -> list[str]:
             if missing:
                 issues.append(f"{name}: Cargo depends on {missing}, which its project.json omits")
             for dependency in sorted(crates & set(exempt) - set(project.dependencies)):
-                held = found[ProjectName(dependency)].root.relative_to(root).as_posix()
+                held = found[dependency].root.relative_to(root).as_posix()
                 sources = f"{{workspaceRoot}}/{held}/"
                 if not any(pattern.startswith(sources) for pattern in project.inputs):
                     issues.append(
