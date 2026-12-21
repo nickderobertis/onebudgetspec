@@ -12,7 +12,9 @@ mkdirSync(root, { recursive: true });
 const path = join(root, createHash("sha256").update(request.key).digest("hex"));
 
 if (request.op === "get") {
-  process.stdout.write(JSON.stringify(existsSync(path) ? { value: readFileSync(path, "utf8") } : {}));
+  process.stdout.write(
+    JSON.stringify(existsSync(path) ? { value: readFileSync(path, "utf8") } : {}),
+  );
 } else if (request.op === "put") {
   writeFileSync(`${path}.${process.pid}`, request.value);
   renameSync(`${path}.${process.pid}`, path);

@@ -81,12 +81,24 @@ switch (request.op) {
     const all = read(join("artifacts", `${request.artifact}.json`), []);
     const revision = `${all[0]?.key ?? "none"}:${all.length}`;
     if (request.revision === revision) {
-      answer({ entries: [], complete: true, revision, unchanged: true, cost: { requests: 1, charged: 0 } });
+      answer({
+        entries: [],
+        complete: true,
+        revision,
+        unchanged: true,
+        cost: { requests: 1, charged: 0 },
+      });
       break;
     }
     const stop = all.findIndex((entry) => entry.key === request.after);
     const entries = stop >= 0 ? all.slice(0, stop) : all;
-    answer({ entries, complete: true, revision, unchanged: false, cost: { requests: 1, charged: 1 } });
+    answer({
+      entries,
+      complete: true,
+      revision,
+      unchanged: false,
+      cost: { requests: 1, charged: 1 },
+    });
     break;
   }
   case "entry": {
@@ -98,14 +110,19 @@ switch (request.op) {
       process.exit(1);
     }
     mkdirSync(request.output, { recursive: true });
-    for (const name of listed) copyFileSync(join(state, "files", request.key, name), join(request.output, name));
+    for (const name of listed)
+      copyFileSync(join(state, "files", request.key, name), join(request.output, name));
     answer({ files: listed, cost: { requests: 1, charged: 1 } });
     break;
   }
   case "commits": {
     const all = read("commits.json", []);
     const stop = all.findIndex((commit) => commit.sha === request.after);
-    answer({ commits: stop >= 0 ? all.slice(0, stop) : all, complete: true, cost: { requests: 1, charged: 1 } });
+    answer({
+      commits: stop >= 0 ? all.slice(0, stop) : all,
+      complete: true,
+      cost: { requests: 1, charged: 1 },
+    });
     break;
   }
   default:
