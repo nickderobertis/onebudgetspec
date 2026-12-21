@@ -35,12 +35,31 @@ pub enum ClaimState {
     /// The claim is the asker's, by this mark, which renews and releases it.
     Granted {
         /// The mark of the claim.
-        claim: String,
+        claim: Mark,
     },
     /// Another holds it.
     Held,
     /// The cache offers no claims.
     Unsupported,
+}
+
+/// The mark a claim is granted by, which renews and releases it: never empty.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Mark(String);
+
+impl Mark {
+    /// The mark `text`; `None` when it is empty.
+    #[must_use]
+    pub fn new(text: impl Into<String>) -> Option<Self> {
+        let text = text.into();
+        (!text.is_empty()).then_some(Self(text))
+    }
+
+    /// The mark as text.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
 }
 
 /// Why a cache could not answer.
@@ -249,7 +268,7 @@ impl Cache for HostCache {
             }
             self.write_stamp(&stamp_path, claim, seconds)?;
             return Ok(ClaimState::Granted {
-                claim: claim.to_owned(),
+                claim: Mark(claim.to_owned()),
             });
         }
         if let Some(parent) = lock_path.parent() {
@@ -282,7 +301,7 @@ impl Cache for HostCache {
         if taken {
             self.held().insert(claim.clone(), file);
         }
-        Ok(ClaimState::Granted { claim })
+        Ok(ClaimState::Granted { claim: Mark(claim) })
     }
 
     fn release(&self, key: &str, claim: &str) -> Result<(), CacheError> {
@@ -491,13 +510,14 @@ impl Cache for ProgramCache {
             ))
         })?;
         Ok(match answer {
-            ClaimAnswer::Granted { claim } if !claim.is_empty() => ClaimState::Granted { claim },
-            ClaimAnswer::Granted { .. } => {
-                return Err(CacheError::new(format!(
-                    "the cache program {} granted a claim with no mark",
-                    self.command.program()
-                )));
-            }
+            ClaimAnswer::Granted { claim } => ClaimState::Granted {
+                claim: Mark::new(claim).ok_or_else(|| {
+                    CacheError::new(format!(
+                        "the cache program {} granted a claim with no mark",
+                        self.command.program()
+                    ))
+                })?,
+            },
             ClaimAnswer::Held => ClaimState::Held,
             ClaimAnswer::Unsupported => ClaimState::Unsupported,
         })

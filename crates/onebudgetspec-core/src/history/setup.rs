@@ -18,6 +18,7 @@ pub const DEFAULT_HISTORY_ARTIFACT: &str = "budget-history";
 /// The artifact holding each run's results and the 20-commit file.
 pub const DEFAULT_RESULTS_ARTIFACT: &str = "budget-results";
 
+// llmlint: ignore-block[invalid_states_unrepresentable] A repository, a branch, an artifact and a folder are whatever the provider, the saved runs and the host name them, opaque to this library; the configuration refuses an empty one, and `refresh`, `held` and `change_result` refuse a unit naming one before asking anything.
 /// Where a repository's measurements are saved.
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -45,7 +46,6 @@ impl Default for Measurements {
     }
 }
 
-// llmlint: ignore-block[invalid_states_unrepresentable] A repository and a branch are whatever the provider and the saved runs name them, opaque strings to this library; the configuration refuses an empty one, and `refresh`, `held` and `change_result` refuse a unit naming one before asking anything.
 /// One repository whose history is read: a *unit*.
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]

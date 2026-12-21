@@ -520,7 +520,6 @@ fn the_readme_s_history_settings_state_the_defaults_they_say_they_do() {
     let resolved = config::resolve(&config::Sources::new(dir.path())).expect("it resolves");
     let setup = resolved.history();
     let defaults = HistorySetup::default();
-    // Each value the example marks as the default is the default.
     assert_eq!(setup.repositories, [Unit::new("github.com/owner/name")]);
     assert_eq!(setup.provider, defaults.provider);
     assert_eq!(setup.cache, defaults.cache);
@@ -528,4 +527,32 @@ fn the_readme_s_history_settings_state_the_defaults_they_say_they_do() {
         defaults.repositories.is_empty(),
         "by default, the working directory's repository"
     );
+}
+
+#[test]
+fn a_cached_entry_that_cannot_be_read_is_fetched_again_never_an_error() {
+    let host = Host::new();
+    let history = generated(43, 8);
+    for at in 0..8 {
+        save_history(&host, &history, at);
+    }
+    let setup = Setup::new(&host, CacheKind::Host, "");
+    refresh(&setup, &["--unit", REPOSITORY]).expect_status(0);
+    let store = setup.store(&host);
+    let held = history::held(&store, &unit()).expect("held");
+    let values = setup.host_cache().join("layout-1").join("values");
+    let entry = fs::read_dir(&values)
+        .expect("the cache holds values")
+        .flatten()
+        .map(|found| found.path())
+        .find(|path| path.to_string_lossy().contains("entry"))
+        .expect("an entry");
+
+    // A damaged entry is read again from the provider, once, and gives the same history.
+    fs::write(&entry, b"onebudgetspec-entry-1\n\x07\x00").expect("damaged");
+    let asked = host.count("entry");
+    assert_eq!(history::held(&store, &unit()).expect("held"), held);
+    assert_eq!(host.count("entry"), asked + 1);
+    assert_eq!(history::held(&store, &unit()).expect("held"), held);
+    assert_eq!(host.count("entry"), asked + 1, "and is held again");
 }

@@ -13,7 +13,7 @@ use std::time::Duration;
 use chrono::Utc;
 use onebudgetspec_core::config::{self, Sources};
 use onebudgetspec_core::history::cache::{
-    Cache, CacheError, ClaimState, HostCache, Program, ProgramCache,
+    Cache, CacheError, ClaimState, HostCache, Mark, Program, ProgramCache,
 };
 use onebudgetspec_core::history::provider::{
     CommitListing, CommitsQuery, Cost, Downloaded, EntriesQuery, ListedEntry, Listing,
@@ -36,7 +36,8 @@ fn sources(dir: &Path, environment: &[(&str, &str)], sets: &[&str]) -> Sources {
 }
 
 #[test]
-fn the_history_keys_resolve_from_every_layer_and_default_to_the_ci_host_and_cache() {
+fn the_history_keys_resolve_from_a_project_file_a_variable_and_a_flag_and_default_to_ci_and_the_host_cache()
+ {
     let dir = tempfile::tempdir().unwrap();
     let resolved = config::resolve(&sources(dir.path(), &[], &[])).unwrap();
     assert_eq!(*resolved.history(), HistorySetup::default());
@@ -322,7 +323,7 @@ fn the_host_cache_s_directory_follows_the_environment() {
         panic!("granted")
     };
     assert_eq!(cache.claim("k", 15, None).unwrap(), ClaimState::Held);
-    cache.release("k", &claim).unwrap();
+    cache.release("k", claim.as_str()).unwrap();
     assert!(matches!(
         cache.claim("k", 0, None).unwrap(),
         ClaimState::Granted { .. }
@@ -672,7 +673,7 @@ impl Cache for Unrenewable {
             return Err(CacheError::new("the cache is gone"));
         }
         Ok(ClaimState::Granted {
-            claim: "mine".into(),
+            claim: Mark::new("mine").unwrap(),
         })
     }
 }
@@ -778,7 +779,7 @@ fn a_host_claim_whose_live_holder_stopped_renewing_is_taken_once_it_runs_out() {
     };
     assert_ne!(taken, lost);
     assert_eq!(
-        hung.claim("k", 15, Some(&lost)).unwrap(),
+        hung.claim("k", 15, Some(lost.as_str())).unwrap(),
         ClaimState::Held,
         "its renewal is refused"
     );
@@ -786,8 +787,9 @@ fn a_host_claim_whose_live_holder_stopped_renewing_is_taken_once_it_runs_out() {
         HostCache::new(dir.path()).claim("k", 15, None).unwrap(),
         ClaimState::Held
     );
-    waiting.release("k", &taken).unwrap();
-    hung.release("k", &lost).unwrap();
+    waiting.release("k", taken.as_str()).unwrap();
+    hung.release("k", lost.as_str()).unwrap();
+    assert!(Mark::new("").is_none());
     assert!(matches!(
         waiting.claim("k", 15, None).unwrap(),
         ClaimState::Granted { .. }
@@ -940,4 +942,84 @@ fn a_measurements_folder_that_cannot_be_read_is_refused_naming_it() {
     let unit = Unit::new("owner/repo").measured(Measurements::Folder { path: folder });
     let error = history::held(&store, &unit).unwrap_err();
     assert!(error.reason.contains("unreadable.json"), "{error}");
+}
+
+/// A provider in process whose first listing it cuts short, recording each query.
+struct CutShort {
+    queries: std::sync::Arc<Mutex<Vec<Asked>>>,
+    at: chrono::DateTime<Utc>,
+}
+
+/// The key a listing was asked after and the revision it was handed.
+type Asked = (Option<String>, Option<String>);
+
+impl Provider for CutShort {
+    fn workspace(&self, _: &Path) -> Result<Workspace, ProviderError> {
+        Err(ProviderError::new("no checkout"))
+    }
+
+    fn entries(&self, query: &EntriesQuery) -> Result<Listing, ProviderError> {
+        if query.artifact != "budget-results" {
+            return Ok(Listing::new(
+                Vec::new(),
+                true,
+                Some("none".into()),
+                Cost::new(1, 0),
+            ));
+        }
+        let mut queries = self.queries.lock().unwrap();
+        queries.push((query.after.clone(), query.revision.clone()));
+        let entry = |key: &str| ListedEntry::new(key, "feature", key, self.at);
+        Ok(if queries.len() == 1 {
+            Listing::new(
+                vec![entry("e3")],
+                false,
+                Some("partial".into()),
+                Cost::new(1, 1),
+            )
+        } else {
+            Listing::new(
+                vec![entry("e3"), entry("e2"), entry("e1")],
+                true,
+                Some("whole".into()),
+                Cost::new(1, 1),
+            )
+        })
+    }
+
+    fn entry(&self, _: &str, _: &str, _: &Path) -> Result<Downloaded, ProviderError> {
+        Err(ProviderError::new("no entry"))
+    }
+
+    fn commits(&self, _: &CommitsQuery) -> Result<CommitListing, ProviderError> {
+        Ok(CommitListing::new(Vec::new(), true, Cost::default()))
+    }
+}
+
+#[test]
+fn a_listing_cut_short_is_asked_again_from_where_the_last_whole_one_ended() {
+    let queries = std::sync::Arc::new(Mutex::new(Vec::new()));
+    let provider = CutShort {
+        queries: std::sync::Arc::clone(&queries),
+        at: Utc::now(),
+    };
+    let store = Store::new(provider, Memory::default());
+    let unit = Unit::new("owner/repo");
+    // Each look for a change's result lists the results; the first answer is cut short.
+    for _ in 0..3 {
+        assert!(
+            history::change_result(&store, &unit, "e9")
+                .unwrap()
+                .is_none()
+        );
+    }
+    assert_eq!(
+        *queries.lock().unwrap(),
+        [
+            (None, None),
+            (None, None),
+            (Some("e3".to_owned()), Some("whole".to_owned())),
+        ],
+        "a cut-short listing moves neither the key asked after nor the revision"
+    );
 }

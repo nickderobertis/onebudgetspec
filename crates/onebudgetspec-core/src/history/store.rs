@@ -322,19 +322,26 @@ fn run_entry<'a>(listing: &'a StoredListing, head_sha: &str) -> Option<&'a Liste
         .find(|entry| entry.head_sha == head_sha)
 }
 
-/// A listing as stored: every entry ever listed, newest key first, the mark of the newest
-/// listing, and when it was made.
+/// A listing as stored: every entry ever listed, newest key first, when it was made, the
+/// newest key every older entry is known through, and the mark of the listing that reached
+/// it. A listing the provider cut short adds what it listed and moves neither, so the next
+/// look asks again from where the last whole one ended.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct StoredListing {
     made_at: Option<DateTime<Utc>>,
     revision: Option<String>,
+    #[serde(default)]
+    through: Option<String>,
     entries: Vec<ListedEntry>,
 }
 
-/// A branch's commits as stored, newest first, and when they were listed.
+/// A branch's commits as stored, newest first, when they were listed, and the newest commit
+/// every older one is known through, which a listing cut short does not move.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct StoredCommits {
     made_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    through: Option<String>,
     commits: Vec<CommitDoc>,
 }
 
@@ -598,31 +605,37 @@ impl Reader<'_> {
             let answer = self.provider().entries(&EntriesQuery {
                 repository: self.unit.repository.clone(),
                 artifact: artifact.to_owned(),
-                after: held.entries.first().map(|entry| entry.key.clone()),
+                after: held.through.clone(),
                 revision: held.revision.clone(),
             })?;
             self.store.spend(answer.cost);
-            let known: HashSet<&str> = held
-                .entries
-                .iter()
-                .map(|entry| entry.key.as_str())
-                .collect();
-            let mut entries: Vec<ListedEntry> = answer
-                .entries
-                .into_iter()
-                .filter(|entry| !known.contains(entry.key.as_str()))
-                .collect();
+            // The answer runs from the newest key down; what it does not list stays after it.
             let mut seen = HashSet::new();
+            let mut entries: Vec<ListedEntry> = answer.entries;
             entries.retain(|entry| seen.insert(entry.key.clone()));
-            entries.extend(held.entries);
-            let listing = StoredListing {
-                made_at: Some(Utc::now()),
-                revision: answer.revision.or(if answer.unchanged {
-                    held.revision
-                } else {
-                    None
-                }),
-                entries,
+            entries.extend(
+                held.entries
+                    .into_iter()
+                    .filter(|entry| !seen.contains(&entry.key)),
+            );
+            let listing = if answer.complete {
+                StoredListing {
+                    made_at: Some(Utc::now()),
+                    revision: answer.revision.or(if answer.unchanged {
+                        held.revision
+                    } else {
+                        None
+                    }),
+                    through: entries.first().map(|entry| entry.key.clone()),
+                    entries,
+                }
+            } else {
+                StoredListing {
+                    made_at: Some(Utc::now()),
+                    revision: None,
+                    through: held.through,
+                    entries,
+                }
             };
             let bytes = serde_json::to_vec(&listing)
                 .map_err(|error| HistoryError::new(error.to_string()))?;
@@ -848,25 +861,31 @@ impl Reader<'_> {
             let answer = self.provider().commits(&CommitsQuery {
                 repository: self.unit.repository.clone(),
                 base_ref: self.unit.base_ref.clone(),
-                after: held.commits.first().map(|commit| commit.sha.clone()),
+                after: held.through.clone(),
                 since: None,
                 directory: directory.map(Path::to_path_buf),
             })?;
             self.store.spend(answer.cost);
-            let known: HashSet<String> = held
-                .commits
-                .iter()
-                .map(|commit| commit.sha.clone())
-                .collect();
+            let mut seen = HashSet::new();
             let mut commits: Vec<CommitDoc> = answer
                 .commits
                 .into_iter()
-                .filter(|listed| !known.contains(&listed.commit.sha))
+                .filter(|listed| seen.insert(listed.commit.sha.clone()))
                 .map(CommitDoc::new)
                 .collect();
-            commits.extend(held.commits);
+            commits.extend(
+                held.commits
+                    .into_iter()
+                    .filter(|commit| !seen.contains(&commit.sha)),
+            );
+            let through = if answer.complete {
+                commits.first().map(|commit| commit.sha.clone())
+            } else {
+                held.through
+            };
             let stored = StoredCommits {
                 made_at: Some(Utc::now()),
+                through,
                 commits,
             };
             let bytes = serde_json::to_vec(&stored)
@@ -1076,7 +1095,7 @@ impl Reader<'_> {
                 return Ok(found);
             }
             let claim = match self.cache().claim(key, CLAIM_SECONDS, None) {
-                Ok(ClaimState::Granted { claim }) => Some(claim),
+                Ok(ClaimState::Granted { claim }) => Some(claim.as_str().to_owned()),
                 Ok(ClaimState::Held) => {
                     if !said {
                         (self.store.notice)(&format!(

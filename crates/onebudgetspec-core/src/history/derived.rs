@@ -589,3 +589,98 @@ enum ReadingDoc {
 fn finite(bits: u64) -> Option<f64> {
     Some(f64::from_bits(bits)).filter(|figure| figure.is_finite())
 }
+
+#[cfg(test)]
+mod tests {
+    use serde_json::{Value, json};
+
+    use super::Held;
+    use crate::testing::{BudgetScenario, Scenario};
+
+    /// One way to damage a derived file.
+    type Damage = Box<dyn Fn(&mut Value)>;
+
+    /// A held history of two budgets over 12 commits, one taking 3 samples a measurement.
+    fn held() -> Held {
+        let mut scenario = Scenario::new(29, 12);
+        let mut sampled = BudgetScenario::new("a-build", 50.0, 2.0);
+        sampled.samples = 3;
+        scenario.budgets = vec![sampled, BudgetScenario::new("b-size", 10.0, 1.0)];
+        let generated = scenario.generate();
+        Held::from_runs(generated.base.clone(), &generated.saved())
+    }
+
+    #[test]
+    fn a_derived_file_whose_parts_disagree_is_rebuilt_rather_than_read() {
+        let held = held();
+        let built_from = vec!["entry e".to_owned()];
+        let written: Value = serde_json::from_slice(&held.to_file(&built_from)).unwrap();
+        let read = |file: &Value, from: &[String]| {
+            Held::from_file(&serde_json::to_vec(file).unwrap(), from)
+        };
+        assert_eq!(read(&written, &built_from), Some(held));
+        assert_eq!(read(&written, &[]), None, "behind what is held");
+        let nan = f64::NAN.to_bits();
+        let damages: [(&str, Damage); 9] = [
+            ("another layout", Box::new(|file| file["layout"] = json!(0))),
+            (
+                "runs out of order",
+                Box::new(|file| {
+                    file["positions"].as_array_mut().unwrap().reverse();
+                }),
+            ),
+            (
+                "a run past the branch",
+                Box::new(|file| file["positions"][0] = json!(1000)),
+            ),
+            (
+                "budgets out of order",
+                Box::new(|file| {
+                    file["budgets"].as_array_mut().unwrap().reverse();
+                }),
+            ),
+            (
+                "a declaration of another budget",
+                Box::new(|file| {
+                    file["budgets"][0]["versions"][0]["listed"]["id"] = json!("other");
+                }),
+            ),
+            (
+                "reads out of order",
+                Box::new(|file| {
+                    file["budgets"][0]["reads"]
+                        .as_array_mut()
+                        .unwrap()
+                        .reverse();
+                }),
+            ),
+            (
+                "a reading of no declaration",
+                Box::new(|file| {
+                    file["budgets"][0]["reads"][0]["version"] = json!(9);
+                }),
+            ),
+            (
+                "a value that is not finite",
+                Box::new(move |file| {
+                    file["budgets"][0]["reads"][0]["reading"] = json!({"value": nan});
+                }),
+            ),
+            (
+                "samples lowest above highest",
+                Box::new(|file| {
+                    let samples = &mut file["budgets"][0]["reads"][0]["samples"];
+                    let (low, high) = (samples[1].clone(), samples[2].clone());
+                    samples[1] = high;
+                    samples[2] = low;
+                    samples[0] = json!(3);
+                }),
+            ),
+        ];
+        for (damage, apply) in damages {
+            let mut file = written.clone();
+            apply(&mut file);
+            assert_eq!(read(&file, &built_from), None, "{damage}");
+        }
+    }
+}
