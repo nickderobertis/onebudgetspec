@@ -8,8 +8,8 @@
 //! first, so that sums of squares of figures near the largest finite number stay finite;
 //! scaling by a power of two is exact, and every rule here is the same at any scale.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
-use std::sync::{Mutex, OnceLock, PoisonError};
 
 use super::{
     AnalysisSettings, GRADUAL_EVIDENCE, GRADUAL_MIN_MEASUREMENTS, GRADUAL_SHARE, LARGEST_RATIO,
@@ -616,16 +616,15 @@ pub(super) fn real(count: usize) -> f64 {
 /// The two-sided Student t quantile leaving `outside` in both tails together, with
 /// `freedom` degrees of freedom (at least 1).
 pub(super) fn student(outside: f64, freedom: usize) -> f64 {
-    static FOUND: OnceLock<Mutex<HashMap<(u64, usize), f64>>> = OnceLock::new();
+    // Each thread keeps its own: budgets are worked out side by side, and a quantile is
+    // the same wherever it is found.
+    thread_local! {
+        static FOUND: RefCell<HashMap<(u64, usize), f64>> = RefCell::default();
+    }
     let freedom = freedom.max(1);
     let key = (outside.to_bits(), freedom);
-    let found = FOUND.get_or_init(Mutex::default);
-    if let Some(quantile) = found
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .get(&key)
-    {
-        return *quantile;
+    if let Some(quantile) = FOUND.with_borrow(|found| found.get(&key).copied()) {
+        return quantile;
     }
     let df = real(freedom);
     // P(|T| > t) = I(df / (df + t^2); df / 2, 1 / 2), solved for t by bisection.
@@ -639,10 +638,7 @@ pub(super) fn student(outside: f64, freedom: usize) -> f64 {
         }
     }
     let quantile = f64::midpoint(low, high);
-    found
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .insert(key, quantile);
+    FOUND.with_borrow_mut(|found| found.insert(key, quantile));
     quantile
 }
 

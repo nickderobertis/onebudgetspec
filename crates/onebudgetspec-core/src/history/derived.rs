@@ -15,14 +15,14 @@ use super::pack::Dropped;
 use super::{
     AnalysisSettings, Base, CarriedCounts, Commit, HISTORY_COMMITS, History, HistoryPack, Judged,
     Reach, Read, Reading, Rejected, SampleRange, SavedRuns, Taken, judge_held, readings, replays,
-    same_measurement, window,
+    same_measurement, side_by_side, window,
 };
 use crate::ListedBudget;
 use crate::measured::SavedAnalysis;
 use crate::measured::{BudgetExtras, Link, ListedWire, MeasuredRun};
 
 /// The version of the derived file's layout; a file of another is rebuilt.
-pub(super) const LAYOUT: u32 = 2;
+pub(super) const LAYOUT: u32 = 3;
 
 /// What the cache holds of one repository's base branch.
 #[non_exhaustive]
@@ -90,7 +90,7 @@ struct HeldRead {
 }
 
 impl HeldRead {
-    fn taken(&self, run_url: Option<&String>) -> Taken {
+    fn taken(&self) -> Taken {
         Taken {
             reading: self.reading.clone(),
             measured_at: self.measured_at,
@@ -99,7 +99,6 @@ impl HeldRead {
             link: self.link.clone(),
             samples: self.samples,
             sample_values: self.sample_values.clone(),
-            run_url: run_url.cloned(),
         }
     }
 }
@@ -164,10 +163,10 @@ impl Held {
                     .into_iter()
                     .map(|read| {
                         let same = versions.last().is_some_and(|(budget, extras)| {
-                            budget == read.budget && *extras == read.extras
+                            budget == read.budget && *extras == *read.extras
                         });
                         if !same {
-                            versions.push((read.budget.clone(), read.extras.clone()));
+                            versions.push((read.budget.clone(), read.extras.clone().into_owned()));
                         }
                         HeldRead {
                             position: read.position,
@@ -204,14 +203,20 @@ impl Held {
         }
     }
 
-    /// Where the run held at base position `position` shows its results.
-    fn run_url(&self, position: usize) -> Option<&String> {
+    /// Where the run held of commit `sha` shows its results, when it says.
+    #[must_use]
+    pub fn run_url(&self, sha: &str) -> Option<&str> {
+        let position = self
+            .base
+            .commits
+            .iter()
+            .position(|commit| commit.sha == sha)?;
         // Positions fall, oldest run first.
         self.positions
             .binary_search_by(|held| position.cmp(held))
             .ok()
             .and_then(|index| self.run_urls.get(index))
-            .and_then(Option::as_ref)
+            .and_then(Option::as_deref)
     }
 
     /// The commits of the runs held, oldest first.
@@ -241,7 +246,7 @@ impl Held {
             let Some(commit) = self.base.commits.get(read.position) else {
                 continue;
             };
-            let taken = read.taken(self.run_url(read.position));
+            let taken = read.taken();
             let (measured_as, _) = &budget.versions[read.version];
             let replay = read.reading.is_ok()
                 && before
@@ -338,8 +343,8 @@ impl Held {
                     Read {
                         position: read.position,
                         budget: declared,
-                        extras: extras.clone(),
-                        taken: read.taken(self.run_url(read.position)),
+                        extras: std::borrow::Cow::Borrowed(extras),
+                        taken: read.taken(),
                     }
                 })
                 .collect();
@@ -402,10 +407,12 @@ impl Held {
                         })
                         .collect(),
                     reads: budget.reads.iter().map(ReadDoc::new).collect(),
+                    encoded: None,
+                    encoded_bytes: None,
                 })
                 .collect(),
         };
-        serde_json::to_vec(&file).unwrap_or_default()
+        file.encode()
     }
 
     /// What a derived file holds, when it is of this layout, names a repository and the
@@ -414,7 +421,7 @@ impl Held {
     /// names no repository, or is behind, or whose parts disagree, its compact history among
     /// them.
     pub(super) fn from_file(bytes: &[u8], base_ref: &str, built_from: &[String]) -> Option<Self> {
-        let file: DerivedFile = serde_json::from_slice(bytes).ok()?;
+        let (mut file, sections) = DerivedFile::split(bytes)?;
         if file.layout != LAYOUT || file.built_from != built_from || !file.runs_hold_together() {
             return None;
         }
@@ -440,63 +447,20 @@ impl Held {
             .as_ref()
             .map(HistoryPack::carried_counts)
             .unwrap_or_default();
-        let budgets: Vec<HeldBudget> = file
-            .budgets
+        let held_positions: HashSet<usize> = file.positions.iter().copied().collect();
+        let documents: Vec<(BudgetDoc, &[u8])> = std::mem::take(&mut file.budgets)
             .into_iter()
-            .map(|doc| {
-                let versions: Vec<(ListedBudget, BudgetExtras)> = doc
-                    .versions
-                    .into_iter()
-                    .map(|version| {
-                        let (mut declared, extras) = version.listed.split();
-                        declared.threshold = finite(version.threshold)?;
-                        crate::comparison::validate_declarations([&declared]).ok()?;
-                        Some((declared, extras))
-                    })
-                    .collect::<Option<_>>()?;
-                let reads: Option<Vec<HeldRead>> = doc
-                    .reads
-                    .into_iter()
-                    .map(|read| read.held(versions.len(), count))
-                    .collect();
-                let own = versions
-                    .iter()
-                    .all(|(declared, _)| declared.file == doc.file && declared.id == doc.id);
-                let reads = reads?;
-                // Its reads are its own runs', oldest first, each at most once.
-                let ordered = reads
-                    .windows(2)
-                    .all(|pair| pair[0].position > pair[1].position)
-                    && reads
-                        .iter()
-                        .all(|read| file.positions.contains(&read.position));
-                // It was built from its readings, so it has one at least, and a version is
-                // added only where a read changes it: the first read takes the first, and
-                // each next read keeps its version or takes the next, ending at the last.
-                // An empty budget would otherwise pass every check above.
-                let versioned = reads.first().is_some_and(|read| read.version == 0)
-                    && reads.windows(2).all(|pair| {
-                        pair[1]
-                            .version
-                            .checked_sub(pair[0].version)
-                            .is_some_and(|step| step <= 1)
-                    })
-                    && reads
-                        .last()
-                        .is_some_and(|read| read.version + 1 == versions.len());
-                if !own || !ordered || !versioned {
-                    return None;
-                }
-                let carried = carried.remove(&(doc.file.clone(), doc.id.clone()));
-                Some(HeldBudget {
-                    file: doc.file,
-                    id: doc.id,
-                    carried,
-                    versions,
-                    reads,
-                })
-            })
-            .collect::<Option<_>>()?;
+            .zip(sections)
+            .collect();
+        // Each budget is read on its own, side by side; then each takes what the compact
+        // history carried of it.
+        let read = side_by_side(documents, |(doc, section)| {
+            HeldBudget::read(doc, section, count, &held_positions)
+        });
+        let mut budgets: Vec<HeldBudget> = read.into_iter().collect::<Option<_>>()?;
+        for budget in &mut budgets {
+            budget.carried = carried.remove(&(budget.file.clone(), budget.id.clone()));
+        }
         // Runs are held oldest first, so their positions, counted from the newest commit,
         // fall; budgets are held once each, by file then id.
         let budgets_ordered = budgets
@@ -523,6 +487,73 @@ impl Held {
             run_urls: file.run_urls,
             pack: file.pack,
         })
+    }
+}
+
+impl HeldBudget {
+    /// The budget `doc` and its encoded readings `section` describe, of a history of
+    /// `count` commits whose runs are at `held_positions`, when it holds together.
+    fn read(
+        mut doc: BudgetDoc,
+        section: &[u8],
+        count: usize,
+        held_positions: &HashSet<usize>,
+    ) -> Option<Self> {
+        let mut encoded = DerivedFile::readings(&doc, section)?;
+        encoded.append(&mut doc.reads);
+        doc.reads = encoded;
+        {
+            let versions: Vec<(ListedBudget, BudgetExtras)> = doc
+                .versions
+                .into_iter()
+                .map(|version| {
+                    let (mut declared, extras) = version.listed.split();
+                    declared.threshold = finite(version.threshold)?;
+                    crate::comparison::validate_declarations([&declared]).ok()?;
+                    Some((declared, extras))
+                })
+                .collect::<Option<_>>()?;
+            let reads: Option<Vec<HeldRead>> = doc
+                .reads
+                .into_iter()
+                .map(|read| read.held(versions.len(), count))
+                .collect();
+            let own = versions
+                .iter()
+                .all(|(declared, _)| declared.file == doc.file && declared.id == doc.id);
+            let reads = reads?;
+            // Its reads are its own runs', oldest first, each at most once.
+            let ordered = reads
+                .windows(2)
+                .all(|pair| pair[0].position > pair[1].position)
+                && reads
+                    .iter()
+                    .all(|read| held_positions.contains(&read.position));
+            // It was built from its readings, so it has one at least, and a version is
+            // added only where a read changes it: the first read takes the first, and
+            // each next read keeps its version or takes the next, ending at the last.
+            // An empty budget would otherwise pass every check above.
+            let versioned = reads.first().is_some_and(|read| read.version == 0)
+                && reads.windows(2).all(|pair| {
+                    pair[1]
+                        .version
+                        .checked_sub(pair[0].version)
+                        .is_some_and(|step| step <= 1)
+                })
+                && reads
+                    .last()
+                    .is_some_and(|read| read.version + 1 == versions.len());
+            if !own || !ordered || !versioned {
+                return None;
+            }
+            Some(HeldBudget {
+                file: doc.file,
+                id: doc.id,
+                carried: None,
+                versions,
+                reads,
+            })
+        }
     }
 }
 
@@ -596,7 +627,15 @@ struct BudgetDoc {
     file: String,
     id: String,
     versions: Vec<VersionDoc>,
+    /// Its readings; in the file itself they follow the header, encoded, and here they
+    /// are empty, `encoded` counting them.
+    #[serde(default)]
     reads: Vec<ReadDoc>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    encoded: Option<usize>,
+    /// The bytes its encoded readings take.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    encoded_bytes: Option<usize>,
 }
 
 /// A declaration, its limit kept as its bits so it reads back exactly.
@@ -696,6 +735,282 @@ impl ReadDoc {
     }
 }
 
+// The file as written: an 8-byte little-endian length, that many bytes of JSON holding every
+// part but the readings, then each budget's readings in its order, each as `ReadDoc::write`
+// writes it. A query parses one compact section rather than a million JSON objects.
+impl DerivedFile {
+    /// The file's bytes.
+    fn encode(mut self) -> Vec<u8> {
+        let mut readings = Vec::new();
+        for budget in &mut self.budgets {
+            let reads = std::mem::take(&mut budget.reads);
+            let before = readings.len();
+            for read in &reads {
+                read.write(&mut readings);
+            }
+            budget.encoded = Some(reads.len());
+            budget.encoded_bytes = Some(readings.len() - before);
+        }
+        let header = serde_json::to_vec(&self).unwrap_or_default();
+        let mut bytes = Vec::with_capacity(8 + header.len() + readings.len());
+        bytes.extend_from_slice(&(header.len() as u64).to_le_bytes());
+        bytes.extend_from_slice(&header);
+        bytes.extend_from_slice(&readings);
+        bytes
+    }
+
+    /// The file `bytes` hold, every reading decoded but none yet checked; `None` for bytes
+    /// that are not one, or hold anything after its last reading.
+    #[cfg(any(test, feature = "testing"))]
+    fn decode(bytes: &[u8]) -> Option<Self> {
+        let (mut file, sections) = Self::split(bytes)?;
+        for (budget, section) in file.budgets.iter_mut().zip(sections) {
+            budget.reads = Self::readings(budget, section)?;
+        }
+        Some(file)
+    }
+
+    /// The header `bytes` hold, and each budget's section of encoded readings, in order;
+    /// `None` for bytes that are not a derived file, or whose sections do not end where the
+    /// file does.
+    fn split(bytes: &[u8]) -> Option<(Self, Vec<&[u8]>)> {
+        let (length, rest) = bytes.split_first_chunk::<8>()?;
+        let length = usize::try_from(u64::from_le_bytes(*length)).ok()?;
+        let header = rest.get(..length)?;
+        let mut readings = Cursor(rest.get(length..)?);
+        let file: Self = serde_json::from_slice(header).ok()?;
+        let sections = file
+            .budgets
+            .iter()
+            .map(|budget| readings.bytes(budget.encoded_bytes.unwrap_or(0)))
+            .collect::<Option<Vec<&[u8]>>>()?;
+        readings.0.is_empty().then_some((file, sections))
+    }
+
+    /// The `encoded` readings `section` holds of `budget`, and nothing else.
+    fn readings(budget: &BudgetDoc, section: &[u8]) -> Option<Vec<ReadDoc>> {
+        let count = budget.encoded.unwrap_or(0);
+        let mut cursor = Cursor(section);
+        // Every reading takes at least 3 bytes, so no count claims more than are there.
+        if count > section.len() / 3 {
+            return None;
+        }
+        let mut reads = Vec::with_capacity(count + budget.reads.len());
+        for _ in 0..count {
+            reads.push(ReadDoc::read(&mut cursor)?);
+        }
+        cursor.0.is_empty().then_some(reads)
+    }
+}
+
+/// What is left of a derived file's readings.
+struct Cursor<'a>(&'a [u8]);
+
+impl<'a> Cursor<'a> {
+    fn bytes(&mut self, count: usize) -> Option<&'a [u8]> {
+        let all: &'a [u8] = self.0;
+        let (taken, rest) = all.split_at_checked(count)?;
+        self.0 = rest;
+        Some(taken)
+    }
+
+    fn byte(&mut self) -> Option<u8> {
+        self.bytes(1).map(|taken| taken[0])
+    }
+
+    fn u64(&mut self) -> Option<u64> {
+        Some(u64::from_le_bytes(self.bytes(8)?.try_into().ok()?))
+    }
+
+    fn number(&mut self) -> Option<u64> {
+        let mut value = 0u64;
+        for shift in (0..64).step_by(7) {
+            let byte = self.byte()?;
+            value |= u64::from(byte & 0x7f).checked_shl(shift)?;
+            if byte & 0x80 == 0 {
+                return Some(value);
+            }
+        }
+        None
+    }
+
+    fn index(&mut self) -> Option<usize> {
+        usize::try_from(self.number()?).ok()
+    }
+
+    fn text(&mut self) -> Option<String> {
+        let length = self.index()?;
+        String::from_utf8(self.bytes(length)?.to_vec()).ok()
+    }
+
+    fn time(&mut self) -> Option<DateTime<Utc>> {
+        let seconds = i64::from_le_bytes(self.bytes(8)?.try_into().ok()?);
+        let nanos = u32::from_le_bytes(self.bytes(4)?.try_into().ok()?);
+        DateTime::from_timestamp(seconds, nanos)
+    }
+}
+
+fn write_number(out: &mut Vec<u8>, mut value: u64) {
+    loop {
+        let low = u8::try_from(value & 0x7f).unwrap_or_default();
+        value >>= 7;
+        if value == 0 {
+            out.push(low);
+            return;
+        }
+        out.push(low | 0x80);
+    }
+}
+
+fn write_text(out: &mut Vec<u8>, text: &str) {
+    write_number(out, text.len() as u64);
+    out.extend_from_slice(text.as_bytes());
+}
+
+fn write_time(out: &mut Vec<u8>, at: DateTime<Utc>) {
+    out.extend_from_slice(&at.timestamp().to_le_bytes());
+    out.extend_from_slice(&at.timestamp_subsec_nanos().to_le_bytes());
+}
+
+/// What a reading's first byte says it holds after its position and declaration.
+mod holds {
+    pub const VALUE: u8 = 1;
+    pub const MEASURED_AT: u8 = 2;
+    pub const STARTED_AT: u8 = 4;
+    pub const ENDED_AT: u8 = 8;
+    pub const LINK: u8 = 16;
+    pub const SAMPLES: u8 = 32;
+    pub const SAMPLE_VALUES: u8 = 64;
+}
+
+impl ReadDoc {
+    /// Append this reading: its position and declaration as variable-length numbers, a byte
+    /// saying which parts follow, then its value's bits or its reason, its times as seconds
+    /// and nanoseconds, its link, its sample range and its samples' bits.
+    fn write(&self, out: &mut Vec<u8>) {
+        write_number(out, self.position as u64);
+        write_number(out, self.version as u64);
+        let mut flags = 0;
+        for (present, flag) in [
+            (matches!(self.reading, ReadingDoc::Value(_)), holds::VALUE),
+            (self.measured_at.is_some(), holds::MEASURED_AT),
+            (self.started_at.is_some(), holds::STARTED_AT),
+            (self.ended_at.is_some(), holds::ENDED_AT),
+            (self.link.is_some(), holds::LINK),
+            (self.samples.is_some(), holds::SAMPLES),
+            (!self.sample_values.is_empty(), holds::SAMPLE_VALUES),
+        ] {
+            if present {
+                flags |= flag;
+            }
+        }
+        out.push(flags);
+        match &self.reading {
+            ReadingDoc::Value(bits) => out.extend_from_slice(&bits.to_le_bytes()),
+            ReadingDoc::Reason(reason) => write_text(out, reason),
+        }
+        for at in [self.measured_at, self.started_at, self.ended_at]
+            .into_iter()
+            .flatten()
+        {
+            write_time(out, at);
+        }
+        if let Some(link) = &self.link {
+            write_text(out, link.url());
+            write_text(out, link.label());
+        }
+        if let Some((count, low, high)) = self.samples {
+            write_number(out, u64::from(count));
+            out.extend_from_slice(&low.to_le_bytes());
+            out.extend_from_slice(&high.to_le_bytes());
+        }
+        if !self.sample_values.is_empty() {
+            write_number(out, self.sample_values.len() as u64);
+            for bits in &self.sample_values {
+                out.extend_from_slice(&bits.to_le_bytes());
+            }
+        }
+    }
+
+    /// The reading `cursor` starts with, as [`ReadDoc::write`] wrote it; `None` when it is
+    /// cut short, names a time past the calendar, a link that is not one, or a flag no
+    /// reading writes.
+    fn read(cursor: &mut Cursor<'_>) -> Option<Self> {
+        let position = cursor.index()?;
+        let version = cursor.index()?;
+        let flags = cursor.byte()?;
+        if flags >= 128 {
+            return None;
+        }
+        let has = |flag: u8| flags & flag != 0;
+        let reading = if has(holds::VALUE) {
+            ReadingDoc::Value(cursor.u64()?)
+        } else {
+            ReadingDoc::Reason(cursor.text()?)
+        };
+        let mut time = |flag: u8| -> Option<Option<DateTime<Utc>>> {
+            if has(flag) {
+                cursor.time().map(Some)
+            } else {
+                Some(None)
+            }
+        };
+        let measured_at = time(holds::MEASURED_AT)?;
+        let started_at = time(holds::STARTED_AT)?;
+        let ended_at = time(holds::ENDED_AT)?;
+        let link = if has(holds::LINK) {
+            let url = cursor.text()?;
+            let label = cursor.text()?;
+            Some(Link::new(url, label).ok()?)
+        } else {
+            None
+        };
+        let samples = if has(holds::SAMPLES) {
+            let count = u32::try_from(cursor.number()?).ok()?;
+            Some((count, cursor.u64()?, cursor.u64()?))
+        } else {
+            None
+        };
+        let sample_values = if has(holds::SAMPLE_VALUES) {
+            let count = cursor.index()?;
+            if count > cursor.0.len() / 8 {
+                return None;
+            }
+            (0..count).map(|_| cursor.u64()).collect::<Option<_>>()?
+        } else {
+            Vec::new()
+        };
+        Some(Self {
+            position,
+            version,
+            reading,
+            measured_at,
+            started_at,
+            ended_at,
+            link,
+            samples,
+            sample_values,
+        })
+    }
+}
+
+/// A derived file as JSON, its readings among the rest, for a test to damage and write back
+/// with [`derived_from_view`]; `None` for bytes that are not one.
+#[cfg(any(test, feature = "testing"))]
+#[must_use]
+pub(crate) fn derived_view(bytes: &[u8]) -> Option<serde_json::Value> {
+    serde_json::to_value(DerivedFile::decode(bytes)?).ok()
+}
+
+/// The bytes of the derived file `view` describes, written whatever it holds, for a test
+/// to see a damaged one read as none; `None` for a view not of its shape.
+#[cfg(any(test, feature = "testing"))]
+#[must_use]
+pub(crate) fn derived_from_view(view: &serde_json::Value) -> Option<Vec<u8>> {
+    let file: DerivedFile = serde_json::from_value(view.clone()).ok()?;
+    Some(file.encode())
+}
+
 /// A figure written as its bits, held to be finite as every saved figure is.
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -733,10 +1048,10 @@ mod tests {
     fn a_derived_file_whose_parts_disagree_is_rebuilt_rather_than_read() {
         let held = held();
         let built_from = vec!["entry e".to_owned()];
-        let written: Value = serde_json::from_slice(&held.to_file(&built_from)).unwrap();
+        let written: Value = super::derived_view(&held.to_file(&built_from)).unwrap();
         let base_ref = held.base.base_ref.clone();
         let read = |file: &Value, from: &[String]| {
-            Held::from_file(&serde_json::to_vec(file).unwrap(), &base_ref, from)
+            Held::from_file(&super::derived_from_view(file).unwrap(), &base_ref, from)
         };
         assert_eq!(read(&written, &built_from), Some(held));
         assert_eq!(read(&written, &[]), None, "behind what is held");

@@ -491,6 +491,17 @@ impl Memory {
         *held = serde_json::to_vec(&value).unwrap();
     }
 
+    /// Change the derived file under `key` through its JSON view, writing it back whole.
+    fn alter_derived(&self, key: &str, change: impl FnOnce(&mut serde_json::Value)) {
+        let mut values = self.0.lock().unwrap();
+        let held = values
+            .get_mut(key)
+            .unwrap_or_else(|| panic!("{key} is held"));
+        let mut view = onebudgetspec_core::testing::derived_view(held).unwrap();
+        change(&mut view);
+        *held = onebudgetspec_core::testing::derived_from_view(&view).unwrap();
+    }
+
     fn value(&self, key: &str) -> Option<Vec<u8>> {
         self.0.lock().unwrap().get(key).cloned()
     }
@@ -1489,7 +1500,7 @@ fn a_stored_listing_summary_or_derived_file_that_reads_but_does_not_hold_togethe
     // A derived file naming one commit twice is rebuilt, asking nothing.
     let derived_key = "v1/derived/owner/repo/main";
     let derived = memory.value(derived_key);
-    memory.alter(derived_key, |derived| {
+    memory.alter_derived(derived_key, |derived| {
         let first = derived["commits"][0].clone();
         derived["commits"].as_array_mut().unwrap().push(first);
     });

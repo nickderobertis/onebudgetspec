@@ -22,7 +22,9 @@ use onebudgetspec_core::history::{
     self, AnalysisSettings, Base, HistoryPack, HistorySetup, PACK_FILE, ROLLING_FILE, RUN_FILE,
     SavedRuns, Unit,
 };
-use onebudgetspec_core::testing::{BudgetScenario, Generated, Scenario};
+use onebudgetspec_core::testing::{
+    BudgetScenario, Generated, Scenario, derived_from_view, derived_view,
+};
 use onebudgetspec_e2e::history::{
     CacheKind, HISTORY, Host, REPOSITORY, RESULTS, Setup, generated, pack_at, pack_lacking,
     save_history, saved_at, unit,
@@ -274,6 +276,12 @@ fn semantic_damages(current: &Value) -> Vec<Value> {
     let commits = current["commits"].as_array().expect("commits").len();
     vec![
         changed(&|file| file["layout"] = json!(2)),
+        changed(&|file| {
+            file["run_urls"]
+                .as_array_mut()
+                .expect("addresses")
+                .push(Value::Null);
+        }),
         changed(&|file| reversed(&mut file["positions"])),
         changed(&|file| file["positions"][0] = json!(commits)),
         changed(&|file| reversed(&mut file["budgets"])),
@@ -367,7 +375,7 @@ fn a_derived_file_missing_damaged_or_behind_is_rebuilt_into_the_same_answer() {
 
     let asked = host.requests().len();
     let path = derived_file(&setup);
-    let current: Value = serde_json::from_slice(&fs::read(&path).expect("read")).expect("JSON");
+    let current: Value = derived_view(&fs::read(&path).expect("read")).expect("a derived file");
     let mut damages = vec![
         None,
         Some(b"{\"layout\": 1, \"built".to_vec()),
@@ -375,7 +383,7 @@ fn a_derived_file_missing_damaged_or_behind_is_rebuilt_into_the_same_answer() {
     ];
     // Whole JSON whose parts disagree, each read as no derived file at all.
     for damage in semantic_damages(&current) {
-        damages.push(Some(serde_json::to_vec(&damage).expect("JSON")));
+        damages.push(Some(derived_from_view(&damage).expect("written")));
     }
     for damage in damages {
         match damage {
@@ -686,7 +694,7 @@ fn a_repository_saving_only_results_loads_with_four_requests() {
     let path = derived_file(&setup);
     fs::remove_file(&path).expect("removed");
     let held = history::held(&store, &unit()).expect("rebuilt");
-    let current: Value = serde_json::from_slice(&fs::read(&path).expect("read")).expect("JSON");
+    let current: Value = derived_view(&fs::read(&path).expect("read")).expect("a derived file");
     assert!(current["pack"].is_null(), "it carries no compact history");
     for (field, value) in [
         ("repository", ""),
@@ -696,10 +704,10 @@ fn a_repository_saving_only_results_loads_with_four_requests() {
     ] {
         let mut damaged = current.clone();
         damaged[field] = json!(value);
-        fs::write(&path, serde_json::to_vec(&damaged).expect("JSON")).expect("written");
+        fs::write(&path, derived_from_view(&damaged).expect("encoded")).expect("written");
         let rebuilt = history::held(&store, &unit()).expect("rebuilt");
         assert_eq!(rebuilt, held, "{field} {value:?}");
-        let written: Value = serde_json::from_slice(&fs::read(&path).expect("read")).expect("JSON");
+        let written: Value = derived_view(&fs::read(&path).expect("read")).expect("a derived file");
         assert_eq!(written, current, "{field} {value:?} is written again");
     }
     assert_eq!(
@@ -871,7 +879,7 @@ fn a_cached_entry_that_cannot_be_read_is_fetched_again_never_an_error() {
     // a length cut short, another magic, a file name that is not UTF-8, a file name cut
     // short, a file's content cut short, a file no entry holds and a file named twice.
     let whole = fs::read(&entry).expect("the entry");
-    let magic = b"onebudgetspec-entry-1\n";
+    let magic = b"onebudgetspec-entry-2\n";
     assert!(whole.starts_with(magic), "an entry opens with its magic");
     let length = |count: u64| count.to_le_bytes().to_vec();
     let mut other_magic = whole.clone();
@@ -912,6 +920,116 @@ fn a_cached_entry_that_cannot_be_read_is_fetched_again_never_an_error() {
         assert_eq!(history::held(&store, &unit()).expect("held"), held);
         assert_eq!(host.count("entry"), asked + 1, "and is held again");
     }
+}
+
+/// The cached entry of `setup` whose key names `part`.
+fn cached_entry(setup: &Setup, part: &str) -> std::path::PathBuf {
+    fs::read_dir(setup.host_cache().join("layout-1").join("values"))
+        .expect("the cache holds values")
+        .flatten()
+        .map(|found| found.path())
+        .find(|path| {
+            let name = path.to_string_lossy();
+            name.contains("entry") && name.contains(part)
+        })
+        .expect("the entry is cached")
+}
+
+/// The entry at `path` with one digit in the middle of its first file changed to another,
+/// its length and that file's JSON kept: damage its frame cannot show. Its first file must be
+/// larger than 128 KiB, so the change is past both ends a fingerprint reads.
+fn damage_middle_digit(path: &Path) {
+    let mut bytes = fs::read(path).expect("the entry");
+    let magic = b"onebudgetspec-entry-2\n".len();
+    let word = |at: usize| u64::from_le_bytes(bytes[at..at + 8].try_into().expect("8 bytes"));
+    let name = usize::try_from(word(magic)).expect("a length");
+    let start = magic + 8 + name + 32 + 8;
+    let length = usize::try_from(word(magic + 8 + name + 32)).expect("a length");
+    assert!(length > 128 * 1024, "the first file is {length} bytes");
+    // A digit after another, so the number stays a number.
+    let at = (start + length / 2..start + length)
+        .find(|at| bytes[*at].is_ascii_digit() && bytes[*at - 1].is_ascii_digit())
+        .expect("a digit inside a number");
+    bytes[at] ^= 1;
+    let file: &[u8] = &bytes[start..start + length];
+    serde_json::from_slice::<Value>(file).expect("still JSON");
+    fs::write(path, bytes).expect("damaged");
+}
+
+/// A compact history damaged in its middle, its length and JSON kept, is never read: a
+/// query answered from a current derived file asks nothing and answers as before, and a
+/// rebuild finds the damage by the file's whole digest and fetches the entry again, once,
+/// into the same answer.
+#[test]
+fn an_entry_damaged_in_its_middle_is_fetched_again_before_its_contents_are_read() {
+    let host = Host::new();
+    // Ten budgets over 150 commits: a compact history larger than 128 KiB.
+    let mut scenario = Scenario::new(71, 150);
+    scenario.repository = REPOSITORY.into();
+    scenario.budgets = (0..10)
+        .map(|budget| BudgetScenario::new(format!("budget-{budget}"), 100.0, 2.0))
+        .collect();
+    let history = scenario.generate();
+    save_history(&host, &history, 149);
+    let setup = Setup::new(&host, CacheKind::Host, "");
+    refresh(&setup, &["--unit", REPOSITORY]).expect_status(0);
+    let store = setup.store(&host);
+    // This process's own build, whose figures parse to the same bits as every rebuild here.
+    fs::remove_file(derived_file(&setup)).expect("removed");
+    let held = history::held(&store, &unit()).expect("held");
+    damage_middle_digit(&cached_entry(&setup, "h0149"));
+    let asked = host.requests().len();
+    assert_eq!(history::held(&store, &unit()).expect("held"), held);
+    assert_eq!(
+        host.requests().len(),
+        asked,
+        "a current derived file reads no entry"
+    );
+    fs::remove_file(derived_file(&setup)).expect("removed");
+    let entries = host.count("entry");
+    assert_eq!(history::held(&store, &unit()).expect("rebuilt"), held);
+    assert_eq!(host.count("entry"), entries + 1, "fetched again once");
+    fs::remove_file(derived_file(&setup)).expect("removed");
+    assert_eq!(history::held(&store, &unit()).expect("rebuilt"), held);
+    assert_eq!(host.count("entry"), entries + 1, "and held whole since");
+}
+
+/// The same damage in a repository that saves only results is found before its 20-commit
+/// file is read, which every read of it does: the entry is fetched again, once, and every
+/// answer is the one before.
+#[test]
+fn a_results_entry_damaged_in_its_middle_is_fetched_again_before_it_is_read() {
+    let host = Host::new();
+    let history = generated(73, 120);
+    let runs: Vec<Value> = history.runs[20..]
+        .iter()
+        .map(|run| serde_json::to_value(run).expect("a run"))
+        .collect();
+    let rolling =
+        json!({"schema_version": 1, "repository": REPOSITORY, "base_ref": "main", "runs": runs});
+    host.save(
+        RESULTS,
+        "r-newest",
+        "main",
+        &history.commit(119).sha,
+        saved_at(&history, 119),
+        &[(ROLLING_FILE, serde_json::to_vec(&rolling).expect("rolling"))],
+    );
+    host.set_commits(&history.base.commits);
+    let setup = Setup::new(&host, CacheKind::Host, "");
+    refresh(&setup, &["--unit", REPOSITORY]).expect_status(0);
+    let store = setup.store(&host);
+    // This process's own build, whose figures parse to the same bits as every rebuild here.
+    fs::remove_file(derived_file(&setup)).expect("removed");
+    let held = history::held(&store, &unit()).expect("held");
+    assert_eq!(held.reach, history::Reach::Limited);
+    damage_middle_digit(&cached_entry(&setup, "r-newest"));
+    let entries = host.count("entry");
+    assert_eq!(history::held(&store, &unit()).expect("held"), held);
+    assert_eq!(host.count("entry"), entries + 1, "fetched again once");
+    fs::remove_file(derived_file(&setup)).expect("removed");
+    assert_eq!(history::held(&store, &unit()).expect("rebuilt"), held);
+    assert_eq!(host.count("entry"), entries + 1, "and held whole since");
 }
 
 #[test]

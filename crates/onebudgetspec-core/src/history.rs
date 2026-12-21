@@ -148,6 +148,8 @@ pub use carried::EarlierLeftOut;
 pub use change::{ChangeQuery, ChangeState, HistoryChange, RemovedBudget, change};
 pub(crate) use change::{Judgement, judge_change};
 pub use derived::{Held, HeldBudget, Measurement, NewestRun};
+#[cfg(any(test, feature = "testing"))]
+pub(crate) use derived::{derived_from_view, derived_view};
 pub use documents::{
     BudgetLeftOut, BudgetLimit, BudgetPoint, BudgetStep, BudgetStretch, ExportedChange,
     HistoryBudget, HistoryIndex, HistoryList, HistoryShifts, HistoryTree, IndexChange,
@@ -662,8 +664,6 @@ pub struct Point {
     pub samples: Option<SampleRange>,
     /// Its result's samples, in the order they were taken; empty when it states none.
     pub sample_values: Vec<f64>,
-    /// Where its run's results are shown, when the run states it.
-    pub run_url: Option<String>,
 }
 
 impl Point {
@@ -951,17 +951,14 @@ pub(in crate::history) fn judge_held<'a>(
         current: current.as_ref(),
         current_error: current_error.as_deref(),
     };
-    let budgets = readings
-        .into_iter()
-        .map(|((file, id), reads)| {
-            judging.budget(
-                file,
-                id,
-                reads,
-                carried.get(&(file.to_owned(), id.to_owned())),
-            )
-        })
-        .collect();
+    let budgets = side_by_side(readings.into_iter().collect(), |((file, id), reads)| {
+        judging.budget(
+            file,
+            id,
+            reads,
+            carried.get(&(file.to_owned(), id.to_owned())),
+        )
+    });
     History {
         reach: held.reach,
         commits: held
@@ -974,6 +971,51 @@ pub(in crate::history) fn judge_held<'a>(
         settings: *held.settings,
         dropped: held.pack.and_then(HistoryPack::dropped),
     }
+}
+
+/// The budgets one thread works out before the others are started: fewer gain nothing from
+/// more threads.
+const BUDGETS_A_THREAD: usize = 64;
+
+/// `work` done on each of `items`, in their order, spread over the threads the host offers:
+/// each budget's history is worked out alone, so the order of the answer never depends on
+/// how many there are.
+pub(in crate::history) fn side_by_side<T: Send, R: Send>(
+    items: Vec<T>,
+    work: impl Fn(T) -> R + Sync,
+) -> Vec<R> {
+    let threads = std::thread::available_parallelism()
+        .map_or(1, std::num::NonZeroUsize::get)
+        .min(items.len().div_ceil(BUDGETS_A_THREAD))
+        .max(1);
+    if threads == 1 {
+        return items.into_iter().map(work).collect();
+    }
+    let size = items.len().div_ceil(threads);
+    let mut chunks: Vec<Vec<T>> = Vec::with_capacity(threads);
+    let mut items = items.into_iter();
+    loop {
+        let chunk: Vec<T> = items.by_ref().take(size).collect();
+        if chunk.is_empty() {
+            break;
+        }
+        chunks.push(chunk);
+    }
+    let work = &work;
+    std::thread::scope(|scope| {
+        let handles: Vec<_> = chunks
+            .into_iter()
+            .map(|chunk| scope.spawn(move || chunk.into_iter().map(work).collect::<Vec<R>>()))
+            .collect();
+        handles
+            .into_iter()
+            .flat_map(|handle| {
+                handle
+                    .join()
+                    .unwrap_or_else(|panicked| std::panic::resume_unwind(panicked))
+            })
+            .collect()
+    })
 }
 
 /// Each budget's reading in every run of `window`, oldest first, each run read once
@@ -993,8 +1035,7 @@ pub(in crate::history) fn readings<'a>(
                     budget,
                     extras: run
                         .budget_extras(&budget.file, &budget.id)
-                        .cloned()
-                        .unwrap_or_default(),
+                        .map_or_else(|| Cow::Owned(BudgetExtras::default()), Cow::Borrowed),
                     taken: index.taken(budget),
                 });
         }
@@ -1215,8 +1256,6 @@ pub(in crate::history) struct Taken {
     pub samples: Option<SampleRange>,
     /// Every sample, in the order the measurement took them.
     pub sample_values: Vec<f64>,
-    /// Where its run's results are shown.
-    pub run_url: Option<String>,
 }
 
 /// One run's results and unavailable budgets by budget, so each is found once.
@@ -1260,7 +1299,6 @@ impl<'a> Index<'a> {
             sample_values: extras
                 .map(|extras| extras.samples.clone())
                 .unwrap_or_default(),
-            run_url: Some(self.run.run.run_url.clone()).filter(|url| !url.is_empty()),
         }
     }
 }
@@ -1278,7 +1316,7 @@ pub(in crate::history) fn sample_range(extras: &crate::measured::Extras) -> Opti
 pub(in crate::history) struct Read<'a> {
     pub position: usize,
     pub budget: &'a ListedBudget,
-    pub extras: BudgetExtras,
+    pub extras: Cow<'a, BudgetExtras>,
     pub taken: Taken,
 }
 
@@ -1437,15 +1475,20 @@ pub(in crate::history) fn stretches(
             };
             gathered.push(Gathering {
                 budget: read.budget.clone(),
-                extras: read.extras.clone(),
-                first: (read.budget.clone(), read.extras.clone()),
+                extras: read.extras.clone().into_owned(),
+                first: (read.budget.clone(), read.extras.clone().into_owned()),
                 began,
                 points: Vec::new(),
             });
         }
         if let Some(stretch) = gathered.last_mut() {
-            stretch.budget.clone_from(read.budget);
-            stretch.extras = read.extras;
+            // The newest declaration of the stretch; most reads repeat the one before.
+            if stretch.budget != *read.budget {
+                stretch.budget.clone_from(read.budget);
+            }
+            if stretch.extras != *read.extras {
+                stretch.extras = read.extras.into_owned();
+            }
             stretch
                 .points
                 .push((read.position, read.taken, read.budget.threshold));
@@ -1569,7 +1612,6 @@ fn gather(base: &Base, stretch: &Gathering, start: Option<f64>) -> Gathered {
             link: taken.link.clone(),
             samples: taken.samples,
             sample_values: taken.sample_values.clone(),
-            run_url: taken.run_url.clone(),
         });
         gathered.positions.push(*position);
         gathered.replayed.push(replayed);

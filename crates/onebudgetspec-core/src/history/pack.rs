@@ -1397,7 +1397,7 @@ impl Model {
         Read {
             position: self.position(run.order),
             budget,
-            extras: extras.clone(),
+            extras: std::borrow::Cow::Borrowed(extras),
             taken: Taken {
                 reading,
                 measured_at: result.and_then(|result| result.measured_at),
@@ -1406,7 +1406,6 @@ impl Model {
                 link: result.and_then(|result| result.link.clone()),
                 samples: sample_range(&extra),
                 sample_values: extra.samples,
-                run_url: Some(run.run_url.clone()).filter(|url| !url.is_empty()),
             },
         }
     }

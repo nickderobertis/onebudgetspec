@@ -971,3 +971,17 @@ impl Provider for Filled {
         Ok(CommitListing::new(Vec::new(), true, Cost::default()))
     }
 }
+
+/// A derived file of the host cache as JSON, its readings among the rest, for a test to
+/// damage and write back with [`derived_from_view`]; `None` for bytes that are not one.
+#[must_use]
+pub fn derived_view(bytes: &[u8]) -> Option<serde_json::Value> {
+    crate::history::derived_view(bytes)
+}
+
+/// The bytes of the derived file `view` describes, written whatever it holds, so a test
+/// can see a damaged one read as none; `None` for a view not of its shape.
+#[must_use]
+pub fn derived_from_view(view: &serde_json::Value) -> Option<Vec<u8>> {
+    crate::history::derived_from_view(view)
+}

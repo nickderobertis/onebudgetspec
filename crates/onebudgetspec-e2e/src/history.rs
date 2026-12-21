@@ -798,3 +798,190 @@ pub fn steady(mut value: Value, windows: bool) -> Value {
     strip(&mut value, windows);
     value
 }
+
+/// The scale workload of `history-query-seconds`: 20 repositories holding 10,000 budgets,
+/// 5,000 of them in one, each repository with 200 measured base commits.
+pub const SCALE_REPOSITORIES: usize = 20;
+/// The budgets of the scale workload's largest repository.
+pub const SCALE_LARGEST: usize = 5_000;
+/// Every budget of the scale workload.
+pub const SCALE_BUDGETS: usize = 10_000;
+/// The measured base commits of each repository of the scale workload.
+pub const SCALE_COMMITS: usize = 200;
+
+/// The repository `index` of the scale workload.
+#[must_use]
+pub fn scale_repository(index: usize) -> String {
+    format!("example.test/scale/repository-{index:02}")
+}
+
+/// Fill the host cache `directory` with the scale workload, as a provider would have, each
+/// repository's compact history and derived file; budgets spread over nested folders, a
+/// share of them moving.
+///
+/// # Panics
+/// When the histories cannot be packed or the directory written.
+pub fn write_scale_cache(directory: &Path) {
+    let others = (SCALE_BUDGETS - SCALE_LARGEST) / (SCALE_REPOSITORIES - 1);
+    std::thread::scope(|scope| {
+        for index in 0..SCALE_REPOSITORIES {
+            scope.spawn(move || {
+                let count = if index == 0 { SCALE_LARGEST } else { others };
+                let mut scenario = Scenario::new(1_000 + u64::try_from(index).unwrap_or(0), SCALE_COMMITS);
+                scenario.repository = scale_repository(index);
+                scenario.budgets = (0..count)
+                    .map(|budget| {
+                        let mut scenario = BudgetScenario::new(
+                            format!("budget-{budget:05}"),
+                            100.0 + real(budget % 17),
+                            1.0 + real(budget % 5),
+                        );
+                        scenario.file = format!(
+                            "area-{:02}/part-{:02}/budgets.yaml",
+                            budget % 23,
+                            budget % 7
+                        );
+                        if budget % 10 == 0 {
+                            scenario.events.push(Event::Shift {
+                                at: 120 + budget % 60,
+                                by: 6.0,
+                            });
+                        }
+                        scenario
+                    })
+                    .collect();
+                scenario
+                    .generate()
+                    .write_cache(directory)
+                    .expect("the scale history is written");
+            });
+        }
+    });
+}
+
+/// The repository of the judged history.
+pub const JUDGED: &str = "example.test/owner/judged";
+/// The commits of the judged history.
+pub const JUDGED_COMMITS: usize = 260;
+
+/// A budget of the judged history whose figure is `shape(at)` at commit `at`, with noise
+/// of deviation `noise` added by a seeded draw.
+fn shaped(id: &str, noise: f64, shape: impl Fn(usize) -> f64) -> BudgetScenario {
+    let mut budget = BudgetScenario::new(id, 100.0, noise);
+    let mut draw = onebudgetspec_core::testing::Random(u64::try_from(id.len()).unwrap_or(1) * 7919);
+    budget.figures = (0..JUDGED_COMMITS)
+        .map(|at| shape(at) + noise * draw.normal())
+        .collect();
+    budget.threshold = 1e6;
+    budget
+}
+
+/// The history the library's own tests judge, as one repository's base branch of
+/// [`JUDGED_COMMITS`] commits: a sudden and a gradual regression, one fixed, one accepted
+/// and one still open since before the newest 200 runs with 12 worsening steps after it; a
+/// budget that changed its unit, its command, its limit and its timeout; one removed, one
+/// renamed and one moved; one that is not commit related; figures whose statistics are not
+/// finite, and a regression past any percentage. Every run states `min_noise_ratio` 3.5.
+#[must_use]
+pub fn judged_history() -> Generated {
+    let mut scenario = Scenario::new(61, JUDGED_COMMITS);
+    scenario.repository = JUDGED.into();
+    let mut sudden = BudgetScenario::new("sudden", 100.0, 2.0);
+    sudden.events.push(Event::Shift { at: 230, by: 8.0 });
+    let mut gradual = BudgetScenario::new("gradual", 100.0, 1.0);
+    gradual.events.push(Event::Gradual {
+        from: 150,
+        commits: 100,
+        by: 12.0,
+    });
+    let mut fixed = BudgetScenario::new("fixed", 100.0, 2.0);
+    fixed.events.push(Event::Shift { at: 200, by: 8.0 });
+    fixed.events.push(Event::Fix { at: 235 });
+    let mut accepted = BudgetScenario::new("accepted", 100.0, 2.0);
+    accepted.threshold = 110.0;
+    accepted.events.push(Event::Shift { at: 210, by: 8.0 });
+    accepted.events.push(Event::Limit {
+        at: 225,
+        threshold: 200.0,
+    });
+    let mut unit = BudgetScenario::new("unit-changed", 100.0, 2.0);
+    unit.events.push(Event::Unit {
+        at: 220,
+        unit: "ms".into(),
+        factor: 1000.0,
+    });
+    let mut command = BudgetScenario::new("command-changed", 100.0, 2.0);
+    command.events.push(Event::Shift { at: 205, by: 8.0 });
+    command.events.push(Event::Command {
+        at: 228,
+        command: vec!["node".into(), "measure-v2.js".into()],
+    });
+    let mut limit = BudgetScenario::new("limit-changed", 100.0, 2.0);
+    limit.events.push(Event::Limit {
+        at: 220,
+        threshold: 150.0,
+    });
+    let mut timeout = BudgetScenario::new("timeout-changed", 100.0, 2.0);
+    timeout.events.push(Event::Timeout {
+        at: 220,
+        seconds: Some(90),
+    });
+    let mut removed = BudgetScenario::new("removed", 100.0, 2.0);
+    removed.events.push(Event::Shift { at: 200, by: 8.0 });
+    removed.events.push(Event::Remove { at: 240 });
+    let mut renamed = BudgetScenario::new("renamed", 100.0, 2.0);
+    renamed.events.push(Event::Rename {
+        at: 240,
+        id: "renamed-now".into(),
+    });
+    let mut moved = BudgetScenario::new("moved", 100.0, 2.0);
+    moved.events.push(Event::Move {
+        at: 240,
+        file: "elsewhere/budgets.yaml".into(),
+    });
+    let mut unrelated = BudgetScenario::new("not-commit-related", 100.0, 2.0);
+    unrelated.commit_related = false;
+    unrelated.events.push(Event::Shift { at: 230, by: 8.0 });
+    unrelated.events.push(Event::Limit {
+        at: 235,
+        threshold: 400.0,
+    });
+    // Open since commit 30, 230 commits ago, worse again every 15 commits from 60.
+    let old = shaped("old", 1.0, |at| {
+        let steps = if at < 60 { 0 } else { (at - 60) / 15 + 1 };
+        let opened = if at < 30 { 0.0 } else { 6.0 };
+        100.0 + opened + 6.0 * real(steps.min(12))
+    });
+    let mut unbounded = BudgetScenario::new("unbounded", 1.0, 0.1);
+    unbounded.threshold = 1e300;
+    unbounded.figures = (0..JUDGED_COMMITS)
+        .map(|at| if at % 2 == 0 { -1.7e308 } else { 1.7e308 })
+        .collect();
+    let mut tiny = BudgetScenario::new("tiny", 1.0, 0.1);
+    tiny.threshold = 1e300;
+    tiny.figures = (0..JUDGED_COMMITS)
+        .map(|at| {
+            if at < 240 {
+                1e-300 * (1.0 + 0.01 * real(at % 3))
+            } else {
+                1e10
+            }
+        })
+        .collect();
+    scenario.budgets = vec![
+        sudden, gradual, fixed, accepted, unit, command, limit, timeout, removed, renamed, moved,
+        unrelated, old, unbounded, tiny,
+    ];
+    let mut generated = scenario.generate();
+    let mut stated = onebudgetspec_core::measured::SavedAnalysis::default();
+    stated.min_noise_ratio = Some(3.5);
+    for run in &mut generated.runs {
+        run.analysis = Some(stated.clone());
+    }
+    generated
+}
+
+/// A count as a float: exact, since every one here is far under 2^32.
+fn real(count: usize) -> f64 {
+    f64::from(u32::try_from(count).unwrap_or(u32::MAX))
+}

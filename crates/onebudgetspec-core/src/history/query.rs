@@ -629,6 +629,8 @@ pub fn list(reader: &Reader<'_>, query: &ListQuery) -> Result<HistoryList, Query
     rows.retain(|row| query.states.is_empty() || query.states.contains(&row.state));
     rows.sort_by(|left, right| compare(query.sort, left, right));
     let (rows, next_cursor) = page(rows, query.limit, query.cursor.as_deref())?;
+    let notes = notes(&loaded);
+    release(loaded);
     Ok(HistoryList {
         schema_version: SCHEMA_VERSION,
         observed_at: Utc::now(),
@@ -637,8 +639,15 @@ pub fn list(reader: &Reader<'_>, query: &ListQuery) -> Result<HistoryList, Query
         totals: all,
         rows,
         next_cursor,
-        notes: notes(&loaded),
+        notes,
     })
+}
+
+/// Free `value` on a thread of its own: a large history takes a while to free, and the
+/// answer is ready before it is. A process that ends meanwhile ends that thread with it.
+fn release<T: Send + 'static>(value: T) {
+    // A thread that cannot be started frees it here instead, as the closure is dropped.
+    let _ = std::thread::Builder::new().spawn(move || drop(value));
 }
 
 /// One level of a repository's folders and budgets files: those directly under the filter's
@@ -697,12 +706,14 @@ pub fn tree(reader: &Reader<'_>, query: &TreeQuery) -> Result<HistoryTree, Query
             }
         })
         .collect();
+    let analysis = loaded.analysis.clone();
+    release(loaded);
     Ok(HistoryTree {
         schema_version: SCHEMA_VERSION,
         unit: unit.repository.clone(),
         path,
         window,
-        analysis: loaded.analysis.clone(),
+        analysis,
         totals: totals(&kept),
         children,
     })
@@ -760,7 +771,9 @@ pub fn budget(reader: &Reader<'_>, query: &BudgetQuery) -> Result<HistoryBudget,
         &query.id,
         query.file.as_deref(),
     )?;
-    Ok(budget_document(&loaded, found, &window))
+    let document = budget_document(&loaded, found, &window);
+    release(loaded);
+    Ok(document)
 }
 
 fn budget_document(loaded: &Loaded, budget: &BudgetHistory, window: &Window) -> HistoryBudget {
@@ -783,7 +796,7 @@ fn budget_document(loaded: &Loaded, budget: &BudgetHistory, window: &Window) -> 
     let mut steps = Vec::new();
     let mut points = Vec::new();
     for (index, stretch) in budget.stretches.iter().enumerate() {
-        points.extend(points_of(stretch, index, steps.len(), window));
+        points.extend(points_of(&loaded.held, stretch, index, steps.len(), window));
         steps.extend(stretch.steps.iter().map(|step| BudgetStep {
             first: step.first.clone(),
             last: step.last.clone(),
@@ -837,6 +850,7 @@ fn budget_document(loaded: &Loaded, budget: &BudgetHistory, window: &Window) -> 
 /// The points of `stretch`, the `index`th, with a value inside `window`; its steps begin at
 /// `first_step` in the document's.
 fn points_of(
+    held: &Held,
     stretch: &Stretch,
     index: usize,
     first_step: usize,
@@ -856,7 +870,7 @@ fn points_of(
                 high: point.samples.map(|range| range.high),
                 measured_at: point.at(),
                 replayed: matches!(point.reading, super::Reading::Value { replayed: true, .. }),
-                run_url: point.run_url.clone(),
+                run_url: held.run_url(&point.commit.sha).map(str::to_owned),
                 link: point.link.clone().or_else(|| stretch.link.clone()),
                 limit: Some(point.limit),
                 step: point.step.map(|step| first_step + step),
@@ -1073,16 +1087,18 @@ pub fn shifts(reader: &Reader<'_>, query: &ShiftsQuery) -> Result<HistoryShifts,
         .flat_map(|loaded| shifts_of(loaded, &window))
         .collect();
     rank_shifts(&mut shifts);
+    let units = loaded
+        .iter()
+        .map(|loaded| ShiftsUnit {
+            unit: loaded.unit.repository.clone(),
+            analysis: loaded.analysis.clone(),
+        })
+        .collect();
+    release(loaded);
     Ok(HistoryShifts {
         schema_version: SCHEMA_VERSION,
         window,
-        units: loaded
-            .iter()
-            .map(|loaded| ShiftsUnit {
-                unit: loaded.unit.repository.clone(),
-                analysis: loaded.analysis.clone(),
-            })
-            .collect(),
+        units,
         shifts,
     })
 }
