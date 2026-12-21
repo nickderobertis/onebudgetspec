@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.3](https://github.com/nickderobertis/onebudgetspec/compare/v0.3.2...v0.3.3) - 2026-12-21
+
+### Added
+
+- query budget history, baseline steps, ranked changes and suspected commits, with optional samples ([#108](https://github.com/nickderobertis/onebudgetspec/pull/108))
+- read saved results through a provider and share one cache per host ([#107](https://github.com/nickderobertis/onebudgetspec/pull/107))
+- judge a pull request's budgets against their whole history ([#106](https://github.com/nickderobertis/onebudgetspec/pull/106))
+
 ## [0.3.1](https://github.com/nickderobertis/onebudgetspec/compare/v0.3.0...v0.3.1) - 2026-12-21
 
 ### Added
