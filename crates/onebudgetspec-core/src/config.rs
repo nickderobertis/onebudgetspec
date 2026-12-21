@@ -610,7 +610,7 @@ pub fn resolve(sources: &Sources) -> Result<Configuration, ConfigError> {
             noise_floor_percent: number(Key::NoiseFloorPercent, defaults.noise_floor_percent),
         },
         saved,
-        history: setup::setup(stated.sources.into_iter().map(|(_, value, _)| value)),
+        history: setup::setup(stated.sources.into_iter().map(|(value, _)| value)),
     })
 }
 
@@ -619,7 +619,8 @@ pub fn resolve(sources: &Sources) -> Result<Configuration, ConfigError> {
 #[derive(Default)]
 struct StatedKeys {
     analysis: Vec<(Key, Stated, Origin)>,
-    sources: Vec<(String, setup::Stated, Origin)>,
+    /// Each source key's value, which names its own key.
+    sources: Vec<(setup::Stated, Origin)>,
 }
 
 fn stated_by_flags(sources: &Sources, stated: &mut StatedKeys) -> Result<(), ConfigError> {
@@ -748,9 +749,13 @@ fn stated_by_files(
                 stated.analysis.push((key, value, origin));
             }
         }
-        for (key, value, origin) in own.sources {
-            if !stated.sources.iter().any(|(stated, _, _)| *stated == key) {
-                stated.sources.push((key, value, origin));
+        for (value, origin) in own.sources {
+            if !stated
+                .sources
+                .iter()
+                .any(|(stated, _)| stated.key() == value.key())
+            {
+                stated.sources.push((value, origin));
             }
         }
     }
@@ -888,8 +893,8 @@ fn collect(
         }
         [key] if setup::KEYS.contains(&key.as_str()) => {
             let checked = setup::check(key, value).map_err(refuse)?;
-            if !stated.sources.iter().any(|(stated, _, _)| stated == key) {
-                stated.sources.push((key.clone(), checked, origin.clone()));
+            if !stated.sources.iter().any(|(stated, _)| stated.key() == key) {
+                stated.sources.push((checked, origin.clone()));
             }
             Ok(())
         }

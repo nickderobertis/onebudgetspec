@@ -26,7 +26,7 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use super::cache::{CLAIM_SECONDS, Cache, CacheError, ClaimState, HostCache, ProgramCache};
+use super::cache::{CLAIM_SECONDS, Cache, CacheError, ClaimState, HostCache, Mark, ProgramCache};
 use super::derived::Held;
 use super::provider::{
     CommitsQuery, Cost, EntriesQuery, ListedCommit, ListedEntry, ProgramProvider, Provider,
@@ -597,7 +597,7 @@ impl Reader<'_> {
         });
         if let Some(claim) = claim {
             // A release that fails leaves the claim to run out.
-            let _ = self.cache().release(&key, claim.as_str());
+            let _ = self.cache().release(&key, &claim);
         }
         outcome
     }
@@ -1116,7 +1116,7 @@ impl Reader<'_> {
                 return Ok(found);
             }
             let claim = match self.cache().claim(key, CLAIM_SECONDS, None) {
-                Ok(ClaimState::Granted { claim }) => Some(claim.as_str().to_owned()),
+                Ok(ClaimState::Granted { claim }) => Some(claim),
                 Ok(ClaimState::Held) => {
                     if !said {
                         (self.store.notice)(&format!(
@@ -1134,7 +1134,7 @@ impl Reader<'_> {
             let Some(fetch) = fetch.take() else {
                 return Err(HistoryError::new(format!("{what} was fetched twice")));
             };
-            let outcome = self.fetch_holding(key, claim.as_deref(), &have, fetch);
+            let outcome = self.fetch_holding(key, claim.as_ref(), &have, fetch);
             if let Some(claim) = &claim {
                 // A release that fails leaves the claim to run out.
                 let _ = self.cache().release(key, claim);
@@ -1146,7 +1146,7 @@ impl Reader<'_> {
     fn fetch_holding<T>(
         &self,
         key: &str,
-        claim: Option<&str>,
+        claim: Option<&Mark>,
         have: &impl Fn(Option<&[u8]>) -> Option<T>,
         fetch: impl FnOnce(Option<&[u8]>) -> Result<(Vec<u8>, T), HistoryError>,
     ) -> Result<T, HistoryError> {
@@ -1165,7 +1165,7 @@ impl Reader<'_> {
     }
 
     /// Run `work`, renewing the claim `claim` on `key` every [`RENEW_EVERY`] until it ends.
-    fn renewing<R>(&self, key: &str, claim: &str, work: impl FnOnce() -> R) -> R {
+    fn renewing<R>(&self, key: &str, claim: &Mark, work: impl FnOnce() -> R) -> R {
         let (stop, stopped) = mpsc::channel::<()>();
         let cache = self.cache();
         std::thread::scope(|scope| {

@@ -202,6 +202,17 @@ pub(crate) enum Stated {
     Cache(CacheChoice),
 }
 
+impl Stated {
+    /// The top-level key this value is stated for, one of [`KEYS`].
+    pub(crate) const fn key(&self) -> &'static str {
+        match self {
+            Self::Repositories(_) => "repositories",
+            Self::Provider(_) => "provider",
+            Self::Cache(_) => "cache",
+        }
+    }
+}
+
 /// Check `value`, stated for the top-level key `key`; why it is refused otherwise.
 pub(crate) fn check(key: &str, value: Value) -> Result<Stated, String> {
     let non_empty = |text: &str| !text.trim().is_empty();

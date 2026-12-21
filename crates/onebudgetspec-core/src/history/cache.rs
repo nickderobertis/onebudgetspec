@@ -114,7 +114,7 @@ pub trait Cache: Send + Sync {
         &self,
         key: &str,
         seconds: u64,
-        claim: Option<&str>,
+        claim: Option<&Mark>,
     ) -> Result<ClaimState, CacheError> {
         let _ = (key, seconds, claim);
         Ok(ClaimState::Unsupported)
@@ -124,7 +124,7 @@ pub trait Cache: Send + Sync {
     ///
     /// # Errors
     /// When the cache cannot be asked; the claim then runs out on its own.
-    fn release(&self, key: &str, claim: &str) -> Result<(), CacheError> {
+    fn release(&self, key: &str, claim: &Mark) -> Result<(), CacheError> {
         let _ = (key, claim);
         Ok(())
     }
@@ -287,18 +287,18 @@ impl Cache for HostCache {
         &self,
         key: &str,
         seconds: u64,
-        claim: Option<&str>,
+        claim: Option<&Mark>,
     ) -> Result<ClaimState, CacheError> {
         let (lock_path, stamp_path) = self.claim_paths(key);
         if let Some(claim) = claim {
             // A renewal: kept only while the stamp is still this holder's.
-            let ours = Self::stamp(&stamp_path).is_some_and(|stamp| stamp.claim == claim);
+            let ours = Self::stamp(&stamp_path).is_some_and(|stamp| stamp.claim == claim.as_str());
             if !ours {
                 return Ok(ClaimState::Held);
             }
-            self.write_stamp(&stamp_path, claim, seconds)?;
+            self.write_stamp(&stamp_path, claim.as_str(), seconds)?;
             return Ok(ClaimState::Granted {
-                claim: Mark(claim.to_owned()),
+                claim: claim.clone(),
             });
         }
         if let Some(parent) = lock_path.parent() {
@@ -328,14 +328,14 @@ impl Cache for HostCache {
         Ok(ClaimState::Granted { claim: Mark(claim) })
     }
 
-    fn release(&self, key: &str, claim: &str) -> Result<(), CacheError> {
+    fn release(&self, key: &str, claim: &Mark) -> Result<(), CacheError> {
         let (_, stamp_path) = self.claim_paths(key);
-        if Self::stamp(&stamp_path).is_some_and(|stamp| stamp.claim == claim) {
+        if Self::stamp(&stamp_path).is_some_and(|stamp| stamp.claim == claim.as_str()) {
             // Gone already is released all the same.
             let _ = fs::remove_file(&stamp_path);
         }
         // Closing the file ends its lock.
-        self.held().remove(claim);
+        self.held().remove(claim.as_str());
         Ok(())
     }
 }
@@ -521,11 +521,11 @@ impl Cache for ProgramCache {
         &self,
         key: &str,
         seconds: u64,
-        claim: Option<&str>,
+        claim: Option<&Mark>,
     ) -> Result<ClaimState, CacheError> {
         let mut request = json!({"op": "claim", "key": key, "seconds": seconds});
         if let Some(claim) = claim {
-            request["claim"] = json!(claim);
+            request["claim"] = json!(claim.as_str());
         }
         let answer: ClaimAnswer = serde_json::from_value(self.ask(&request)?).map_err(|error| {
             CacheError::new(format!(
@@ -547,8 +547,8 @@ impl Cache for ProgramCache {
         })
     }
 
-    fn release(&self, key: &str, claim: &str) -> Result<(), CacheError> {
-        self.ask(&json!({"op": "release", "key": key, "claim": claim}))
+    fn release(&self, key: &str, claim: &Mark) -> Result<(), CacheError> {
+        self.ask(&json!({"op": "release", "key": key, "claim": claim.as_str()}))
             .map(|_| ())
     }
 }

@@ -292,10 +292,10 @@ fn a_cache_program_s_every_malformed_answer_is_refused_by_name() {
         .unwrap(),
     );
     assert_eq!(
-        cache.claim("k", 15, Some("mine")).unwrap(),
+        cache.claim("k", 15, Some(&mark("mine"))).unwrap(),
         ClaimState::Unsupported
     );
-    assert_eq!(cache.release("k", "mine"), Ok(()));
+    assert_eq!(cache.release("k", &mark("mine")), Ok(()));
     assert_eq!(cache.command().arguments().len(), 1);
 }
 
@@ -327,14 +327,14 @@ fn the_host_cache_s_directory_follows_the_environment() {
     assert_eq!(cache.directory(), dir.path());
     // A renewal of a claim the asker does not hold is not granted.
     assert_eq!(
-        cache.claim("k", 15, Some("not-mine")).unwrap(),
+        cache.claim("k", 15, Some(&mark("not-mine"))).unwrap(),
         ClaimState::Held
     );
     let ClaimState::Granted { claim } = cache.claim("k", 15, None).unwrap() else {
         panic!("granted")
     };
     assert_eq!(cache.claim("k", 15, None).unwrap(), ClaimState::Held);
-    cache.release("k", claim.as_str()).unwrap();
+    cache.release("k", &claim).unwrap();
     assert!(matches!(
         cache.claim("k", 0, None).unwrap(),
         ClaimState::Granted { .. }
@@ -706,7 +706,7 @@ impl Cache for Unrenewable {
         self.values.put(key, value)
     }
 
-    fn claim(&self, _: &str, _: u64, claim: Option<&str>) -> Result<ClaimState, CacheError> {
+    fn claim(&self, _: &str, _: u64, claim: Option<&Mark>) -> Result<ClaimState, CacheError> {
         if claim.is_some() {
             *self.renewals.lock().unwrap() += 1;
             return Err(CacheError::new("the cache is gone"));
@@ -823,7 +823,7 @@ fn a_host_claim_whose_live_holder_stopped_renewing_is_taken_once_it_runs_out() {
     };
     assert_ne!(taken, lost);
     assert_eq!(
-        hung.claim("k", 15, Some(lost.as_str())).unwrap(),
+        hung.claim("k", 15, Some(&lost)).unwrap(),
         ClaimState::Held,
         "its renewal is refused"
     );
@@ -831,8 +831,8 @@ fn a_host_claim_whose_live_holder_stopped_renewing_is_taken_once_it_runs_out() {
         HostCache::new(dir.path()).claim("k", 15, None).unwrap(),
         ClaimState::Held
     );
-    waiting.release("k", taken.as_str()).unwrap();
-    hung.release("k", lost.as_str()).unwrap();
+    waiting.release("k", &taken).unwrap();
+    hung.release("k", &lost).unwrap();
     assert!(Mark::new("").is_none());
     assert!(matches!(
         waiting.claim("k", 15, None).unwrap(),
@@ -1194,7 +1194,7 @@ fn a_commit_listing_cut_short_is_asked_again_from_where_the_last_whole_one_ended
 }
 
 #[test]
-fn a_damaged_listing_summary_list_of_commits_or_of_changes_is_recovered_without_downloading() {
+fn a_damaged_listing_summary_or_list_of_changes_is_recovered_without_downloading() {
     let mut scenario = Scenario::new(31, 6);
     scenario.budgets.push(BudgetScenario::new("b", 5.0, 1.0));
     let generated = scenario.generate();
@@ -1307,13 +1307,13 @@ impl Cache for Unwritable {
         Err(CacheError::new("the disk is full"))
     }
 
-    fn claim(&self, _: &str, _: u64, _: Option<&str>) -> Result<ClaimState, CacheError> {
+    fn claim(&self, _: &str, _: u64, _: Option<&Mark>) -> Result<ClaimState, CacheError> {
         Ok(ClaimState::Granted {
             claim: Mark::new("mine").unwrap(),
         })
     }
 
-    fn release(&self, _: &str, _: &str) -> Result<(), CacheError> {
+    fn release(&self, _: &str, _: &Mark) -> Result<(), CacheError> {
         *self.releases.lock().unwrap() += 1;
         Ok(())
     }
@@ -1332,4 +1332,9 @@ fn an_answer_the_cache_cannot_keep_is_an_error_and_its_claim_is_released() {
         1,
         "the listing's claim is given up"
     );
+}
+
+/// The mark `text`, which is never empty here.
+fn mark(text: &str) -> Mark {
+    Mark::new(text).unwrap()
 }
