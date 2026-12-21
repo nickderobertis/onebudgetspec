@@ -133,6 +133,9 @@ pub(super) struct CarriedStep {
     pub accepted: Option<CarriedLimit>,
     /// The move into it, when a step came before it.
     pub into: Option<MoveIn>,
+    /// For the step the oldest run held one by one falls in, how its measurements lie along
+    /// their order, so that a line is fitted over them too.
+    pub line: Option<f64>,
 }
 
 /// The move into a carried step.

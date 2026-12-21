@@ -3,8 +3,8 @@
 //!
 //! Every index here is into the distinct measurements, replays already removed. A split may
 //! resume inside a step whose earlier measurements a compact history keeps only as a
-//! [`Block`]: they are the first indexes, counted in every mean and deviation, but no split
-//! falls among them and no line is fitted over them. Values are scaled by a power of two
+//! [`Block`]: they are the first indexes, counted in every mean and deviation, and in a line
+//! where the block states how they lie along their order, but no split falls among them. Values are scaled by a power of two
 //! first, so that sums of squares of figures near the largest finite number stay finite;
 //! scaling by a power of two is exact, and every rule here is the same at any scale.
 
@@ -20,13 +20,15 @@ use super::{
 pub(super) const NOT_FINITE: &str =
     "the measurements' mean, deviation or change exceeds the largest finite number";
 
-/// Distinct measurements a compact history no longer holds one by one: how many, their mean
-/// and the deviation of them around it.
+/// Distinct measurements a compact history no longer holds one by one: how many, their mean,
+/// the deviation of them around it, and, where it states it, how they lie along their order:
+/// the sum of each one's distance from their middle index times its distance from their mean.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) struct Block {
     pub count: usize,
     pub mean: f64,
     pub sd: f64,
+    pub line: Option<f64>,
 }
 
 impl Block {
@@ -35,6 +37,12 @@ impl Block {
         let count = values.len();
         let mean = values.iter().sum::<f64>() / real(count.max(1));
         let around: f64 = values.iter().map(|value| (value - mean).powi(2)).sum();
+        let middle = real(count.saturating_sub(1)) / 2.0;
+        let line = values
+            .iter()
+            .enumerate()
+            .map(|(index, value)| (real(index) - middle) * (value - mean))
+            .sum();
         Self {
             count,
             mean,
@@ -43,10 +51,11 @@ impl Block {
             } else {
                 0.0
             },
+            line: Some(line),
         }
     }
 
-    /// These measurements and `later` together, by their counts, means and deviations.
+    /// These measurements and `later`, the ones after them, together.
     pub(super) fn join(self, later: Self) -> Self {
         if self.count == 0 {
             return later;
@@ -61,6 +70,14 @@ impl Block {
         let squares = self.sd.powi(2) * (left - 1.0)
             + later.sd.powi(2) * (right - 1.0)
             + (later.mean - self.mean).powi(2) * left * right / whole;
+        // Each part's own sum, and each part's middle and mean against the whole's.
+        let middle = (whole - 1.0) / 2.0;
+        let (first, second) = ((left - 1.0) / 2.0, left + (right - 1.0) / 2.0);
+        let line = self.line.zip(later.line).map(|(one, other)| {
+            one + other
+                + left * (first - middle) * (self.mean - mean)
+                + right * (second - middle) * (later.mean - mean)
+        });
         Self {
             count,
             mean,
@@ -69,6 +86,7 @@ impl Block {
             } else {
                 0.0
             },
+            line,
         }
     }
 }
@@ -151,6 +169,7 @@ pub(super) fn segment(
         block.map(|block| Block {
             mean: block.mean / scale,
             sd: block.sd / scale,
+            line: block.line.map(|line| line / scale),
             ..block
         }),
         &scaled,
@@ -158,6 +177,11 @@ pub(super) fn segment(
     let rules = Rules {
         values: &scaled,
         held_from,
+        line_from: if block.is_some_and(|block| block.line.is_some()) {
+            0
+        } else {
+            held_from
+        },
         sums: &sums,
         settings,
     };
@@ -171,7 +195,8 @@ pub(super) fn segment(
             bounds.push(at);
             start = at;
         } else if let Some((first, size, deviation)) = rules.gradual(start, end) {
-            let at = end - (end - first) / 3;
+            // A move whose line reaches into a block begins its new step after the block.
+            let at = (end - (end - first) / 3).max(held_from);
             let found = Move::Gradual {
                 step: bounds.len(),
                 first,
@@ -325,6 +350,9 @@ struct Rules<'a> {
     /// The measurements held one by one, from index `held_from` on.
     values: &'a [f64],
     held_from: usize,
+    /// The first index a line may be fitted from: 0, or `held_from` where a block does not
+    /// state how its measurements lie along their order.
+    line_from: usize,
     sums: &'a Sums,
     settings: &'a AnalysisSettings,
 }
@@ -402,10 +430,9 @@ impl Rules<'_> {
     }
 
     /// Where a gradual move over `from..to` begins, its size and the deviation around its
-    /// line, when the gradual-move rule finds one. The line is fitted to measurements held one
-    /// by one only.
+    /// line, when the gradual-move rule finds one.
     fn gradual(&self, from: usize, to: usize) -> Option<(usize, Size, f64)> {
-        let from = from.max(self.held_from);
+        let from = from.max(self.line_from);
         let count = to.saturating_sub(from);
         if count < GRADUAL_MIN_MEASUREMENTS {
             return None;
@@ -468,9 +495,10 @@ impl Sums {
         let (mut a, mut b, mut c) = (0.0, 0.0, 0.0);
         let held_from = block.map_or(0, |block| block.count);
         if let Some(block) = block {
-            // Centred on its own mean, a block adds nothing to the sum and its spread to the
-            // squares; no line reaches over it, so it adds nothing to the weighted sum.
+            // Centred on its own mean, a block adds nothing to the sum, its spread to the
+            // squares and how it lies along its order to the weighted sum.
             b += block.sd * block.sd * real(block.count.saturating_sub(1));
+            c += block.line.unwrap_or(0.0);
             sum.push(a);
             square.push(b);
             weighted.push(c);

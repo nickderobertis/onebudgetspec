@@ -499,3 +499,53 @@ fn each_stage_of_leaving_out_is_reached_in_turn_and_stops_as_soon_as_the_file_fi
     assert_eq!(shown.state, BudgetState::Learning);
     assert_eq!(shown.reason.as_deref(), Some("earlier history left out for size"));
 }
+
+/// Each step of a budget's newest stretch: its first and last commit and its measurements.
+fn step_places(budget: &BudgetHistory) -> Vec<(String, String, u32)> {
+    budget
+        .newest()
+        .unwrap()
+        .steps
+        .iter()
+        .map(|step| {
+            (
+                step.first.as_ref().unwrap().summary.clone(),
+                step.last.as_ref().unwrap().summary.clone(),
+                step.measurements,
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn a_gradual_move_across_the_oldest_run_held_is_carried_alike_built_one_run_at_a_time_or_at_once() {
+    // Steady, then a slow worsening over 40 commits that the window's edge passes through
+    // one run at a time, then steady again.
+    let mut scenario = Scenario::new(41, 330);
+    scenario.budgets.push(shaped("creeping", 330, |at| match at {
+        0..30 => 100.0,
+        30..70 => 100.0 + 6.0 * real(at - 30) / 40.0,
+        _ => 106.0,
+    }));
+    let generated = scenario.generate();
+    let one_by_one = packed(&generated, 1);
+    let at_once = pack_append(None, &generated.runs, &oldest_first(&generated))
+        .unwrap()
+        .history;
+    let settings = AnalysisSettings::default();
+    let oracle = analyse_every_run(&generated.base, &generated.saved(), &settings);
+    let truth = step_places(&oracle.budgets[0]);
+    assert!(
+        oracle.budgets[0].newest().unwrap().changes.iter().any(|found| found.change.kind
+            == onebudgetspec_core::history::ChangeKind::Gradual),
+        "{truth:?}"
+    );
+    for file in [&one_by_one, &at_once] {
+        let history = analyse(&generated.base, &from_file(file), None, &settings);
+        assert_eq!(step_places(&history.budgets[0]), truth);
+        assert_same_judgement(&history.budgets[0], &oracle.budgets[0]);
+        for (step, other) in history.budgets[0].newest().unwrap().steps.iter().zip(&oracle.budgets[0].newest().unwrap().steps) {
+            assert!(same(step.mean, other.mean) && same(step.sd, other.sd), "{step:?} {other:?}");
+        }
+    }
+}

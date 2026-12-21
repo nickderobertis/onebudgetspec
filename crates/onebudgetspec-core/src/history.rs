@@ -1631,6 +1631,7 @@ fn finish(ctx: &Context<'_>, source: Source<'_>) -> Worked {
         count: step.measurements as usize,
         mean: step.mean,
         sd: step.sd,
+        line: step.line,
     });
     let held_from = block.map_or(0, |block| block.count);
     let mut gathered = gathering.as_ref().map_or_else(
@@ -1889,17 +1890,17 @@ fn finish(ctx: &Context<'_>, source: Source<'_>) -> Worked {
         {
             deviations[offset + step] = Some(*deviation);
         }
-        let found = suspected(
-            &timing,
-            &worked.stretch,
-            &steps,
-            &distinct,
+        let placed = Placed {
+            timing: &timing,
+            stretch: &worked.stretch,
+            steps: &steps,
+            distinct: &distinct,
+            block: block_step,
             held_from,
             offset,
-            &segments.steps,
-            found,
-        );
-        moves.push((found, true));
+            segments: &segments.steps,
+        };
+        moves.push((placed.suspected(found), true));
     }
     let boundaries: Vec<(DateTime<Utc>, Suspects)> = (0..steps.len())
         .map(|index| {
@@ -2033,71 +2034,84 @@ impl Timing<'_> {
     }
 }
 
-/// A substantial move found among the held measurements as a change, with the commits
-/// suspected of it. Its indexes count the block's `held_from` measurements first, and its
-/// step is `offset` past the steps carried whole.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "each is one part of the stretch the move is placed in; a struct of them would be built for this one call"
-)]
-fn suspected(
-    timing: &Timing<'_>,
-    stretch: &Stretch,
-    steps: &[Step],
-    distinct: &[Distinct],
+/// Where a stretch's moves found among its held measurements are placed: its steps, its
+/// distinct measurements after the `held_from` a carried step begins with, and the steps
+/// carried whole before them.
+struct Placed<'a> {
+    timing: &'a Timing<'a>,
+    stretch: &'a Stretch,
+    steps: &'a [Step],
+    distinct: &'a [Distinct],
+    block: Option<&'a CarriedStep>,
     held_from: usize,
     offset: usize,
-    segments: &[steps::Segment],
-    found: &steps::Move,
-) -> Found {
-    let held = |index: usize| &distinct[index - held_from];
-    let commit_of = |index: usize| stretch.points[held(index).point].commit.clone();
-    let (change, begins, suspects, step) = match *found {
-        steps::Move::Gradual {
-            step,
-            first,
-            last,
-            size,
-            ..
-        } => {
-            let at = held(first).at;
-            let first_commit = commit_of(first);
-            let begins = if timing.commit_related {
-                first_commit.committed_at
-            } else {
-                at
-            };
-            (
-                change(size, ChangeKind::Gradual, at, false),
-                begins,
-                Suspects {
-                    commits: Vec::new(),
-                    total: 0,
-                    span: Some(Span {
-                        first: first_commit,
-                        last: commit_of(last),
-                    }),
-                },
-                step,
-            )
+    segments: &'a [steps::Segment],
+}
+
+impl Placed<'_> {
+    /// The commit and time of distinct measurement `index`, counted after the block's.
+    fn measurement(&self, index: usize) -> (Commit, DateTime<Utc>) {
+        match self.block {
+            Some(block) if index < self.held_from => (block.first.clone(), block.from),
+            _ => {
+                let distinct = &self.distinct[index - self.held_from];
+                (
+                    self.stretch.points[distinct.point].commit.clone(),
+                    distinct.at,
+                )
+            }
         }
-        steps::Move::Shift { step, size } => {
-            let first = segments[step].from;
-            let (begins, suspects) = timing.boundary(stretch, held(first).point);
-            let from_zero = steps[offset + step - 1].noise == Noise::Zero;
-            (
-                change(size, ChangeKind::Shift, held(first).at, from_zero),
-                begins,
-                suspects,
+    }
+
+    /// A substantial move as a change, with the commits suspected of it.
+    fn suspected(&self, found: &steps::Move) -> Found {
+        let (change, begins, suspects, step) = match *found {
+            steps::Move::Gradual {
                 step,
-            )
+                first,
+                last,
+                size,
+                ..
+            } => {
+                let (first_commit, at) = self.measurement(first);
+                let begins = if self.timing.commit_related {
+                    first_commit.committed_at
+                } else {
+                    at
+                };
+                (
+                    change(size, ChangeKind::Gradual, at, false),
+                    begins,
+                    Suspects {
+                        commits: Vec::new(),
+                        total: 0,
+                        span: Some(Span {
+                            first: first_commit,
+                            last: self.measurement(last).0,
+                        }),
+                    },
+                    step,
+                )
+            }
+            steps::Move::Shift { step, size } => {
+                // A split never falls among a block's measurements.
+                let first = &self.distinct[self.segments[step].from - self.held_from];
+                let (begins, suspects) = self.timing.boundary(self.stretch, first.point);
+                let from_zero = self.steps[self.offset + step - 1].noise == Noise::Zero;
+                (
+                    change(size, ChangeKind::Shift, first.at, from_zero),
+                    begins,
+                    suspects,
+                    step,
+                )
+            }
+        };
+        Found {
+            change,
+            begins,
+            suspects,
+            step: self.offset + step,
         }
-    };
-    Found {
-        change,
-        begins,
-        suspects,
-        step: offset + step,
     }
 }
 

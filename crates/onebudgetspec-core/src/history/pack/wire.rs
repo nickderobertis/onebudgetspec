@@ -258,7 +258,7 @@ pub(crate) struct CarriedWire {
 
 array_wire! {
     /// An older step: a summary of its measurements and no verdict.
-    StepWire = "[first, last, from, to, mean, sd, measurements, gradual, limit, accepted?, suspects?]: `first` and `last` indexes into `earlier`, `from` and `to` times of measurement, `sd` the deviation of its measurements, `gradual` null for a step found as a shift else `[amount, sd]` of the line that led into it, `limit` the limit in force when it began, `accepted` the first loosening during it that put its level within the limit, `suspects` the move into it" {
+    StepWire = "[first, last, from, to, mean, sd, measurements, gradual, limit, accepted?, suspects?, line?]: `first` and `last` indexes into `earlier`, `from` and `to` times of measurement, `sd` the deviation of its measurements, `gradual` null for a step found as a shift else `[amount, sd]` of the line that led into it, `limit` the limit in force when it began, `accepted` the first loosening during it that put its level within the limit, `suspects` the move into it, `line` only on the step the oldest run falls in, the sum over its measurements of (index - mean index) * (value - mean)" {
         first: usize,
         last: usize,
         from: DateTime<Utc>,
@@ -269,7 +269,8 @@ array_wire! {
         gradual: Option<[f64; 2]>,
         limit: f64;
         accepted: LimitWire,
-        suspects: MoveWire
+        suspects: MoveWire,
+        line: f64
     }
 }
 
@@ -315,7 +316,8 @@ pub(crate) struct MoveWire {
     pub commits: Vec<usize>,
     /// When it began.
     pub begins: DateTime<Utc>,
-    /// For a gradual move, its first and last commit: indexes into `earlier`.
+    /// For a gradual move, its first and last commit: indexes into `earlier`, the last one
+    /// counted on into `commits` past `earlier`'s end where the move's line ends there.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub span: Option<[usize; 2]>,
     /// For a gradual move, the time of the first measurement its line was fitted to.

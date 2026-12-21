@@ -508,7 +508,9 @@ fn validate(wire: &PackWire) -> Result<(), String> {
                 && step.accepted.as_ref().is_none_or(limit_ok)
                 && step.suspects.as_ref().is_none_or(|into| {
                     into.commits.iter().all(|c| *c < earlier)
-                        && into.span.is_none_or(|[first, last]| first < earlier && last < earlier)
+                        && into.span.is_none_or(|[first, last]| {
+                            first < earlier && last < earlier + wire.commits.len()
+                        })
                         && into.claimed.is_none_or(f64::is_finite)
                 })
         });
@@ -544,7 +546,13 @@ fn decode(
     wire: &PackWire,
     order: &dyn Fn(usize) -> usize,
 ) -> BTreeMap<(String, String), CarriedBudget> {
-    let commit = |index: usize| commit_of(&wire.earlier[index]);
+    // An index past `earlier` names one of `commits`: a gradual move's line can end there.
+    let commit = |index: usize| {
+        wire.earlier.get(index).map_or_else(
+            || commit_of(&wire.commits[index - wire.earlier.len()]),
+            commit_of,
+        )
+    };
     let suspects = |stated: &SuspectsWire| Suspects {
         commits: stated.commits.iter().map(|index| commit(*index)).collect(),
         total: stated.total,
@@ -636,6 +644,7 @@ fn decode(
                 limit: step.limit,
                 accepted,
                 into,
+                line: step.line,
             };
             let at = stretch_of(carried.order);
             stretches[at].steps.push(carried);
@@ -942,6 +951,7 @@ impl Model {
         let positions: Vec<usize> = wire
             .earlier
             .iter()
+            .chain(&wire.commits)
             .map(|commit| order.get(&commit.sha).copied().unwrap_or(0))
             .collect();
         self.carried = decode(wire, &|index| positions[index]);
@@ -1378,17 +1388,22 @@ impl Model {
             })
             .collect();
         let named: BTreeSet<usize> = items.iter().flat_map(ItemModel::orders).collect();
-        let earlier_index: HashMap<usize, usize> = named
+        let mut earlier_index: HashMap<usize, usize> = named
             .iter()
             .filter(|order| **order < first_order || held.is_empty())
             .enumerate()
             .map(|(index, order)| (*order, index))
             .collect();
+        let older = earlier_index.len();
         let earlier: Vec<CommitWire> = named
             .iter()
             .filter(|order| earlier_index.contains_key(order))
             .map(|order| commit_wire(&self.universe[*order]))
             .collect();
+        // A commit of `commits` a carried history names is counted on past `earlier`.
+        for order in named.iter().filter(|order| **order >= first_order && !held.is_empty()) {
+            earlier_index.insert(*order, older + order - first_order);
+        }
         let carried_wire: Vec<CarriedWire> = items
             .into_iter()
             .map(|item| item.wire(&earlier_index, &mut |index| entry(index, &mut budgets)))
@@ -1524,6 +1539,9 @@ struct StepModel {
     /// The loosening that accepted it, among the limit candidates.
     accepted: Option<usize>,
     into: Option<MoveModel>,
+    /// How its measurements lie along their order, kept for the step the held runs begin
+    /// again.
+    line: Option<f64>,
 }
 
 #[derive(Debug, Clone)]
@@ -1753,6 +1771,7 @@ impl ItemModel {
                     measurements: step.measurements,
                     gradual: step.gradual,
                     limit: step.limit,
+                    line: step.line,
                     accepted: accepted.map(limit),
                     suspects: into.map(|into| MoveWire {
                         total: into.total,
@@ -1909,6 +1928,7 @@ fn select(
                         into: block_step.and_then(|b| b.into.as_ref()).map(|into| {
                             moved(into, &orders, &order_of)
                         }),
+                        line: block.line,
                     },
                 ));
             }
@@ -1919,25 +1939,28 @@ fn select(
                     Some(_) if step_index == stretch.whole => block_step,
                     Some(_) => None,
                 };
-                let (first, from, last, to, mean, sd, measurements) = match stretch.ranges[step_index] {
+                let (first, from, last, to, block) = match stretch.ranges[step_index] {
                     None => {
                         let Some(carried) = carried else { continue };
+                        let block = steps::Block {
+                            count: carried.measurements as usize,
+                            mean: carried.mean,
+                            sd: carried.sd,
+                            line: carried.line,
+                        };
                         (
                             carried.order,
                             carried.from,
                             order_of(&carried.last.sha),
                             carried.to,
-                            carried.mean,
-                            carried.sd,
-                            carried.measurements,
+                            block,
                         )
                     }
                     Some((from, to)) => {
                         if from >= cut {
                             break;
                         }
-                        let (first, first_at, last, last_at, block) = summary(from, to.min(cut));
-                        (first, first_at, last, last_at, block.mean, block.sd, count(block.count))
+                        summary(from, to.min(cut))
                     }
                 };
                 let found = stretch.moves.iter().find(|found| found.step == step_index);
@@ -1989,15 +2012,25 @@ fn select(
                         last,
                         from,
                         to,
-                        mean,
-                        sd,
-                        measurements,
+                        mean: block.mean,
+                        sd: block.sd,
+                        measurements: count(block.count),
                         gradual,
                         limit: stretch.step_limits[step_index],
                         accepted: None,
                         into,
+                        line: block.line,
                     },
                 ));
+            }
+        }
+        // How its measurements lie along their order is kept for the step the held runs
+        // begin again only: the newest carried step of a stretch they go on with.
+        let goes_on = stretch.positions.iter().any(|position| *position <= boundary);
+        let newest = candidates.len().checked_sub(1);
+        for (at, (_, candidate)) in candidates.iter_mut().enumerate() {
+            if !goes_on || Some(at) != newest {
+                candidate.line = None;
             }
         }
         for (step_index, candidate) in candidates {
