@@ -595,12 +595,13 @@ fn validate_result(result: &crate::CheckResult) -> Result<(), String> {
         let (verdict, headroom, percent) = crate::judge(result.direction, result.threshold, actual);
         // The headroom is worked out from the figure and the limit, so a last bit of either,
         // read apart by a decoder, moves it by a last bit of the larger, and the percentage
-        // by that over the limit.
+        // by that over the limit. Divided first and held finite, so figures near the
+        // largest double never widen the tolerance to every percentage.
         let scale = actual.abs().max(result.threshold.abs());
         let percent_scale = if result.threshold == 0.0 {
             0.0
         } else {
-            100.0 * scale / result.threshold.abs()
+            (100.0 * (scale / result.threshold.abs())).min(f64::MAX)
         };
         result.verdict == verdict
             && result.error.is_none()
@@ -767,6 +768,17 @@ mod tests {
         assert_eq!(validate_result(&read), Ok(()));
         // A headroom off by more than a decoder's rounding still contradicts it.
         let wrong = saved(actual + 1e-9, 110.0, actual);
+        assert!(validate_result(&wrong).is_err());
+    }
+
+    /// Figures near the largest double keep a finite tolerance: a saved percentage the
+    /// figure and limit do not give is refused.
+    #[test]
+    fn a_percentage_beside_the_largest_figures_is_still_held_to_them() {
+        let read = saved(1e308, 1e308, 1e308);
+        assert_eq!(validate_result(&read), Ok(()));
+        let mut wrong = read;
+        wrong.headroom_percent = Some(50.0);
         assert!(validate_result(&wrong).is_err());
     }
 }

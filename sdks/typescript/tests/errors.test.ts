@@ -1,9 +1,16 @@
 // How a call that gets no report rejects, and what it refuses before anything runs.
 import { afterAll, expect, test } from "bun:test";
-import { writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { check, listBudgets, OnebudgetspecError, schema, validate } from "../src/index.ts";
+import {
+  check,
+  historyBudget,
+  listBudgets,
+  OnebudgetspecError,
+  schema,
+  validate,
+} from "../src/index.ts";
 import {
   builtBinary,
   cleanScratch,
@@ -192,6 +199,35 @@ test.each<[string, Record<string, string>, Record<string, string>, string]>([
   const program = printing(dir, `${reportWith(result, host)}\n`);
   const refused = await rejection(check({ binary: program }), OnebudgetspecError);
   expect(refused.message).toContain(reason);
+});
+
+/** The shared `history budget` answer printed with its first point's `step`, a Rust `usize`,
+ * written raw as `step`. */
+function budgetWithStep(step: string): string {
+  const path = join(ROOT, "conformance", "history", "answers", "budget.json");
+  const answer = JSON.parse(readFileSync(path, "utf8")) as { points: { step: unknown }[] };
+  const [first] = answer.points;
+  if (first === undefined) throw new Error("the shared budget answer has no point");
+  first.step = "STEP";
+  return `${JSON.stringify(answer).replace('"STEP"', step)}\n`;
+}
+
+test("a history count holding the largest usize is returned", async () => {
+  const program = printing(scratch(), budgetWithStep("18446744073709551615"));
+  const budget = await historyBudget("build-seconds", { unit: "u", binary: program });
+  expect(budget.points).not.toHaveLength(0);
+});
+
+test.each([
+  ["one past the largest usize", "18446744073709551616"],
+  ["negative", "-1"],
+])("a history count %s is refused", async (_what, step) => {
+  const program = printing(scratch(), budgetWithStep(step));
+  const refused = await rejection(
+    historyBudget("build-seconds", { unit: "u", binary: program }),
+    OnebudgetspecError,
+  );
+  expect(refused.message).toContain(`step: ${step} is not a 64-bit unsigned integer`);
 });
 
 // A JavaScript caller can pass what the types forbid, so each row is typed as the open
