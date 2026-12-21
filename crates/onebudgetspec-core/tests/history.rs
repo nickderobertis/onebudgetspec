@@ -606,3 +606,111 @@ fn more_than_200_commits_out_of_order_give_the_steps_and_levels_of_the_newest_20
         assert_eq!(left.newest().unwrap().steps.len(), 2);
     }
 }
+
+/// One bell-shaped budget of mean 1000 and noise 50, over `commits` commits, given
+/// `events`, analysed under `settings` with the runs of its first `saved` commits.
+fn one_budget(
+    commits: usize,
+    events: &[Event],
+    saved: usize,
+    settings: &AnalysisSettings,
+) -> (Generated, BudgetHistory) {
+    let generated = plan(83, commits, 1, Shape::Bell, events).generate();
+    let mut runs = onebudgetspec_core::history::SavedRuns::new();
+    for run in &generated.runs[..saved] {
+        runs.add(run.run.head_sha.clone(), run.clone());
+    }
+    let history = analyse(&generated.base, &runs, None, settings);
+    let budget = history.budgets.into_iter().next().unwrap();
+    (generated, budget)
+}
+
+#[test]
+fn a_higher_confidence_widens_the_expected_range_and_a_higher_floor_raises_the_noise() {
+    let mut narrow = AnalysisSettings::default();
+    narrow.confidence = 0.95;
+    let (_, default) = one_budget(40, &[], 40, &AnalysisSettings::default());
+    let (_, lower) = one_budget(40, &[], 40, &narrow);
+    let [default, lower] = [&default, &lower].map(|b| b.newest().unwrap().level().unwrap().clone());
+    assert!((default.mean - lower.mean).abs() < 1e-9);
+    assert!(lower.high - lower.low < default.high - default.low);
+
+    let mut floored = AnalysisSettings::default();
+    floored.noise_floor_percent = 20.0;
+    let (_, high_floor) = one_budget(40, &[], 40, &floored);
+    let step = high_floor.newest().unwrap().level().unwrap().clone();
+    assert_eq!(step.noise, Noise::Floor);
+    assert!((step.sd - 0.2 * step.mean).abs() < 1e-9);
+    assert_eq!(default.noise, Noise::Measured);
+}
+
+#[test]
+fn min_measurements_decides_when_a_baseline_begins() {
+    let (_, five) = one_budget(7, &[], 7, &AnalysisSettings::default());
+    assert_eq!(five.newest().unwrap().baseline, Baseline::Steady);
+    let mut ten = AnalysisSettings::default();
+    ten.min_measurements = 10;
+    let (_, learning) = one_budget(7, &[], 7, &ten);
+    assert!(matches!(
+        learning.newest().unwrap().baseline,
+        Baseline::Learning { .. }
+    ));
+}
+
+#[test]
+fn min_measurements_after_decides_how_long_a_new_level_waits_and_min_noise_ratio_its_size() {
+    let shift = [Event::Shift { at: 40, by: 8.0 }];
+    // Three measurements past the shift: found by default, not while five are needed.
+    let (generated, found) = one_budget(60, &shift, 43, &AnalysisSettings::default());
+    assert_eq!(
+        found.newest().unwrap().changes[0].suspects.commits,
+        [generated.commit(40).clone()]
+    );
+    let mut five_after = AnalysisSettings::default();
+    five_after.min_measurements_after = 5;
+    let (_, waiting) = one_budget(60, &shift, 43, &five_after);
+    assert!(waiting.newest().unwrap().changes.is_empty());
+    let (_, found_later) = one_budget(60, &shift, 45, &five_after);
+    assert_eq!(found_later.newest().unwrap().changes.len(), 1);
+
+    let mut larger = AnalysisSettings::default();
+    larger.min_noise_ratio = 12.0;
+    let (_, too_small) = one_budget(60, &shift, 60, &larger);
+    let stretch = too_small.newest().unwrap();
+    assert!(stretch.changes.is_empty() && stretch.steps.len() == 1);
+}
+
+#[test]
+fn a_downward_shift_and_a_downward_gradual_move_are_found_with_their_signs() {
+    let (generated, falling) = one_budget(
+        120,
+        &[Event::Shift { at: 60, by: -6.0 }],
+        120,
+        &AnalysisSettings::default(),
+    );
+    let found = &falling.newest().unwrap().changes[0];
+    assert_eq!(found.change.kind, ChangeKind::Shift);
+    assert!(found.change.amount < 0.0 && found.change.percent.unwrap() < 0.0);
+    assert!(
+        (found.change.noise_ratio - 6.0).abs() < 1.5,
+        "{:?}",
+        found.change
+    );
+    assert_eq!(found.suspects.commits, [generated.commit(60).clone()]);
+
+    let gradual = Event::Gradual {
+        from: 50,
+        commits: 100,
+        by: -4.0,
+    };
+    let (_, sinking) = one_budget(200, &[gradual], 200, &AnalysisSettings::default());
+    let found = sinking
+        .newest()
+        .unwrap()
+        .changes
+        .iter()
+        .find(|found| found.change.kind == ChangeKind::Gradual)
+        .unwrap();
+    assert!(found.change.amount < 0.0, "{:?}", found.change);
+    assert!(found.suspects.commits.is_empty() && found.suspects.span.is_some());
+}
