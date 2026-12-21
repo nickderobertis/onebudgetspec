@@ -422,7 +422,8 @@ fn a_command_printing_256_mib_is_captured_in_bounded_memory() {
 }
 
 /// A report that cannot be written is an error: exit status 3 and the reason on stderr,
-/// for every verb that writes one, even when every budget is within.
+/// for every verb that writes one, even when every budget is within, and for `history
+/// refresh` once it has stored what it fetched.
 // Linux only: /dev/full, a device that refuses every write, exists only there.
 #[cfg(target_os = "linux")]
 #[test]
@@ -457,4 +458,36 @@ fn an_unwritable_stdout_is_reported_on_stderr() {
             "{args:?}: {stderr}"
         );
     }
+
+    // `history refresh` fetches and stores what is new, then cannot say what it holds.
+    use onebudgetspec_e2e::history::{CacheKind, Host, REPOSITORY, Setup, generated, save_history};
+    let host = Host::new();
+    let history = generated(7, 4);
+    save_history(&host, &history, 3);
+    let setup = Setup::new(&host, CacheKind::Host, "");
+    let full = std::fs::OpenOptions::new()
+        .write(true)
+        .open("/dev/full")
+        .expect("/dev/full opens for writing");
+    let output = crate::common::spawn(
+        std::process::Command::new(crate::common::binary())
+            .args(["history", "refresh", "--unit", REPOSITORY])
+            .envs(setup.environment())
+            .current_dir(setup.path())
+            .stdin(std::process::Stdio::null())
+            .stdout(full)
+            .stderr(std::process::Stdio::piped()),
+    )
+    .wait_with_output()
+    .expect("onebudgetspec's output is read");
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert_eq!(output.status.code(), Some(3), "history refresh: {stderr}");
+    assert!(
+        stderr.contains("onebudgetspec: cannot write the report: No space left on device"),
+        "history refresh: {stderr}"
+    );
+    assert!(
+        host.count("entry") > 0,
+        "it fetched before it wrote: {stderr}"
+    );
 }
