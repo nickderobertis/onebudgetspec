@@ -36,6 +36,16 @@ const KEYS: [(&str, [&str; 4], f64); 5] = [
 const LAYERS: [&str; 4] = ["flag", "environment", "project", "user"];
 
 /// A working directory below a project file, and a user configuration directory.
+/// `relative`, split on `/`, joined under the fixture one segment at a time: on Windows a
+/// single `join` would keep the `/` and name the file differently from the binary.
+fn in_fixture(fixture: &Fixture, relative: &str) -> PathBuf {
+    relative
+        .split('/')
+        .fold(fixture.path().to_path_buf(), |path, segment| {
+            path.join(segment)
+        })
+}
+
 struct Layers {
     fixture: Fixture,
     working: PathBuf,
@@ -45,9 +55,11 @@ struct Layers {
 impl Layers {
     fn new() -> Self {
         let fixture = Fixture::new();
-        let working = fixture.path().join("repository/services/api");
+        // Joined a segment at a time, so each path carries the platform's separator, as
+        // the paths the binary builds and names from them do.
+        let working = in_fixture(&fixture, "repository/services/api");
         std::fs::create_dir_all(&working).unwrap();
-        let user_dir = fixture.path().join("home/.config");
+        let user_dir = in_fixture(&fixture, "home/.config");
         std::fs::create_dir_all(&user_dir).unwrap();
         Self {
             fixture,
@@ -399,7 +411,8 @@ fn a_settings_file_that_cannot_be_read_is_refused_naming_it_and_its_layer() {
     ] {
         let layers = Layers::new();
         // Bytes that are not UTF-8: the file is found, then cannot be read as text.
-        let path = layers.fixture.write(relative, "");
+        layers.fixture.write(relative, "");
+        let path = in_fixture(&layers.fixture, relative);
         std::fs::write(&path, b"analysis:\n  confidence: \xff\xfe\n").unwrap();
         for args in [&["config", "show"][..], &["check"][..]] {
             let args: Vec<String> = args.iter().map(|arg| (*arg).to_owned()).collect();
