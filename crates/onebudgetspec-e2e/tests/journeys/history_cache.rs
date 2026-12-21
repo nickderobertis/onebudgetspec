@@ -20,8 +20,8 @@ use onebudgetspec_core::history::{
 };
 use onebudgetspec_core::testing::Generated;
 use onebudgetspec_e2e::history::{
-    CacheKind, HISTORY, Host, REPOSITORY, RESULTS, Setup, generated, pack_at, save_history,
-    saved_at, unit,
+    CacheKind, HISTORY, Host, REPOSITORY, RESULTS, Setup, generated, pack_at, pack_lacking,
+    save_history, saved_at, unit,
 };
 use serde_json::{Value, json};
 
@@ -446,4 +446,56 @@ fn a_provider_that_cannot_be_started_is_named_with_its_setting() {
         "{}",
         refused.stderr
     );
+}
+
+#[test]
+fn where_two_base_pushes_overlapped_one_more_download_fills_the_newest_file() {
+    let host = Host::new();
+    let history = generated(37, 20);
+    for at in 0..18 {
+        save_history(&host, &history, at);
+    }
+    let setup = Setup::new(&host, CacheKind::Host, "");
+    refresh(&setup, &["--unit", REPOSITORY]).expect_status(0);
+
+    // Commits 18 and 19 were pushed together: 19's run saved first, before 18's finished,
+    // and 18's saved last, knowing nothing of 19. The newest file lacks 19's result.
+    host.save(
+        HISTORY,
+        "h0019",
+        "main",
+        &history.commit(19).sha,
+        saved_at(&history, 19),
+        &[(PACK_FILE, pack_lacking(&history, 19, &[18]))],
+    );
+    host.save(
+        HISTORY,
+        "h0018",
+        "main",
+        &history.commit(18).sha,
+        saved_at(&history, 19),
+        &[(PACK_FILE, pack_at(&history, 18))],
+    );
+    let asked = host.requests().len();
+    let filled = refresh(&setup, &["--unit", REPOSITORY]);
+    filled.expect_status(0);
+    let since = requests_since(&host, asked);
+    assert_eq!(ops(&since), ["entries", "entry", "entry"], "{since:#?}");
+    assert_eq!(
+        (since[1]["key"].as_str(), since[2]["key"].as_str()),
+        (Some("h0018"), Some("h0019"))
+    );
+
+    let held = history::held(&setup.store(&host), &unit()).expect("held");
+    let shas: Vec<&str> = held
+        .commits()
+        .iter()
+        .map(|commit| commit.sha.as_str())
+        .collect();
+    let every: Vec<&str> = (0..20).map(|at| history.commit(at).sha.as_str()).collect();
+    assert_eq!(
+        shas, every,
+        "both commits' results are held, in branch order"
+    );
+    assert_eq!(held.base.commits[0].sha, history.commit(19).sha);
 }

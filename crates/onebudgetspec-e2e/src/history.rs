@@ -5,7 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Duration, Utc};
-use onebudgetspec_core::history::cache::{HostCache, ProgramCache};
+use onebudgetspec_core::history::cache::{HostCache, Program, ProgramCache};
 use onebudgetspec_core::history::provider::ProgramProvider;
 use onebudgetspec_core::history::{Commit, PACK_FILE, Store, Unit, pack_append};
 use onebudgetspec_core::testing::{BudgetScenario, Event, Generated, Scenario};
@@ -269,11 +269,21 @@ pub fn generated(seed: u64, commits: usize) -> Generated {
 /// When the runs cannot be packed.
 #[must_use]
 pub fn pack_at(history: &Generated, at: usize) -> Vec<u8> {
+    pack_lacking(history, at, &[])
+}
+
+/// The compact history CI saved at commit `at`, lacking the runs of the commits `lacking`,
+/// as one saved while those commits' own runs had not finished.
+///
+/// # Panics
+/// When the runs cannot be packed.
+#[must_use]
+pub fn pack_lacking(history: &Generated, at: usize, lacking: &[usize]) -> Vec<u8> {
     let runs: Vec<_> = history
         .runs
         .iter()
         .zip(&history.measured)
-        .filter(|(_, measured)| **measured <= at)
+        .filter(|(_, measured)| **measured <= at && !lacking.contains(measured))
         .map(|(run, _)| run.clone())
         .collect();
     let mut oldest_first = history.base.commits.clone();
@@ -411,16 +421,21 @@ impl Setup {
     /// When the commands name no program.
     #[must_use]
     pub fn store(&self, host: &Host) -> Store {
-        let provider = ProgramProvider::new(provider_command(host)).expect("a provider command");
+        let provider =
+            ProgramProvider::new(Program::new(provider_command(host)).expect("a provider command"));
         match self.kind {
             CacheKind::Host => Store::new(provider, HostCache::new(self.host_cache())),
             CacheKind::Program => Store::new(
                 provider,
-                ProgramCache::new(self.program_cache_command()).expect("a cache command"),
+                ProgramCache::new(
+                    Program::new(self.program_cache_command()).expect("a cache command"),
+                ),
             ),
             CacheKind::Plain => Store::new(
                 provider,
-                ProgramCache::new(self.plain_cache_command()).expect("a cache command"),
+                ProgramCache::new(
+                    Program::new(self.plain_cache_command()).expect("a cache command"),
+                ),
             ),
         }
     }

@@ -17,6 +17,7 @@ use std::path::PathBuf;
 use serde::Deserialize;
 use serde_json::Value;
 
+use super::cache::Program;
 use super::provider::DEFAULT_PROVIDER;
 
 /// The base branch a repository's history follows when its entry names none.
@@ -101,7 +102,7 @@ pub enum CacheChoice {
     /// A program speaking the cache protocol.
     Program {
         /// The program and its arguments.
-        command: Vec<String>,
+        command: Program,
     },
 }
 
@@ -112,7 +113,7 @@ pub struct HistorySetup {
     /// The repositories read; empty for the repository of the working directory alone.
     pub repositories: Vec<Unit>,
     /// The program that answers version control and CI questions, and its arguments.
-    pub provider: Vec<String>,
+    pub provider: Program,
     /// The cache.
     pub cache: CacheChoice,
 }
@@ -121,7 +122,7 @@ impl Default for HistorySetup {
     fn default() -> Self {
         Self {
             repositories: Vec::new(),
-            provider: vec![DEFAULT_PROVIDER.into()],
+            provider: Program::named(DEFAULT_PROVIDER),
             cache: CacheChoice::Host,
         }
     }
@@ -151,11 +152,14 @@ enum MeasurementsDocument {
     },
 }
 
+/// `{from: host}` or `{command: [...]}`, and nothing else.
 #[derive(Deserialize)]
-#[serde(untagged)]
-enum CacheDocument {
-    From { from: HostOnly },
-    Command { command: Vec<String> },
+#[serde(deny_unknown_fields)]
+struct CacheDocument {
+    #[serde(default)]
+    from: Option<HostOnly>,
+    #[serde(default)]
+    command: Option<Vec<String>>,
 }
 
 #[derive(Deserialize)]
@@ -168,7 +172,7 @@ enum HostOnly {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Stated {
     Repositories(Vec<Unit>),
-    Provider(Vec<String>),
+    Provider(Program),
     Cache(CacheChoice),
 }
 
@@ -233,27 +237,20 @@ pub(crate) fn check(key: &str, value: Value) -> Result<Stated, String> {
             let command: Vec<String> = serde_json::from_value(value).map_err(|error| {
                 format!("is not a list of a program and its arguments: {error}")
             })?;
-            if command.first().is_none_or(|program| !non_empty(program)) {
-                return Err(
-                    "names no program; give a list such as [onebudgetspec-provider]".into(),
-                );
-            }
-            Ok(Stated::Provider(command))
+            Program::new(command).map(Stated::Provider).ok_or_else(|| {
+                "names no program; give a list such as [onebudgetspec-provider]".into()
+            })
         }
         "cache" => {
-            let document: CacheDocument = serde_json::from_value(value)
-                .map_err(|_| "is neither {from: host} nor {command: [program, ...]}".to_owned())?;
-            Ok(Stated::Cache(match document {
-                CacheDocument::From {
-                    from: HostOnly::Host,
-                } => CacheChoice::Host,
-                CacheDocument::Command { command } => {
-                    if command.first().is_none_or(|program| !non_empty(program)) {
-                        return Err("names no program in its command".into());
-                    }
-                    CacheChoice::Program { command }
-                }
-            }))
+            let neither = || "is neither {from: host} nor {command: [program, ...]}".to_owned();
+            let document: CacheDocument = serde_json::from_value(value).map_err(|_| neither())?;
+            match (document.from, document.command) {
+                (Some(HostOnly::Host), None) => Ok(Stated::Cache(CacheChoice::Host)),
+                (None, Some(command)) => Program::new(command)
+                    .map(|command| Stated::Cache(CacheChoice::Program { command }))
+                    .ok_or_else(|| "names no program in its command".into()),
+                _ => Err(neither()),
+            }
         }
         _ => Err("is not a setting".into()),
     }

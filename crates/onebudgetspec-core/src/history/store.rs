@@ -127,7 +127,7 @@ impl Store {
         environment: &[(String, String)],
         working_directory: impl Into<PathBuf>,
     ) -> Result<Self, HistoryError> {
-        let provider = ProgramProvider::new(setup.provider.clone())?;
+        let provider = ProgramProvider::new(setup.provider.clone());
         let mut store = match &setup.cache {
             CacheChoice::Host => {
                 let directory = HostCache::default_directory(environment).ok_or_else(|| {
@@ -138,7 +138,7 @@ impl Store {
                 Self::new(provider, HostCache::new(directory))
             }
             CacheChoice::Program { command } => {
-                Self::new(provider, ProgramCache::new(command.clone())?)
+                Self::new(provider, ProgramCache::new(command.clone()))
             }
         };
         store.working_directory = working_directory.into();
@@ -299,7 +299,7 @@ pub fn change_result(
         .and_then(|listing| run_entry(listing, head_sha))
     {
         let bundle = reader.entry(&entry.key)?;
-        return reader.run_of(&entry.key, &bundle).map(Some);
+        return reader.run_of(&entry.key, head_sha, &bundle).map(Some);
     }
     reader.remember(head_sha)?;
     Ok(None)
@@ -408,21 +408,23 @@ impl Bundle {
         bytes
     }
 
-    /// The bundle `bytes` hold; `None` for one that is damaged.
+    /// The bundle `bytes` hold; `None` for one that is damaged, a part cut short among it.
     fn read(bytes: &[u8]) -> Option<Self> {
-        let mut rest = bytes.strip_prefix(BUNDLE_MAGIC)?;
-        let mut take = |count: usize| {
+        fn take<'b>(rest: &mut &'b [u8], count: usize) -> Option<&'b [u8]> {
             let (taken, after) = (rest.get(..count)?, rest.get(count..)?);
-            rest = after;
+            *rest = after;
             Some(taken)
-        };
+        }
+        fn length(rest: &mut &[u8]) -> Option<usize> {
+            usize::try_from(u64::from_le_bytes(take(rest, 8)?.try_into().ok()?)).ok()
+        }
+        let mut rest = bytes.strip_prefix(BUNDLE_MAGIC)?;
         let mut files = Vec::new();
-        while let Some(length) = take(8) {
-            let length = usize::try_from(u64::from_le_bytes(length.try_into().ok()?)).ok()?;
-            let name = String::from_utf8(take(length)?.to_vec()).ok()?;
-            let length = take(8)?;
-            let length = usize::try_from(u64::from_le_bytes(length.try_into().ok()?)).ok()?;
-            files.push((name, take(length)?.to_vec()));
+        while !rest.is_empty() {
+            let name = length(&mut rest)?;
+            let name = String::from_utf8(take(&mut rest, name)?.to_vec()).ok()?;
+            let content = length(&mut rest)?;
+            files.push((name, take(&mut rest, content)?.to_vec()));
         }
         Some(Self { files })
     }
@@ -773,19 +775,37 @@ impl Reader<'_> {
     }
 
     /// A change's own run, from entry `key`.
-    fn run_of(&self, key: &str, bundle: &Bundle) -> Result<MeasuredRun, HistoryError> {
+    fn run_of(
+        &self,
+        key: &str,
+        head_sha: &str,
+        bundle: &Bundle,
+    ) -> Result<MeasuredRun, HistoryError> {
         let bytes = bundle.file(RUN_FILE).ok_or_else(|| {
             HistoryError::new(format!(
                 "entry {key} of {} holds no {RUN_FILE}",
                 self.unit.repository
             ))
         })?;
-        serde_json::from_slice(bytes).map_err(|error| {
+        let run: MeasuredRun = serde_json::from_slice(bytes).map_err(|error| {
             HistoryError::new(format!(
                 "{RUN_FILE} of entry {key} of {} is not a saved run: {error}",
                 self.unit.repository
             ))
-        })
+        })?;
+        crate::comparison::validate_run(&run.run).map_err(|reason| {
+            HistoryError::new(format!(
+                "{RUN_FILE} of entry {key} of {} is not a valid run: {reason}",
+                self.unit.repository
+            ))
+        })?;
+        if run.run.head_sha != head_sha {
+            return Err(HistoryError::new(format!(
+                "{RUN_FILE} of entry {key} of {} measured {}, not {head_sha}",
+                self.unit.repository, run.run.head_sha
+            )));
+        }
+        Ok(run)
     }
 
     /// The branch's commits, listed again only when they lack one of `shas`.

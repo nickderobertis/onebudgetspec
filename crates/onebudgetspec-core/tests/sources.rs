@@ -12,7 +12,9 @@ use std::time::Duration;
 
 use chrono::Utc;
 use onebudgetspec_core::config::{self, Sources};
-use onebudgetspec_core::history::cache::{Cache, CacheError, ClaimState, HostCache, ProgramCache};
+use onebudgetspec_core::history::cache::{
+    Cache, CacheError, ClaimState, HostCache, Program, ProgramCache,
+};
 use onebudgetspec_core::history::provider::{
     CommitListing, CommitsQuery, Cost, Downloaded, EntriesQuery, ListedEntry, Listing,
     ProgramProvider, Provider, ProviderError, Workspace,
@@ -38,7 +40,10 @@ fn the_history_keys_resolve_from_every_layer_and_default_to_the_ci_host_and_cach
     let dir = tempfile::tempdir().unwrap();
     let resolved = config::resolve(&sources(dir.path(), &[], &[])).unwrap();
     assert_eq!(*resolved.history(), HistorySetup::default());
-    assert_eq!(resolved.history().provider, ["onebudgetspec-provider"]);
+    assert_eq!(
+        resolved.history().provider.program(),
+        "onebudgetspec-provider"
+    );
     assert_eq!(resolved.history().cache, CacheChoice::Host);
 
     fs::write(
@@ -48,11 +53,12 @@ fn the_history_keys_resolve_from_every_layer_and_default_to_the_ci_host_and_cach
     .unwrap();
     let resolved = config::resolve(&sources(dir.path(), &[], &[])).unwrap();
     let setup = resolved.history();
-    assert_eq!(setup.provider, ["my-provider", "--flag"]);
+    assert_eq!(setup.provider.program(), "my-provider");
+    assert_eq!(setup.provider.arguments(), ["--flag"]);
     assert_eq!(
         setup.cache,
         CacheChoice::Program {
-            command: vec!["my-cache".into()]
+            command: Program::new(vec!["my-cache".into()]).unwrap()
         }
     );
     assert_eq!(
@@ -86,7 +92,7 @@ fn the_history_keys_resolve_from_every_layer_and_default_to_the_ci_host_and_cach
         &["provider=[from-flag]"],
     ))
     .unwrap();
-    assert_eq!(resolved.history().provider, ["from-flag"]);
+    assert_eq!(resolved.history().provider.program(), "from-flag");
     assert_eq!(resolved.history().cache, CacheChoice::Host);
     assert_eq!(resolved.history().repositories.len(), 3);
 }
@@ -124,6 +130,8 @@ fn every_malformed_history_key_is_refused_naming_it_and_its_layer() {
         ("cache={from: elsewhere}", "is neither"),
         ("cache={command: []}", "names no program"),
         ("cache=3", "is neither"),
+        ("cache={from: host, command: [c]}", "is neither"),
+        ("cache={from: host, other: 1}", "is neither"),
     ] {
         let error = config::resolve(&sources(dir.path(), &[], &[set])).expect_err(set);
         assert!(error.reason.contains(reason), "{set}: {error}");
@@ -154,14 +162,16 @@ fn program(dir: &Path, name: &str, answer: &str, status: i32) -> Vec<String> {
 #[test]
 fn a_provider_program_s_every_malformed_answer_is_refused_by_name() {
     let dir = tempfile::tempdir().unwrap();
-    let missing = ProgramProvider::new(vec!["onebudgetspec-no-such-provider".into()]).unwrap();
+    let missing =
+        ProgramProvider::new(Program::new(vec!["onebudgetspec-no-such-provider".into()]).unwrap());
     let error = missing.workspace(dir.path()).unwrap_err();
     assert!(
         error.reason.contains("onebudgetspec-no-such-provider"),
         "{error}"
     );
     assert!(error.reason.contains("`provider`"), "{error}");
-    assert!(ProgramProvider::new(Vec::new()).is_err());
+    assert!(Program::new(Vec::new()).is_none());
+    assert!(Program::new(vec![" ".into()]).is_none());
 
     let query = Recorder::query();
     for (answer, status, expected) in [
@@ -184,18 +194,21 @@ fn a_provider_program_s_every_malformed_answer_is_refused_by_name() {
             "answered entries with",
         ),
     ] {
-        let provider =
-            ProgramProvider::new(program(dir.path(), "provider", answer, status)).unwrap();
+        let provider = ProgramProvider::new(
+            Program::new(program(dir.path(), "provider", answer, status)).unwrap(),
+        );
         let error = provider.entries(&query).unwrap_err();
         assert!(error.reason.contains(expected), "{answer}: {error}");
     }
-    let provider = ProgramProvider::new(program(
-        dir.path(),
-        "workspace",
-        r#"{"repository":"","head_sha":"a","head_ref":"main","clean":true}"#,
-        0,
-    ))
-    .unwrap();
+    let provider = ProgramProvider::new(
+        Program::new(program(
+            dir.path(),
+            "workspace",
+            r#"{"repository":"","head_sha":"a","head_ref":"main","clean":true}"#,
+            0,
+        ))
+        .unwrap(),
+    );
     assert!(
         provider
             .workspace(dir.path())
@@ -203,13 +216,12 @@ fn a_provider_program_s_every_malformed_answer_is_refused_by_name() {
             .reason
             .contains("without a repository")
     );
-    let provider = ProgramProvider::new(program(
+    let provider = ProgramProvider::new(Program::new(program(
         dir.path(),
         "commits",
         r#"{"commits":[{"sha":"","summary":"s","author":"a","committed_at":"2026-01-01T00:00:00Z"}],"complete":true,"cost":{"requests":1,"charged":1}}"#,
         0,
-    ))
-    .unwrap();
+    )).unwrap());
     let mut query = CommitsQuery::new("r", "main");
     query.after = Some("a".into());
     query.since = Some(Utc::now());
@@ -221,25 +233,26 @@ fn a_provider_program_s_every_malformed_answer_is_refused_by_name() {
             .reason
             .contains("no hash")
     );
-    let provider = ProgramProvider::new(program(
-        dir.path(),
-        "entry",
-        r#"{"files":["budget-history.json"],"cost":{"requests":1,"charged":1}}"#,
-        0,
-    ))
-    .unwrap();
+    let provider = ProgramProvider::new(
+        Program::new(program(
+            dir.path(),
+            "entry",
+            r#"{"files":["budget-history.json"],"cost":{"requests":1,"charged":1}}"#,
+            0,
+        ))
+        .unwrap(),
+    );
     let downloaded = provider.entry("r", "k", dir.path()).unwrap();
     assert_eq!(
         downloaded,
         Downloaded::new(vec![PACK_FILE.into()], Cost::new(1, 1))
     );
-    assert_eq!(provider.command()[0], "node");
+    assert_eq!(provider.command().program(), "node");
 }
 
 #[test]
 fn a_cache_program_s_every_malformed_answer_is_refused_by_name() {
     let dir = tempfile::tempdir().unwrap();
-    assert!(ProgramCache::new(vec![String::new()]).is_err());
     for (answer, expected, ask) in [
         (r#"{"value":"***"}"#, "not base64", "get"),
         (r#"{"value":3}"#, "answered get with", "get"),
@@ -248,7 +261,8 @@ fn a_cache_program_s_every_malformed_answer_is_refused_by_name() {
         ("{}", "said no", "fail"),
     ] {
         let status = i32::from(ask == "fail");
-        let cache = ProgramCache::new(program(dir.path(), "cache", answer, status)).unwrap();
+        let cache =
+            ProgramCache::new(Program::new(program(dir.path(), "cache", answer, status)).unwrap());
         let error = match ask {
             "claim" => cache.claim("k", 15, None).unwrap_err(),
             "fail" => cache.put("k", b"v").unwrap_err(),
@@ -256,19 +270,21 @@ fn a_cache_program_s_every_malformed_answer_is_refused_by_name() {
         };
         assert!(error.reason.contains(expected), "{answer}: {error}");
     }
-    let cache = ProgramCache::new(program(
-        dir.path(),
-        "unsupported",
-        r#"{"state":"unsupported"}"#,
-        0,
-    ))
-    .unwrap();
+    let cache = ProgramCache::new(
+        Program::new(program(
+            dir.path(),
+            "unsupported",
+            r#"{"state":"unsupported"}"#,
+            0,
+        ))
+        .unwrap(),
+    );
     assert_eq!(
         cache.claim("k", 15, Some("mine")).unwrap(),
         ClaimState::Unsupported
     );
     assert_eq!(cache.release("k", "mine"), Ok(()));
-    assert_eq!(cache.command().len(), 2);
+    assert_eq!(cache.command().arguments().len(), 1);
 }
 
 #[test]
@@ -532,6 +548,207 @@ fn waiting_for_a_quiet_host_ends_below_the_limit_when_it_passes_or_with_no_load(
         assert!(
             history::one_minute_load(&[]).is_some(),
             "Unix reports its load"
+        );
+    }
+}
+
+/// A provider in process serving entries of the results artifact, each with its files.
+struct Results {
+    entries: Vec<(ListedEntry, Files)>,
+}
+
+/// An entry's files, by name.
+type Files = Vec<(&'static str, Vec<u8>)>;
+
+impl Provider for Results {
+    fn workspace(&self, _: &Path) -> Result<Workspace, ProviderError> {
+        Err(ProviderError::new("no checkout"))
+    }
+
+    fn entries(&self, query: &EntriesQuery) -> Result<Listing, ProviderError> {
+        let entries = if query.artifact == "budget-results" {
+            self.entries
+                .iter()
+                .map(|(entry, _)| entry.clone())
+                .collect()
+        } else {
+            Vec::new()
+        };
+        Ok(Listing::new(entries, true, None, Cost::new(1, 1)))
+    }
+
+    fn entry(&self, _: &str, key: &str, output: &Path) -> Result<Downloaded, ProviderError> {
+        let (_, files) = self
+            .entries
+            .iter()
+            .find(|(entry, _)| entry.key == key)
+            .ok_or_else(|| ProviderError::new("no such entry"))?;
+        for (name, bytes) in files {
+            fs::write(output.join(name), bytes).unwrap();
+        }
+        Ok(Downloaded::new(
+            files.iter().map(|(name, _)| (*name).to_owned()).collect(),
+            Cost::new(1, 1),
+        ))
+    }
+
+    fn commits(&self, _: &CommitsQuery) -> Result<CommitListing, ProviderError> {
+        Ok(CommitListing::new(Vec::new(), true, Cost::default()))
+    }
+}
+
+#[test]
+fn a_change_s_result_that_is_missing_invalid_or_of_another_commit_is_refused_by_name() {
+    let generated = Scenario::new(9, 3).generate();
+    let run = serde_json::to_vec(&generated.runs[2]).unwrap();
+    let mut invalid = generated.runs[2].clone();
+    invalid.run.attempt = 0;
+    let at = generated.commit(2).committed_at;
+    let entry = |key: &str, head: &str| ListedEntry::new(key, "feature", head, at);
+    let provider = Results {
+        entries: vec![
+            (
+                entry("no-run", "a1"),
+                vec![("rolling-history.json", b"{}".to_vec())],
+            ),
+            (
+                entry("not-json", "a2"),
+                vec![("budget-run.json", b"{".to_vec())],
+            ),
+            (
+                entry("invalid", "a3"),
+                vec![("budget-run.json", serde_json::to_vec(&invalid).unwrap())],
+            ),
+            (entry("other", "a4"), vec![("budget-run.json", run.clone())]),
+            (
+                entry("good", &generated.commit(2).sha),
+                vec![("budget-run.json", run)],
+            ),
+        ],
+    };
+    let store = Store::new(provider, Memory::default());
+    let unit = Unit::new("owner/repo");
+    for (head, expected) in [
+        ("a1", "holds no budget-run.json"),
+        ("a2", "is not a saved run"),
+        ("a3", "is not a valid run"),
+        ("a4", "not a4"),
+    ] {
+        let error = history::change_result(&store, &unit, head).unwrap_err();
+        assert!(error.reason.contains(expected), "{head}: {error}");
+    }
+    let found = history::change_result(&store, &unit, &generated.commit(2).sha).unwrap();
+    assert_eq!(found.as_ref(), Some(&generated.runs[2]));
+}
+
+/// A cache in memory that grants claims and fails every renewal, counting them.
+#[derive(Default)]
+struct Unrenewable {
+    values: Memory,
+    renewals: std::sync::Arc<Mutex<usize>>,
+}
+
+impl Cache for Unrenewable {
+    fn get(&self, key: &str) -> Result<Option<Vec<u8>>, CacheError> {
+        self.values.get(key)
+    }
+
+    fn put(&self, key: &str, value: &[u8]) -> Result<(), CacheError> {
+        self.values.put(key, value)
+    }
+
+    fn claim(&self, _: &str, _: u64, claim: Option<&str>) -> Result<ClaimState, CacheError> {
+        if claim.is_some() {
+            *self.renewals.lock().unwrap() += 1;
+            return Err(CacheError::new("the cache is gone"));
+        }
+        Ok(ClaimState::Granted {
+            claim: "mine".into(),
+        })
+    }
+}
+
+/// A provider whose history listing takes longer than a renewal's interval, serving
+/// nothing.
+struct Slow;
+
+impl Provider for Slow {
+    fn workspace(&self, _: &Path) -> Result<Workspace, ProviderError> {
+        Err(ProviderError::new("no checkout"))
+    }
+
+    fn entries(&self, query: &EntriesQuery) -> Result<Listing, ProviderError> {
+        if query.artifact == "budget-history" {
+            std::thread::sleep(history::RENEW_EVERY + Duration::from_millis(500));
+        }
+        Ok(Listing::new(Vec::new(), true, None, Cost::new(1, 1)))
+    }
+
+    fn entry(&self, _: &str, _: &str, _: &Path) -> Result<Downloaded, ProviderError> {
+        Err(ProviderError::new("no entry"))
+    }
+
+    fn commits(&self, _: &CommitsQuery) -> Result<CommitListing, ProviderError> {
+        Ok(CommitListing::new(Vec::new(), true, Cost::default()))
+    }
+}
+
+// A renewal that fails leaves the claim to run out and the fetch goes on: the listing is
+// still stored. The listing is made to outlast one renewal interval, five seconds, which is
+// what this test costs.
+#[test]
+fn a_renewal_that_fails_leaves_the_fetch_to_finish_and_store_its_answer() {
+    let cache = Unrenewable::default();
+    let renewals = std::sync::Arc::clone(&cache.renewals);
+    let store = Store::new(Slow, cache);
+    let refreshed = history::refresh(&store, &[Unit::new("owner/repo")]).unwrap();
+    assert_eq!(
+        refreshed[0].cost,
+        Cost::new(2, 2),
+        "the history and results listings"
+    );
+    assert!(*renewals.lock().unwrap() >= 1, "a renewal was tried");
+    let asked = store.spent();
+    history::held(&store, &Unit::new("owner/repo")).unwrap();
+    assert_eq!(store.spent(), asked, "the listing was stored");
+}
+
+#[test]
+fn a_held_history_judges_a_current_run_as_analyse_does() {
+    let mut scenario = Scenario::new(13, 30);
+    let mut budget = BudgetScenario::new("build-seconds", 100.0, 3.0);
+    budget.events.push(Event::Shift { at: 18, by: 8.0 });
+    scenario.budgets.push(budget);
+    let generated = scenario.generate();
+    let mut oldest_first = generated.base.commits.clone();
+    oldest_first.reverse();
+    let packed = pack_append(None, &generated.runs, &oldest_first).unwrap();
+    let bytes = serde_json::to_vec(&packed.history).unwrap();
+    let newest = generated.commit(29);
+    let store = Store::new(
+        Serving {
+            entry: ListedEntry::new("only", "main", &newest.sha, newest.committed_at),
+            pack: bytes.clone(),
+            downloads: Mutex::new(0),
+        },
+        Memory::default(),
+    );
+    let held = history::held(&store, &Unit::new("owner/repo")).unwrap();
+    let mut commits = packed.history.earlier();
+    commits.extend(packed.history.commits());
+    commits.reverse();
+    let base = history::Base::new("owner/repo", "main", commits);
+    let mut saved = history::SavedRuns::new();
+    saved.read(format!("only/{PACK_FILE}"), &bytes);
+    let settings = history::AnalysisSettings::default();
+
+    // A change's run, and a base commit already held, each judged as analyse judges it.
+    let mut change = generated.runs[29].clone();
+    change.run.head_sha = "change".into();
+    for current in [&change, &generated.runs[29], &generated.runs[12]] {
+        assert_eq!(
+            held.analyse(Some(current), &settings),
+            history::analyse(&base, &saved, Some(current), &settings)
         );
     }
 }

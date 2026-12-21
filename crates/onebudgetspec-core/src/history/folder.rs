@@ -64,12 +64,17 @@ pub fn folder_run(
     run
 }
 
+/// The file a run is recorded in: its run id and commit, each kept to letters, digits, `.`
+/// and `-`, so that no run names a path outside the folder.
 fn file_name(run_id: &str, head_sha: &str) -> String {
-    let safe: String = head_sha
-        .chars()
-        .filter(char::is_ascii_alphanumeric)
-        .collect();
-    format!("{run_id}-{safe}.json")
+    let safe = |text: &str| -> String {
+        text.chars()
+            .filter(|letter| letter.is_ascii_alphanumeric() || matches!(letter, '.' | '-'))
+            .collect::<String>()
+            .trim_start_matches('.')
+            .to_owned()
+    };
+    format!("{}-{}.json", safe(run_id), safe(head_sha))
 }
 
 /// Append `run` to `folder`, creating it, as one file named by its completion and commit,
@@ -79,9 +84,7 @@ fn file_name(run_id: &str, head_sha: &str) -> String {
 /// When the folder or the file cannot be written.
 pub fn record(folder: &Path, run: &MeasuredRun) -> io::Result<PathBuf> {
     let path = folder.join(file_name(&run.run.run_id, &run.run.head_sha));
-    let mut bytes = serde_json::to_vec_pretty(run).map_err(io::Error::other)?;
-    bytes.push(b'\n');
-    super::cache::write_atomically(&path, &bytes)?;
+    crate::report::save_json(run, &path)?;
     Ok(path)
 }
 

@@ -24,7 +24,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::Commit;
-use super::cache::run_program;
+use super::cache::{Program, run_program};
 
 /// The program asked when the `provider` setting names none.
 pub const DEFAULT_PROVIDER: &str = "onebudgetspec-provider";
@@ -360,7 +360,7 @@ pub trait Provider: Send + Sync {
 /// A provider that is a program, run once per request.
 #[derive(Debug, Clone)]
 pub struct ProgramProvider {
-    command: Vec<String>,
+    command: Program,
 }
 
 #[derive(Deserialize)]
@@ -404,27 +404,20 @@ struct CommitListingWire {
 }
 
 impl ProgramProvider {
-    /// The program `command`: its program and its arguments.
-    ///
-    /// # Errors
-    /// When `command` names no program.
-    pub fn new(command: Vec<String>) -> Result<Self, ProviderError> {
-        if command.first().is_none_or(String::is_empty) {
-            return Err(ProviderError::new(
-                "the `provider` setting names no program; set provider: [program, ...]",
-            ));
-        }
-        Ok(Self { command })
+    /// The provider that is `command`.
+    #[must_use]
+    pub fn new(command: Program) -> Self {
+        Self { command }
     }
 
     /// The program and its arguments.
     #[must_use]
-    pub fn command(&self) -> &[String] {
+    pub fn command(&self) -> &Program {
         &self.command
     }
 
     fn ask<T: for<'de> Deserialize<'de>>(&self, request: &Value) -> Result<T, ProviderError> {
-        let program = &self.command[0];
+        let program = self.command.program();
         let op = request["op"].as_str().unwrap_or_default();
         let answer = run_program(&self.command, request).map_err(|reason| {
             ProviderError::new(format!(
@@ -452,7 +445,7 @@ impl Provider for ProgramProvider {
         {
             return Err(ProviderError::new(format!(
                 "the provider program {} answered workspace without a repository, commit or branch",
-                self.command[0]
+                self.command.program()
             )));
         }
         Ok(workspace)
@@ -474,13 +467,13 @@ impl Provider for ProgramProvider {
         if wire.unchanged && !wire.entries.is_empty() {
             return Err(ProviderError::new(format!(
                 "the provider program {} answered entries unchanged yet listed entries",
-                self.command[0]
+                self.command.program()
             )));
         }
         if wire.entries.iter().any(|entry| entry.key.is_empty()) {
             return Err(ProviderError::new(format!(
                 "the provider program {} listed an entry with no key",
-                self.command[0]
+                self.command.program()
             )));
         }
         Ok(Listing {
@@ -533,7 +526,7 @@ impl Provider for ProgramProvider {
         {
             return Err(ProviderError::new(format!(
                 "the provider program {} listed a commit with no hash",
-                self.command[0]
+                self.command.program()
             )));
         }
         Ok(CommitListing {

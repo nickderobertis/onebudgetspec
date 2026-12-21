@@ -182,7 +182,7 @@ pub struct QuietArgs {
     #[arg(
         long,
         value_name = "SECONDS",
-        default_value_t = 3600,
+        default_value_t = onebudgetspec_core::history::QUIET_WAIT_DEFAULT.as_secs(),
         requires = "when_load_below"
     )]
     pub wait_at_most: u64,

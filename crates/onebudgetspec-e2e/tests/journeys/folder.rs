@@ -58,8 +58,7 @@ fn run(setup: &Setup, args: &[&str]) -> Run {
 
 /// How many times the budget's command ran.
 pub fn measured(setup: &Setup) -> usize {
-    fs::read_to_string(setup.path().join("measured.log"))
-        .map_or(0, |text| text.lines().count())
+    fs::read_to_string(setup.path().join("measured.log")).map_or(0, |text| text.lines().count())
 }
 
 /// The runs recorded in the folder.
@@ -175,4 +174,27 @@ fn a_checkout_with_uncommitted_changes_is_refused_and_nothing_recorded() {
         unconfigured.stderr
     );
     assert_eq!(measured(&setup), 0);
+}
+
+#[test]
+fn a_run_that_cannot_be_recorded_exits_3_and_is_still_printed() {
+    let host = Host::new();
+    let history = generated(91, 1);
+    commits(&host, &history);
+    let setup = quiet_host(&host);
+    host.set_workspace(LOCAL, &history.commit(0).sha, "main", true);
+    fs::write(
+        setup.path().join("results"),
+        "a file where the folder should be",
+    )
+    .expect("blocked");
+    let failed = run(&setup, &["check", "--record", "--json"]);
+    failed.expect_status(3);
+    assert!(
+        failed.stderr.contains("cannot record the run"),
+        "{}",
+        failed.stderr
+    );
+    assert_eq!(failed.json()["results"][0]["id"], "render-ms");
+    assert_eq!(measured(&setup), 1);
 }

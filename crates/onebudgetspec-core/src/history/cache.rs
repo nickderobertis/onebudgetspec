@@ -203,9 +203,14 @@ impl HostCache {
     }
 
     fn write_stamp(&self, path: &Path, claim: &str, seconds: u64) -> Result<(), CacheError> {
+        let expires_at = i64::try_from(seconds)
+            .ok()
+            .and_then(Duration::try_seconds)
+            .and_then(|lasting| Utc::now().checked_add_signed(lasting))
+            .ok_or_else(|| CacheError::new(format!("a claim of {seconds} seconds is too long")))?;
         let stamp = Stamp {
             claim: claim.to_owned(),
-            expires_at: Utc::now() + Duration::seconds(i64::try_from(seconds).unwrap_or(i64::MAX)),
+            expires_at,
         };
         let bytes = serde_json::to_vec(&stamp).map_err(|error| self.failed(&error))?;
         write_atomically(path, &bytes).map_err(|error| self.failed(&error))
@@ -339,11 +344,10 @@ pub(crate) fn write_atomically(path: &Path, bytes: &[u8]) -> io::Result<()> {
         _ => Path::new("."),
     };
     fs::create_dir_all(directory)?;
-    let mut builder = tempfile::Builder::new();
-    builder.prefix(".onebudgetspec-");
-    #[cfg(unix)]
-    builder.permissions(std::os::unix::fs::PermissionsExt::from_mode(0o666));
-    let mut file = builder.tempfile_in(directory)?;
+    // The cache is the user's own, so its files are too.
+    let mut file = tempfile::Builder::new()
+        .prefix(".onebudgetspec-")
+        .tempfile_in(directory)?;
     file.write_all(bytes)?;
     file.persist(path).map_err(|error| error.error)?;
     Ok(())
@@ -360,7 +364,49 @@ pub(crate) fn write_atomically(path: &Path, bytes: &[u8]) -> io::Result<()> {
 /// ```
 #[derive(Debug, Clone)]
 pub struct ProgramCache {
-    command: Vec<String>,
+    command: Program,
+}
+
+/// A program and its arguments, as a setting names one: never without a program.
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Program {
+    program: String,
+    arguments: Vec<String>,
+}
+
+impl Program {
+    /// The program `argv` names first, run with the rest as its arguments; `None` when it
+    /// names no program.
+    #[must_use]
+    pub fn new(argv: Vec<String>) -> Option<Self> {
+        let mut argv = argv.into_iter();
+        let program = argv.next().filter(|program| !program.trim().is_empty())?;
+        Some(Self {
+            program,
+            arguments: argv.collect(),
+        })
+    }
+
+    /// `program`, run with no arguments.
+    pub(crate) fn named(program: &str) -> Self {
+        Self {
+            program: program.to_owned(),
+            arguments: Vec::new(),
+        }
+    }
+
+    /// The program.
+    #[must_use]
+    pub fn program(&self) -> &str {
+        &self.program
+    }
+
+    /// Its arguments.
+    #[must_use]
+    pub fn arguments(&self) -> &[String] {
+        &self.arguments
+    }
 }
 
 #[derive(Deserialize)]
@@ -378,27 +424,20 @@ enum ClaimAnswer {
 }
 
 impl ProgramCache {
-    /// The program `command`: its program and its arguments.
-    ///
-    /// # Errors
-    /// When `command` names no program.
-    pub fn new(command: Vec<String>) -> Result<Self, CacheError> {
-        if command.first().is_none_or(String::is_empty) {
-            return Err(CacheError::new(
-                "the cache command names no program; set cache: {command: [program, ...]}",
-            ));
-        }
-        Ok(Self { command })
+    /// The cache that is `command`.
+    #[must_use]
+    pub fn new(command: Program) -> Self {
+        Self { command }
     }
 
     /// The program and its arguments.
     #[must_use]
-    pub fn command(&self) -> &[String] {
+    pub fn command(&self) -> &Program {
         &self.command
     }
 
     fn ask(&self, request: &Value) -> Result<Value, CacheError> {
-        let program = &self.command[0];
+        let program = self.command.program();
         let answer = run_program(&self.command, request).map_err(|reason| {
             CacheError::new(format!(
                 "the cache program {program} {reason}; fix it or the `cache` setting"
@@ -414,7 +453,7 @@ impl Cache for ProgramCache {
         let answer: GetAnswer = serde_json::from_value(answer).map_err(|error| {
             CacheError::new(format!(
                 "the cache program {} answered get with {error}",
-                self.command[0]
+                self.command.program()
             ))
         })?;
         answer
@@ -423,7 +462,7 @@ impl Cache for ProgramCache {
                 base64_decode(&text).ok_or_else(|| {
                     CacheError::new(format!(
                         "the cache program {} answered get with a value that is not base64",
-                        self.command[0]
+                        self.command.program()
                     ))
                 })
             })
@@ -448,7 +487,7 @@ impl Cache for ProgramCache {
         let answer: ClaimAnswer = serde_json::from_value(self.ask(&request)?).map_err(|error| {
             CacheError::new(format!(
                 "the cache program {} answered claim with {error}",
-                self.command[0]
+                self.command.program()
             ))
         })?;
         Ok(match answer {
@@ -456,7 +495,7 @@ impl Cache for ProgramCache {
             ClaimAnswer::Granted { .. } => {
                 return Err(CacheError::new(format!(
                     "the cache program {} granted a claim with no mark",
-                    self.command[0]
+                    self.command.program()
                 )));
             }
             ClaimAnswer::Held => ClaimState::Held,
@@ -472,12 +511,9 @@ impl Cache for ProgramCache {
 
 /// Run `command` with `request` on its stdin and read one JSON object from its stdout.
 /// The error says why, with the end of its stderr.
-pub(crate) fn run_program(command: &[String], request: &Value) -> Result<Value, String> {
-    let (program, arguments) = command
-        .split_first()
-        .ok_or_else(|| "names no program".to_owned())?;
-    let mut child = Command::new(program)
-        .args(arguments)
+pub(crate) fn run_program(command: &Program, request: &Value) -> Result<Value, String> {
+    let mut child = Command::new(command.program())
+        .args(command.arguments())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -539,9 +575,14 @@ pub(crate) fn base64_encode(bytes: &[u8]) -> String {
     text
 }
 
-/// Standard base64, padded or not, as bytes; `None` when it is not base64.
+/// Standard base64, padded or not, as bytes; `None` when it is not base64: a digit outside
+/// the alphabet, more padding than a last group takes, or bits left over that are not zero.
 pub(crate) fn base64_decode(text: &str) -> Option<Vec<u8>> {
     let digits = text.trim_end_matches('=').as_bytes();
+    let padding = text.len() - digits.len();
+    if padding > 2 || (padding > 0 && !text.len().is_multiple_of(4)) {
+        return None;
+    }
     let mut bytes = Vec::with_capacity(digits.len() * 3 / 4);
     for chunk in digits.chunks(4) {
         if chunk.len() == 1 {
@@ -552,7 +593,11 @@ pub(crate) fn base64_decode(text: &str) -> Option<Vec<u8>> {
             let value = ALPHABET.iter().position(|letter| letter == digit)?;
             quad |= u32::try_from(value).ok()? << (18 - 6 * at);
         }
-        for at in 0..chunk.len() - 1 {
+        let kept = chunk.len() - 1;
+        if quad & (0x00FF_FFFF >> (8 * kept)) != 0 {
+            return None;
+        }
+        for at in 0..kept {
             bytes.push(u8::try_from(quad >> (16 - 8 * at) & 0xFF).ok()?);
         }
     }
@@ -576,6 +621,9 @@ mod tests {
         assert_eq!(base64_decode("TWE"), Some(b"Ma".to_vec()));
         assert_eq!(base64_decode("T"), None);
         assert_eq!(base64_decode("T*=="), None);
+        assert_eq!(base64_decode("===="), None);
+        assert_eq!(base64_decode("TWE===="), None);
+        assert_eq!(base64_decode("TWF="), None, "bits left over");
     }
 
     #[test]

@@ -15,10 +15,13 @@ use onebudgetspec_core::history::{self, Store};
 fn main() -> ExitCode {
     let named: Vec<String> = std::env::args().skip(1).collect();
     match refresh(&named) {
-        Ok(lines) => {
-            print!("{lines}");
-            ExitCode::SUCCESS
-        }
+        Ok(lines) => match std::io::Write::write_all(&mut std::io::stdout(), lines.as_bytes()) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("onebudgetspec-e2e-history: cannot print what is held: {error}");
+                ExitCode::from(3)
+            }
+        },
         Err(error) => {
             eprintln!("onebudgetspec-e2e-history: {error}");
             ExitCode::from(3)

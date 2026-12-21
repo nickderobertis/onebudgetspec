@@ -320,7 +320,10 @@ impl Held {
             repository: self.base.repository.clone(),
             base_ref: self.base.base_ref.clone(),
             commits: self.base.commits.iter().map(CommitDoc::new).collect(),
-            limited: self.reach == Reach::Limited,
+            reach: match self.reach {
+                Reach::Limited => ReachDoc::Limited,
+                _ => ReachDoc::Full,
+            },
             rejected: self
                 .rejected
                 .iter()
@@ -373,10 +376,10 @@ impl Held {
                     .into_iter()
                     .map(|version| {
                         let (mut declared, extras) = version.listed.split();
-                        declared.threshold = f64::from_bits(version.threshold);
-                        (declared, extras)
+                        declared.threshold = finite(version.threshold)?;
+                        Some((declared, extras))
                     })
-                    .collect();
+                    .collect::<Option<_>>()?;
                 let reads: Option<Vec<HeldRead>> = doc
                     .reads
                     .into_iter()
@@ -397,10 +400,9 @@ impl Held {
         }
         Some(Self {
             base: Base::new(file.repository, file.base_ref, commits),
-            reach: if file.limited {
-                Reach::Limited
-            } else {
-                Reach::Full
+            reach: match file.reach {
+                ReachDoc::Full => Reach::Full,
+                ReachDoc::Limited => Reach::Limited,
             },
             budgets,
             rejected: file
@@ -422,11 +424,18 @@ struct DerivedFile {
     repository: String,
     base_ref: String,
     commits: Vec<CommitDoc>,
-    limited: bool,
+    reach: ReachDoc,
     rejected: Vec<[String; 2]>,
     positions: Vec<usize>,
     pack: Option<HistoryPack>,
     budgets: Vec<BudgetDoc>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum ReachDoc {
+    Full,
+    Limited,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -480,10 +489,7 @@ struct VersionDoc {
 struct ReadDoc {
     position: usize,
     version: usize,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    value: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    reason: Option<String>,
+    reading: ReadingDoc,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     measured_at: Option<DateTime<Utc>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -498,15 +504,13 @@ struct ReadDoc {
 
 impl ReadDoc {
     fn new(read: &HeldRead) -> Self {
-        let (value, reason) = match &read.reading {
-            Ok(value) => (Some(value.to_bits()), None),
-            Err(reason) => (None, Some(reason.clone())),
-        };
         Self {
             position: read.position,
             version: read.version,
-            value,
-            reason,
+            reading: match &read.reading {
+                Ok(value) => ReadingDoc::Value(value.to_bits()),
+                Err(reason) => ReadingDoc::Reason(reason.clone()),
+            },
             measured_at: read.measured_at,
             started_at: read.started_at,
             ended_at: read.ended_at,
@@ -517,16 +521,25 @@ impl ReadDoc {
         }
     }
 
-    /// The reading, when it names a declaration and commit there are and holds exactly one
-    /// of a value and a reason.
+    /// The reading, when it names a declaration and commit there are and every figure it
+    /// holds is finite, a sample range's lowest no higher than its highest.
     fn held(self, versions: usize, commits: usize) -> Option<HeldRead> {
         if self.version >= versions || self.position >= commits {
             return None;
         }
-        let reading = match (self.value, self.reason) {
-            (Some(bits), None) => Ok(f64::from_bits(bits)),
-            (None, Some(reason)) => Err(reason),
-            _ => return None,
+        let reading = match self.reading {
+            ReadingDoc::Value(bits) => Ok(finite(bits)?),
+            ReadingDoc::Reason(reason) => Err(reason),
+        };
+        let samples = match self.samples {
+            Some((count, low, high)) => {
+                let (low, high) = (finite(low)?, finite(high)?);
+                if low > high || count == 0 {
+                    return None;
+                }
+                Some(SampleRange { count, low, high })
+            }
+            None => None,
         };
         Some(HeldRead {
             position: self.position,
@@ -536,11 +549,20 @@ impl ReadDoc {
             started_at: self.started_at,
             ended_at: self.ended_at,
             link: self.link,
-            samples: self.samples.map(|(count, low, high)| SampleRange {
-                count,
-                low: f64::from_bits(low),
-                high: f64::from_bits(high),
-            }),
+            samples,
         })
     }
+}
+
+/// A figure written as its bits, held to be finite as every saved figure is.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum ReadingDoc {
+    Value(u64),
+    Reason(String),
+}
+
+/// The finite number `bits` are; `None` for one that is not.
+fn finite(bits: u64) -> Option<f64> {
+    Some(f64::from_bits(bits)).filter(|figure| figure.is_finite())
 }
