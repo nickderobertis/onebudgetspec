@@ -3,7 +3,7 @@
 // as the totals say, reject a failure with the binary's message and status, refresh by
 // name, ask the provider nothing once the cache is filled, and read back a run a `report`
 // through this SDK recorded in a folder.
-import { afterAll, afterEach, beforeEach, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeEach, expect, setDefaultTimeout, test } from "bun:test";
 import {
   cpSync,
   mkdirSync,
@@ -126,6 +126,11 @@ afterEach(() => {
   }
 });
 afterAll(cleanScratch);
+
+// A test here asks the binary every shared question, some twice, and each start of it is
+// most of a second on a Windows runner: one passed the 5-second default there. A test past
+// it would run on while the next one's `afterEach` restores the environment it reads.
+setDefaultTimeout(60_000);
 
 /** The environment that keeps a reader of `dir` from every user file and shared cache; the
  * SDK's child inherits it. */
