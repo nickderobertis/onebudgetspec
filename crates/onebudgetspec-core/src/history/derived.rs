@@ -542,8 +542,6 @@ impl Held {
             .into_iter()
             .zip(sections)
             .collect();
-        // Each budget is read on its own, side by side; then each takes what the compact
-        // history carried of it.
         let read = side_by_side(documents, |(doc, section)| {
             HeldBudget::read(doc, section, count, &held_positions)
         });

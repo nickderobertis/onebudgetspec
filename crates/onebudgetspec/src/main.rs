@@ -529,7 +529,6 @@ fn run_history(
     settled(ask(stdout, question, output == Output::Json, &reader))
 }
 
-/// Ask `reader` `question`, and write its answer as JSON or text.
 fn ask(
     stdout: &mut impl Write,
     question: &HistoryCommand,

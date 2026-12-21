@@ -686,8 +686,9 @@ pub(super) fn real(count: usize) -> f64 {
 /// `freedom` degrees of freedom (at least 1).
 pub(super) fn student(outside: f64, freedom: usize) -> f64 {
     // Budgets are worked out side by side on threads that live for one query, and a quantile
-    // is the same wherever it is found: each is solved once for the process, and each thread
-    // keeps those it asked for in a table by tail, then by freedom.
+    // is the same wherever it is found: each solved is kept for the process, and each thread
+    // keeps those it asked for in a table by tail, then by freedom. Two threads missing the
+    // same one at once may each solve it, which is harmless, as both find the same value.
     thread_local! {
         static FOUND: RefCell<Vec<(u64, Vec<f64>)>> = const { RefCell::new(Vec::new()) };
     }

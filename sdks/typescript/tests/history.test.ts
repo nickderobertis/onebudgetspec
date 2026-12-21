@@ -228,7 +228,6 @@ async function ask(
 test("every shared question is answered as its committed answer holds, then again from the cache alone", async () => {
   const reader = fixtureReader();
   const userFile = join(reader.cwd, "xdg", "onebudgetspec", "config.yaml");
-  /** Each question's steady answer, asked once each in order. */
   const askAll = async (round: string) => {
     const answered: Record<string, unknown> = {};
     for (const question of questions.questions) {

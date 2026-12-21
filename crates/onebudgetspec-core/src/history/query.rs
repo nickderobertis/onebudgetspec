@@ -146,7 +146,6 @@ impl<'a> Reader<'a> {
         })
     }
 
-    /// Every one of `units`, loaded side by side.
     fn load_all(&self, units: &[Unit]) -> Result<Vec<Loaded>, QueryError> {
         each_unit(units, |unit| self.load(unit))
     }
@@ -179,7 +178,6 @@ impl<'a> Reader<'a> {
         .analysis)
     }
 
-    /// Look for newer results of `units` first, when asked to.
     fn refreshed(&self, units: &[Unit], asked: bool) -> Result<(), QueryError> {
         if asked {
             refresh(self.store, units)?;
@@ -1231,7 +1229,6 @@ pub fn change(reader: &Reader<'_>, query: &ChangeRowsQuery) -> Result<HistoryCha
     Ok(document)
 }
 
-/// The whole `history-change` document of `change`, every row.
 /// Why `change` of `unit` is no change a result can be asked for: a blank reference or
 /// commit, or a repository whose measurements are kept in a folder, which holds none.
 fn unaskable(unit: &Unit, change: &ChangeQuery) -> Result<(), QueryError> {

@@ -997,8 +997,8 @@ pub(in crate::history) fn judge_each<'a, T: Send, R: Send>(
     })
 }
 
-/// The budgets one thread works out before the others are started: fewer gain nothing from
-/// more threads.
+/// The fewest budgets that are worth a thread of their own: [`side_by_side`] starts no more
+/// threads than there are such shares.
 const BUDGETS_A_THREAD: usize = 64;
 
 /// How many chunks [`side_by_side`] cuts each thread's share into.

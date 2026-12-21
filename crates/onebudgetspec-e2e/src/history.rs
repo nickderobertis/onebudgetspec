@@ -887,7 +887,7 @@ pub fn scale_budgets_of(index: usize) -> usize {
 
 /// Fill the host cache `directory` with the scale workload, as a provider would have, each
 /// repository's compact history and derived file; budgets spread over nested folders, a
-/// share of them moving.
+/// share of them shifting.
 ///
 /// # Panics
 /// When the histories cannot be packed or the directory written.

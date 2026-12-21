@@ -71,7 +71,6 @@ pub fn sigma(ratio: f64) -> String {
     }
 }
 
-/// Whether `amount` is worse under `direction`.
 fn adverse(direction: Direction, amount: f64) -> bool {
     match direction {
         Direction::Max => amount > 0.0,
