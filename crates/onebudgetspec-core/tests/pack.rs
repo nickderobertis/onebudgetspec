@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 
 use chrono::{DateTime, Utc};
 use onebudgetspec_core::history::{
-    AnalysisSettings, BudgetHistory, BudgetState, Commit, HistoryPack, PACK_FILE, Regression,
+    AnalysisSettings, Base, BudgetHistory, BudgetState, Commit, HistoryPack, PACK_FILE, Regression,
     RegressionState, SavedRuns, Window, analyse, pack_append, pack_append_within, row,
 };
 use onebudgetspec_core::measured::MeasuredRun;
@@ -1890,6 +1890,18 @@ fn outside_carried() -> Vec<(&'static str, FileSpoil)> {
             Box::new(|w| w["runs"][0]["unavailable"] = serde_json::json!([[0, 99_999]])),
         ),
         (
+            "a result naming no link",
+            Box::new(|w| {
+                let result = w["runs"][0]["results"][0].as_array_mut().unwrap();
+                result.resize(5, serde_json::Value::Null);
+                result[4] = serde_json::json!({"link": 99_999});
+            }),
+        ),
+        (
+            "a figure written as text",
+            Box::new(|w| w["runs"][0]["results"][0][1] = "100.5".into()),
+        ),
+        (
             "a result missing a member",
             Box::new(|w| {
                 w["runs"][0]["results"][0]
@@ -1958,38 +1970,128 @@ fn a_compact_file_malformed_in_any_other_way_is_refused_whole() {
             }),
         ),
     ];
-    for (what, spoil) in outside_carried().into_iter().chain(spoils) {
+    for (what, spoil) in outside_carried()
+        .into_iter()
+        .chain(spoils)
+        .chain(in_carried(&written))
+    {
         assert_refused(&file, spoil, what);
     }
+    // A figure past the largest finite number is refused, which only its text can state.
+    let mut text = serde_json::to_value(&file).unwrap();
+    text["runs"][0]["results"][0][1] = 123_456.789.into();
+    let text = serde_json::to_string(&text)
+        .unwrap()
+        .replacen("123456.789", "1e400", 1);
+    assert!(serde_json::from_str::<HistoryPack>(&text).is_err());
+    let mut saved = SavedRuns::new();
+    saved.read(PACK_FILE, text.as_bytes());
+    let base = Base::new(UNIT, "main", Vec::new());
+    let history = analyse(&base, &saved, None, &AnalysisSettings::default());
+    assert!(
+        history.rejected[0]
+            .reason
+            .contains("expected a finite number"),
+        "{:?}",
+        history.rejected
+    );
+}
+
+/// Changes to a written compact file's carried histories, at the places `written` has what
+/// each needs, that the reader must refuse.
+fn in_carried(written: &serde_json::Value) -> Vec<(&'static str, FileSpoil)> {
+    let (limited, ()) = carried_where(written, |item| {
+        (item["limits"].as_array().unwrap().len() >= 2).then_some(())
+    });
+    let (moved, step) = carried_where(written, |item| {
+        item["steps"].as_array().unwrap().iter().position(|step| {
+            step.get(10)
+                .is_some_and(|into| into[1].as_array().is_some_and(|c| !c.is_empty()))
+        })
+    });
+    let (stepped, ()) = carried_where(written, |item| {
+        (item["steps"].as_array().unwrap().len() >= 2).then_some(())
+    });
+    let earlier = written["earlier"].as_array().unwrap().len();
+    vec![
+        (
+            "limit changes out of order",
+            Box::new(move |w| {
+                w["carried"][limited]["limits"]
+                    .as_array_mut()
+                    .unwrap()
+                    .swap(0, 1);
+            }),
+        ),
+        (
+            "a change to a negative limit",
+            Box::new(move |w| w["carried"][limited]["limits"][0][1] = (-1.0).into()),
+        ),
+        (
+            "more than 20 commits suspected",
+            Box::new(move |w| {
+                let commits: Vec<usize> = (0..21.min(earlier)).collect();
+                let into = &mut w["carried"][moved]["steps"][step][10];
+                into[0] = 1000.into();
+                into[1] = serde_json::json!(commits);
+                if earlier < 21 {
+                    into[1] = serde_json::json!(vec![0; 21]);
+                }
+            }),
+        ),
+        (
+            "a step that ends before it begins",
+            Box::new(move |w| {
+                let step = &mut w["carried"][stepped]["steps"][1];
+                let first = step[0].clone();
+                step[0] = step[1].clone();
+                step[1] = first;
+                if step[0] == step[1] {
+                    step[1] = serde_json::Value::from(step[0].as_u64().unwrap() - 1);
+                }
+            }),
+        ),
+        (
+            "a move with nothing to say when it began",
+            Box::new(move |w| {
+                let into = w["carried"][moved]["steps"][step][10]
+                    .as_array_mut()
+                    .unwrap();
+                into[1] = serde_json::json!([]);
+                into.truncate(2);
+            }),
+        ),
+    ]
 }
 
 #[test]
 fn a_folder_reads_its_newest_compact_file_of_this_branch_and_the_runs_it_does_not_hold() {
-    let generated = stage_history();
-    let runs = generated.runs.len();
-    let [older, newest] = files_at(&generated, 25, &[runs - 10, runs])
-        .try_into()
-        .unwrap();
-    let alone = analyse(
-        &generated.base,
-        &from_file(&newest),
-        None,
-        &AnalysisSettings::default(),
-    );
-    assert!(!alone.budgets.is_empty());
+    // A regression that opened long before the newest file's oldest run, and 20 runs newer
+    // than that file, so the runs read pass 200 and the oldest of its own fold.
+    let total = 320;
+    let mut scenario = Scenario::new(53, total);
+    scenario.budgets.push(shaped("old", total, |at| match at {
+        40..310 => 106.0,
+        _ => 100.0,
+    }));
+    let generated = scenario.generate();
+    let [older, newest] = files_at(&generated, 20, &[250, 300]).try_into().unwrap();
+    assert_eq!(newest.len(), 200);
+    let settings = AnalysisSettings::default();
+    let truth = every_run(&generated, total, &settings);
     // Another branch's file is not this branch's history.
     let mut elsewhere = serde_json::to_value(&newest).unwrap();
     elsewhere["base_ref"] = "release".into();
     let elsewhere = serde_json::to_vec(&elsewhere).unwrap();
     let mut other = SavedRuns::new();
     other.read("release.json", &elsewhere);
-    let none = analyse(&generated.base, &other, None, &AnalysisSettings::default());
+    let none = analyse(&generated.base, &other, None, &settings);
     assert!(
         none.commits.is_empty() && none.rejected.is_empty(),
         "{none:?}"
     );
-    // Beside the older file, every run and the other branch's file, the newest file reads
-    // as it does alone.
+    // Beside the older file, the other branch's file and every run, those it already
+    // carries among them, the newest file and the runs after it read as every run.
     let mut folder = SavedRuns::new();
     folder.read("older.json", &serde_json::to_vec(&older).unwrap());
     folder.read("release.json", &elsewhere);
@@ -1997,13 +2099,43 @@ fn a_folder_reads_its_newest_compact_file_of_this_branch_and_the_runs_it_does_no
         folder.add(run.run.head_sha.clone(), run.clone());
     }
     folder.read(PACK_FILE, &serde_json::to_vec(&newest).unwrap());
-    let read = analyse(&generated.base, &folder, None, &AnalysisSettings::default());
+    let read = analyse(&generated.base, &folder, None, &settings);
     assert!(read.rejected.is_empty(), "{:?}", read.rejected);
-    assert_eq!(read.commits, alone.commits);
-    assert_eq!(read.budgets.len(), alone.budgets.len());
-    for (one, other) in read.budgets.iter().zip(&alone.budgets) {
-        assert_same_judgement(one, other);
+    // Judged on the newest 200, the older carried, as a reader of every run judges them.
+    assert_eq!(read.commits, truth.commits[truth.commits.len() - 200..]);
+    assert_same_judgement(only(&read), only(&truth));
+    let fixed = regressions(only(&read)).last().copied().cloned().unwrap();
+    assert_eq!(fixed.state, RegressionState::Fixed, "{fixed:?}");
+    assert_eq!(judged(&fixed).closed_by, vec![sha(&generated, 310)]);
+}
+
+#[test]
+fn a_current_run_is_judged_against_what_a_compact_file_carries_as_against_every_run() {
+    let total = 320;
+    let mut scenario = Scenario::new(53, total);
+    scenario.budgets.push(shaped("old", total, |at| match at {
+        40..300 => 106.0,
+        _ => 100.0,
+    }));
+    let generated = scenario.generate();
+    let [file] = files_at(&generated, 20, &[290]).try_into().unwrap();
+    let settings = AnalysisSettings::default();
+    // The run of a pull request, measured as the regression's fix would be.
+    let current = generated.run_at(305).unwrap().clone();
+    let mut every = SavedRuns::new();
+    for run in &generated.runs[..290] {
+        every.add(run.run.head_sha.clone(), run.clone());
     }
+    let base = Base::new(
+        UNIT,
+        "main",
+        generated.base.commits[generated.base.commits.len() - 290..].to_vec(),
+    );
+    let [from_file, from_every] =
+        [from_file(&file), every].map(|saved| analyse(&base, &saved, Some(&current), &settings));
+    let judged_now = only(&from_file).current.clone().unwrap();
+    assert_eq!(Some(judged_now), only(&from_every).current.clone());
+    assert_same_judgement(only(&from_file), only(&from_every));
 }
 
 #[test]
