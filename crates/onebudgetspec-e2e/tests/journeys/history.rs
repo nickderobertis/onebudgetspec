@@ -452,15 +452,6 @@ fn committed_answers(directory: &Path) -> Value {
 
 const SINCE: &str = "2026-01-01T00:00:00Z";
 const UNTIL: &str = "2026-01-04T00:00:00Z";
-const STATES: [&str; 7] = [
-    "worse",
-    "fixed",
-    "accepted",
-    "better",
-    "normal",
-    "learning",
-    "unmeasured",
-];
 
 fn json(fixture: &FixtureReader, args: &[&str]) -> Value {
     let mut all: Vec<String> = args.iter().map(|arg| (*arg).to_owned()).collect();
@@ -486,7 +477,7 @@ fn as_args(args: &[String]) -> Vec<&str> {
 fn counted(rows: &[&Value]) -> Value {
     let mut totals = serde_json::Map::new();
     totals.insert("budgets".into(), json!(rows.len()));
-    for state in STATES {
+    for state in BudgetState::ALL.map(BudgetState::name) {
         let count = rows.iter().filter(|row| row["state"] == state).count();
         totals.insert(state.into(), json!(count));
     }
@@ -614,7 +605,7 @@ fn each_state_s_count_is_the_rows_listed_in_it() {
         &fixture,
         &as_args(&filtered(&["history", "list", "--limit", "100"], &[])),
     );
-    for state in STATES {
+    for state in BudgetState::ALL.map(BudgetState::name) {
         let listed = json(
             &fixture,
             &as_args(&filtered(

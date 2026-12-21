@@ -42,15 +42,7 @@ WIDGETS = "example.test/owner/widgets"
 GADGETS = "example.test/owner/gadgets"
 #: A window holding the whole fixture's history.
 SINCE, UNTIL = "2026-01-01T00:00:00Z", "2026-01-04T00:00:00Z"
-STATES: list[BudgetState] = [
-    "worse",
-    "fixed",
-    "accepted",
-    "better",
-    "normal",
-    "learning",
-    "unmeasured",
-]
+STATES: tuple[BudgetState, ...] = get_args(BudgetState.__value__)
 
 
 @dataclass(frozen=True)
@@ -139,7 +131,7 @@ class Question(BaseModel):
     labels: list[str] | None = None
     search: str | None = None
     states: list[BudgetState] | None = None
-    sort: Literal["change", "name"] | None = None
+    sort: Sort | None = None
     limit: int | None = None
     cursor: str | None = None
     id: str | None = None

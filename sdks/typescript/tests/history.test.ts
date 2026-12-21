@@ -19,6 +19,7 @@ import { reportSchemas } from "../src/generated/schemas.ts";
 import {
   configShow,
   type HistoryExportChange,
+  type HistorySort,
   type HistoryState,
   historyBudget,
   historyChange,
@@ -239,7 +240,7 @@ async function ask(
   };
   const page = {
     states: list(question, "states") as HistoryState[] | undefined,
-    sort: text(question, "sort") as "change" | "name" | undefined,
+    sort: text(question, "sort") as HistorySort | undefined,
     limit: count(question, "limit"),
     cursor: text(question, "cursor"),
   };

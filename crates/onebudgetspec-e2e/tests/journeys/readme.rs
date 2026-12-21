@@ -15,16 +15,6 @@ use serde_json::Value;
 
 use crate::common::{run_in, validate};
 
-/// The flags every verb takes, which the README states once rather than in each synopsis.
-const STATED_ONCE: [&str; 6] = [
-    "--config",
-    "--set",
-    "--output",
-    "--json",
-    "--help",
-    "--version",
-];
-
 fn document(name: &str) -> String {
     let text = fs::read_to_string(
         Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -98,15 +88,22 @@ fn help(verb: &[&str]) -> String {
     run.stdout
 }
 
-/// The flags `--help` lists for `verb`: each option line's long name.
-fn help_flags(verb: &[&str]) -> BTreeSet<String> {
-    help(verb)
-        .lines()
-        .map(str::trim_start)
-        .filter(|line| {
+/// Each option `--help` lists for `verb`, by its long name, with the line describing it.
+fn help_options(verb: &[&str]) -> BTreeMap<String, String> {
+    let text = help(verb);
+    let lines: Vec<&str> = text.lines().map(str::trim_start).collect();
+    lines
+        .iter()
+        .enumerate()
+        .filter(|(_, line)| {
             line.starts_with("--") || (line.starts_with('-') && line.get(2..4) == Some(", "))
         })
-        .flat_map(|line| flags(line.split("  ").next().unwrap_or(line)))
+        .flat_map(|(at, line)| {
+            let described = lines.get(at + 1).copied().unwrap_or_default().to_owned();
+            flags(line.split("  ").next().unwrap_or(line))
+                .into_iter()
+                .map(move |flag| (flag, described.clone()))
+        })
         .collect()
 }
 
@@ -133,17 +130,38 @@ fn each_synopsis_names_every_flag_its_verb_takes() {
         by_verb.entry(verb).or_default().extend(flags(line));
     }
     assert!(by_verb.len() >= 14, "{by_verb:?}");
+    let options: BTreeMap<&Vec<String>, BTreeMap<String, String>> = by_verb
+        .keys()
+        .map(|verb| {
+            let words: Vec<&str> = verb.iter().map(String::as_str).collect();
+            (verb, help_options(&words))
+        })
+        .collect();
+    // The flags every verb's `--help` lists, which the README states once beneath the
+    // synopses rather than in each.
+    let mut every = options
+        .values()
+        .map(|listed| listed.keys().cloned().collect());
+    let first: BTreeSet<String> = every.next().expect("a verb");
+    let stated_once = every.fold(first, |kept, listed: BTreeSet<String>| {
+        kept.intersection(&listed).cloned().collect()
+    });
     for (verb, stated) in &by_verb {
-        let words: Vec<&str> = verb.iter().map(String::as_str).collect();
-        let listed: BTreeSet<String> = help_flags(&words)
-            .into_iter()
-            .filter(|flag| !STATED_ONCE.contains(&flag.as_str()))
+        let listed: BTreeSet<String> = options[verb]
+            .keys()
+            .filter(|flag| !stated_once.contains(*flag))
+            .cloned()
             .collect();
         assert_eq!(stated, &listed, "onebudgetspec {}", verb.join(" "));
     }
-    let once = section(&readme, "## The command line");
-    for flag in ["--set", "--config", "--output", "--json"] {
-        assert!(once.contains(&format!("`{flag}")), "{flag} is stated once");
+    let prose = block.split("```").step_by(2).collect::<Vec<_>>().join("\n");
+    let any_verb = options.values().next().expect("a verb");
+    for flag in &stated_once {
+        // clap adds `--help` to every verb itself, and says so by "Print help".
+        if any_verb[flag].starts_with("Print help") {
+            continue;
+        }
+        assert!(prose.contains(&format!("`{flag}")), "{flag} is stated once");
     }
 }
 
