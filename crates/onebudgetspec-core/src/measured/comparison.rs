@@ -14,6 +14,7 @@ use std::collections::BTreeMap;
 use chrono::{DateTime, Utc};
 use schemars::JsonSchema;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde_json::value::RawValue;
 
 use super::MeasuredRun;
 use crate::comparison::{self, ComparisonInput, ComparisonReport, ComparisonRow, precedence};
@@ -43,6 +44,40 @@ pub struct MeasuredInput {
     /// The judgement it was saved with; `None` in an input an earlier release wrote.
     pub analysis: Option<ComparisonAnalysis>,
     schema_version: u32,
+    written: Option<Written>,
+}
+
+/// A saved judgement as its file wrote it, beside what it reads as. A replay never judges
+/// again, so where `analysis` is still what was read, it is written back as these very
+/// bytes: every figure exactly as saved, however the reader rounds a decimal.
+#[derive(Debug, Clone)]
+struct Written {
+    read: ComparisonAnalysis,
+    text: Box<RawValue>,
+}
+
+impl PartialEq for Written {
+    fn eq(&self, other: &Self) -> bool {
+        self.read == other.read && self.text.get() == other.text.get()
+    }
+}
+
+impl Written {
+    /// What to write for `analysis`: the saved bytes while it is still what they read as.
+    fn of<'a>(written: Option<&'a Self>, analysis: &'a ComparisonAnalysis) -> AnalysisOut<'a> {
+        match written {
+            Some(written) if written.read == *analysis => AnalysisOut::Saved(&written.text),
+            _ => AnalysisOut::Judged(analysis),
+        }
+    }
+}
+
+/// A judgement as it is written: as saved, or as judged here.
+#[derive(Serialize)]
+#[serde(untagged)]
+enum AnalysisOut<'a> {
+    Saved(&'a RawValue),
+    Judged(&'a ComparisonAnalysis),
 }
 
 /// A comparison report, the change's run with its additions, and how each budget was
@@ -56,6 +91,7 @@ pub struct MeasuredComparison {
     pub current: MeasuredRun,
     /// How each budget was judged, and by which settings.
     pub analysis: ComparisonAnalysis,
+    written: Option<Written>,
 }
 
 /// The judgement a comparison carries.
@@ -111,6 +147,7 @@ impl MeasuredInput {
             current: MeasuredRun::new(input.current),
             baseline: input.baseline.into_iter().map(MeasuredRun::new).collect(),
             analysis: None,
+            written: None,
         }
     }
 
@@ -169,6 +206,7 @@ impl MeasuredInput {
             baseline: figure_runs(&current, &history.base, &history.saved),
             current,
             analysis: Some(analysis),
+            written: None,
         }
     }
 }
@@ -222,6 +260,7 @@ impl MeasuredComparison {
             current: MeasuredRun::new(report.current.clone()),
             report,
             analysis: ComparisonAnalysis::new(Analysis::default()),
+            written: None,
         }
     }
 
@@ -356,10 +395,15 @@ fn compare_reading(
         row.flag = flagged(input, &analysis, row);
     }
     report.diagnostics.extend(notes);
+    let written = input
+        .written
+        .clone()
+        .filter(|written| Some(&written.read) == input.analysis.as_ref());
     MeasuredComparison {
         report,
         current: input.current.clone(),
         analysis,
+        written,
     }
 }
 
@@ -453,17 +497,29 @@ pub fn compare_json(bytes: &[u8], settings: &Analysis) -> Result<MeasuredCompari
 pub fn read_input(bytes: &[u8]) -> Result<(MeasuredInput, Vec<String>), String> {
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
-    struct SavedInput {
+    struct SavedInput<'a> {
         schema_version: u32,
         current: MeasuredRun,
         baseline: Vec<serde_json::Value>,
-        #[serde(default)]
-        analysis: Option<ComparisonAnalysis>,
+        #[serde(default, borrow)]
+        analysis: Option<&'a RawValue>,
     }
-    let saved: SavedInput = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
+    let saved: SavedInput<'_> = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
     if saved.schema_version != 1 {
         return Err("unsupported comparison input schema_version".into());
     }
+    let written = saved
+        .analysis
+        .filter(|text| text.get() != "null")
+        .map(|text| {
+            serde_json::from_str::<ComparisonAnalysis>(text.get())
+                .map(|read| Written {
+                    read,
+                    text: text.to_owned(),
+                })
+                .map_err(|error| format!("analysis: {error}"))
+        })
+        .transpose()?;
     comparison::validate_run(&saved.current.run)?;
     let mut diagnostics = Vec::new();
     let baseline = saved
@@ -485,7 +541,8 @@ pub fn read_input(bytes: &[u8]) -> Result<(MeasuredInput, Vec<String>), String> 
             schema_version: saved.schema_version,
             current: saved.current,
             baseline,
-            analysis: saved.analysis,
+            analysis: written.as_ref().map(|written| written.read.clone()),
+            written,
         },
         diagnostics,
     ))
@@ -530,13 +587,38 @@ struct ReportWire {
     analysis: Option<ComparisonAnalysis>,
 }
 
+/// What a measured input writes: [`InputWire`]'s members, its judgement as saved where it
+/// still reads as that.
+#[derive(Serialize)]
+struct InputOut<'a> {
+    schema_version: u32,
+    current: &'a MeasuredRun,
+    baseline: &'a [MeasuredRun],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    analysis: Option<AnalysisOut<'a>>,
+}
+
+/// What a measured comparison writes: [`ReportWire`]'s members, its judgement as saved where
+/// it still reads as that.
+#[derive(Serialize)]
+struct ReportOut<'a> {
+    schema_version: u32,
+    current: &'a MeasuredRun,
+    rows: &'a [ComparisonRow],
+    diagnostics: &'a [String],
+    analysis: AnalysisOut<'a>,
+}
+
 impl Serialize for MeasuredInput {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        InputWire {
+        InputOut {
             schema_version: self.schema_version,
-            current: self.current.clone(),
-            baseline: self.baseline.clone(),
-            analysis: self.analysis.clone(),
+            current: &self.current,
+            baseline: &self.baseline,
+            analysis: self
+                .analysis
+                .as_ref()
+                .map(|analysis| Written::of(self.written.as_ref(), analysis)),
         }
         .serialize(serializer)
     }
@@ -550,6 +632,7 @@ impl<'de> Deserialize<'de> for MeasuredInput {
             current: wire.current,
             baseline: wire.baseline,
             analysis: wire.analysis,
+            written: None,
         })
     }
 }
@@ -568,12 +651,12 @@ impl Serialize for MeasuredComparison {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let mut current = self.current.clone();
         current.run = self.report.current.clone();
-        ReportWire {
+        ReportOut {
             schema_version: self.report.schema_version,
-            current,
-            rows: self.report.rows.clone(),
-            diagnostics: self.report.diagnostics.clone(),
-            analysis: Some(self.analysis.clone()),
+            current: &current,
+            rows: &self.report.rows,
+            diagnostics: &self.report.diagnostics,
+            analysis: Written::of(self.written.as_ref(), &self.analysis),
         }
         .serialize(serializer)
     }
@@ -593,6 +676,7 @@ impl<'de> Deserialize<'de> for MeasuredComparison {
             analysis: wire
                 .analysis
                 .unwrap_or_else(|| ComparisonAnalysis::new(Analysis::default())),
+            written: None,
         })
     }
 }
