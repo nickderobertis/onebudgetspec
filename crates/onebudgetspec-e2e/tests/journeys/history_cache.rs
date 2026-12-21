@@ -177,11 +177,15 @@ fn derived_file(setup: &Setup) -> std::path::PathBuf {
         .expect("a derived file")
 }
 
+/// The bits of a NaN, as the derived file writes a figure.
+const NAN_BITS: u64 = 0x7ff8_0000_0000_0000;
+
 /// The derived file `current`, each time changed in one way that leaves it JSON of the
 /// right shape but not one this cache could have written: another layout, runs or budgets
 /// out of order, a run beyond the commits, a reading out of order, a limit that is not a
-/// number, a declaration of another budget, and a compact history of another repository or
-/// branch.
+/// number, a declaration of another budget, a reading of a declaration there is not, that
+/// ended before it started or is not a number, samples out of order, empty or not numbers,
+/// and a compact history of another repository or branch.
 fn semantic_damages(current: &Value) -> Vec<Value> {
     let changed = |change: &dyn Fn(&mut Value)| {
         let mut damaged = current.clone();
@@ -199,11 +203,40 @@ fn semantic_damages(current: &Value) -> Vec<Value> {
         changed(&|file| file["positions"][0] = json!(commits)),
         changed(&|file| reversed(&mut file["budgets"])),
         changed(&|file| reversed(&mut file["budgets"][0]["reads"])),
-        // The bits of a NaN.
         changed(&|file| {
-            file["budgets"][0]["versions"][0]["threshold"] = json!(0x7ff8_0000_0000_0000_u64);
+            file["budgets"][0]["versions"][0]["threshold"] = json!(NAN_BITS);
         }),
         changed(&|file| file["budgets"][0]["versions"][0]["listed"]["id"] = json!("another")),
+        // A reading of a declaration the budget does not have.
+        changed(&|file| {
+            let versions = file["budgets"][0]["versions"]
+                .as_array()
+                .expect("versions")
+                .len();
+            file["budgets"][0]["reads"][0]["version"] = json!(versions);
+        }),
+        // A reading that ended before it started.
+        changed(&|file| {
+            let read = &mut file["budgets"][0]["reads"][0];
+            read["started_at"] = json!("2026-01-02T00:00:00Z");
+            read["ended_at"] = json!("2026-01-01T00:00:00Z");
+        }),
+        // A reading that is not a number.
+        changed(&|file| {
+            file["budgets"][0]["reads"][0]["reading"] = json!({"value": NAN_BITS});
+        }),
+        // Samples whose lowest is above their highest, none at all, and not a number.
+        changed(&|file| {
+            file["budgets"][0]["reads"][0]["samples"] =
+                json!([3, 2.0_f64.to_bits(), 1.0_f64.to_bits()]);
+        }),
+        changed(&|file| {
+            file["budgets"][0]["reads"][0]["samples"] =
+                json!([0, 1.0_f64.to_bits(), 2.0_f64.to_bits()]);
+        }),
+        changed(&|file| {
+            file["budgets"][0]["reads"][0]["samples"] = json!([3, 1.0_f64.to_bits(), NAN_BITS]);
+        }),
         // The compact history it carries is of another repository, then another branch.
         changed(&|file| {
             assert!(file["pack"].is_object(), "it carries a compact history");

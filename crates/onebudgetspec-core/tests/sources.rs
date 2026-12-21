@@ -348,6 +348,31 @@ fn a_cache_program_s_every_malformed_answer_is_refused_by_name() {
 }
 
 #[test]
+fn a_cache_program_s_value_is_read_as_base64_with_or_without_its_padding() {
+    let dir = tempfile::tempdir().unwrap();
+    let get = |name: &str, value: &str| {
+        let answer = format!(r#"{{"value":"{value}"}}"#);
+        ProgramCache::new(Program::new(program(dir.path(), name, &answer, 0)).unwrap()).get("k")
+    };
+    assert_eq!(get("padded", "TWE=").unwrap(), Some(b"Ma".to_vec()));
+    assert_eq!(get("unpadded", "TWE").unwrap(), Some(b"Ma".to_vec()));
+    assert_eq!(get("one", "TQ==").unwrap(), Some(b"M".to_vec()));
+    assert_eq!(get("empty", "").unwrap(), Some(Vec::new()));
+    for (name, value) in [
+        ("short-padding", "TQ="),
+        ("long-padding", "TWE=="),
+        ("only-padding", "===="),
+        ("one-digit", "TWFuA"),
+        ("one-digit-padded", "TWFuA==="),
+        ("left-over-bits", "TWF="),
+        ("left-over-bit", "TR=="),
+    ] {
+        let error = get(name, value).unwrap_err();
+        assert!(error.reason.contains("not base64"), "{value}: {error}");
+    }
+}
+
+#[test]
 fn the_host_cache_s_directory_follows_the_environment() {
     let owned = |pairs: &[(&str, &str)]| -> Vec<(String, String)> {
         pairs
