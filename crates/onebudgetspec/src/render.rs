@@ -464,7 +464,10 @@ pub fn refreshed_line(unit: &onebudgetspec_core::history::Refreshed) -> String {
     use std::fmt::Write as _;
     let mut line = format!(
         "{}: {} base run(s) held; {} request(s), {} charged",
-        unit.repository, unit.runs, unit.cost.requests, unit.cost.charged
+        unit.repository,
+        unit.runs,
+        unit.cost.requests(),
+        unit.cost.charged()
     );
     if !unit.found.is_empty() {
         let _ = write!(line, "; found results of {}", unit.found.join(", "));

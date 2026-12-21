@@ -47,7 +47,9 @@ fn refresh(named: &[String]) -> Result<String, String> {
         let _ = writeln!(
             lines,
             "{}: {} base run(s) held; {} request(s)",
-            unit.repository, unit.runs, unit.cost.requests
+            unit.repository,
+            unit.runs,
+            unit.cost.requests()
         );
     }
     Ok(lines)

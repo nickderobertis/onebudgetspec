@@ -29,22 +29,60 @@ use super::cache::{Program, run_program};
 /// The program asked when the `provider` setting names none.
 pub const DEFAULT_PROVIDER: &str = "onebudgetspec-provider";
 
-/// What an answer cost against a host's allowance.
-#[non_exhaustive]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
-#[serde(deny_unknown_fields)]
+/// What an answer cost against a host's allowance: the requests sent to the host, and of
+/// those, the ones counted against it, never more.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Cost {
-    /// Requests sent to the host.
-    pub requests: u32,
-    /// Of those, the ones counted against its allowance.
-    pub charged: u32,
+    requests: u32,
+    charged: u32,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CostWire {
+    requests: u32,
+    charged: u32,
+}
+
+impl<'de> Deserialize<'de> for Cost {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let wire = CostWire::deserialize(deserializer)?;
+        Self::new(wire.requests, wire.charged).ok_or_else(|| {
+            serde::de::Error::custom(format!(
+                "a cost charging {} of {} requests",
+                wire.charged, wire.requests
+            ))
+        })
+    }
 }
 
 impl Cost {
-    /// `requests` sent, `charged` of them counted.
+    /// `requests` sent, `charged` of them counted; `None` when more are charged than sent.
     #[must_use]
-    pub fn new(requests: u32, charged: u32) -> Self {
-        Self { requests, charged }
+    pub fn new(requests: u32, charged: u32) -> Option<Self> {
+        (charged <= requests).then_some(Self { requests, charged })
+    }
+
+    /// Requests sent to the host.
+    #[must_use]
+    pub fn requests(self) -> u32 {
+        self.requests
+    }
+
+    /// Of those, the ones counted against its allowance.
+    #[must_use]
+    pub fn charged(self) -> u32 {
+        self.charged
+    }
+
+    /// What was spent since `earlier`, a cost this one includes.
+    #[must_use]
+    pub fn since(self, earlier: Self) -> Self {
+        let requests = self.requests.saturating_sub(earlier.requests);
+        Self {
+            requests,
+            charged: self.charged.saturating_sub(earlier.charged).min(requests),
+        }
     }
 }
 
@@ -52,6 +90,7 @@ impl Add for Cost {
     type Output = Self;
 
     fn add(self, other: Self) -> Self {
+        // Each part saturates alone, so no more are charged than sent.
         Self {
             requests: self.requests.saturating_add(other.requests),
             charged: self.charged.saturating_add(other.charged),

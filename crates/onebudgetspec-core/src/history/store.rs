@@ -243,10 +243,7 @@ pub fn refresh(store: &Store, units: &[Unit]) -> Result<Vec<Refreshed>, HistoryE
             Ok(Refreshed {
                 repository: unit.repository.clone(),
                 runs: held.commits().len(),
-                cost: Cost::new(
-                    after.requests - before.requests,
-                    after.charged - before.charged,
-                ),
+                cost: after.since(before),
                 found,
                 waiting,
             })

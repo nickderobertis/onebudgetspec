@@ -172,6 +172,7 @@ fn a_provider_program_s_every_malformed_answer_is_refused_by_name() {
     );
     assert!(error.reason.contains("`provider`"), "{error}");
     assert!(Program::new(Vec::new()).is_none());
+    assert!(Cost::new(1, 2).is_none(), "no more charged than sent");
     assert!(Program::new(vec![" ".into()]).is_none());
 
     let query = Recorder::query();
@@ -193,6 +194,11 @@ fn a_provider_program_s_every_malformed_answer_is_refused_by_name() {
             r#"{"entries":[],"complete":true}"#,
             0,
             "answered entries with",
+        ),
+        (
+            r#"{"entries":[],"complete":true,"cost":{"requests":1,"charged":2}}"#,
+            0,
+            "charging 2 of 1 requests",
         ),
     ] {
         let provider = ProgramProvider::new(
@@ -246,7 +252,7 @@ fn a_provider_program_s_every_malformed_answer_is_refused_by_name() {
     let downloaded = provider.entry("r", "k", dir.path()).unwrap();
     assert_eq!(
         downloaded,
-        Downloaded::new(vec![PACK_FILE.into()], Cost::new(1, 1))
+        Downloaded::new(vec![PACK_FILE.into()], Cost::new(1, 1).unwrap())
     );
     assert_eq!(provider.command().program(), "node");
 }
@@ -330,9 +336,22 @@ fn the_host_cache_s_directory_follows_the_environment() {
     ));
 }
 
-/// A cache in memory that offers no claims.
-#[derive(Default)]
-struct Memory(Mutex<HashMap<String, Vec<u8>>>);
+/// A cache in memory that offers no claims; its clones share it.
+#[derive(Default, Clone)]
+struct Memory(std::sync::Arc<Mutex<HashMap<String, Vec<u8>>>>);
+
+impl Memory {
+    /// Replace the value under `key` with text no reader understands.
+    fn damage(&self, key: &str) {
+        let mut values = self.0.lock().unwrap();
+        assert!(
+            values.contains_key(key),
+            "{key} is held: {:?}",
+            values.keys()
+        );
+        values.insert(key.to_owned(), b"{ damaged".to_vec());
+    }
+}
 
 impl Cache for Memory {
     fn get(&self, key: &str) -> Result<Option<Vec<u8>>, CacheError> {
@@ -397,6 +416,21 @@ struct Serving {
     downloads: Mutex<usize>,
 }
 
+impl Serving {
+    /// The newest commit of `generated`, its whole history packed as one entry.
+    fn newest(generated: &onebudgetspec_core::testing::Generated) -> Self {
+        let mut oldest_first = generated.base.commits.clone();
+        oldest_first.reverse();
+        let pack = pack_append(None, &generated.runs, &oldest_first).unwrap();
+        let newest = &generated.base.commits[0];
+        Self {
+            entry: ListedEntry::new("only", "main", &newest.sha, newest.committed_at),
+            pack: serde_json::to_vec(&pack.history).unwrap(),
+            downloads: Mutex::new(0),
+        }
+    }
+}
+
 impl Provider for Serving {
     fn workspace(&self, _: &Path) -> Result<Workspace, ProviderError> {
         Err(ProviderError::new("no checkout"))
@@ -412,7 +446,7 @@ impl Provider for Serving {
             entries,
             true,
             Some("one".into()),
-            Cost::new(1, 1),
+            Cost::new(1, 1).unwrap(),
         ))
     }
 
@@ -421,7 +455,7 @@ impl Provider for Serving {
         fs::write(output.join(PACK_FILE), &self.pack).unwrap();
         Ok(Downloaded::new(
             vec![PACK_FILE.into(), "unknown.txt".into()],
-            Cost::new(1, 1),
+            Cost::new(1, 1).unwrap(),
         ))
     }
 
@@ -509,7 +543,7 @@ fn a_held_history_shows_each_budget_s_distinct_measurements_replays_and_stretche
     assert_eq!(measurements.last().unwrap().measured_as.unit, "ms");
     assert!(held.budget("budgets.yaml", "none").is_none());
     let refreshed = history::refresh(&store, &[unit]).unwrap();
-    assert_eq!(refreshed[0].cost, Cost::new(1, 1));
+    assert_eq!(refreshed[0].cost, Cost::new(1, 1).unwrap());
     assert_eq!(refreshed[0].runs, 40);
 }
 
@@ -584,7 +618,7 @@ impl Provider for Results {
         } else {
             Vec::new()
         };
-        Ok(Listing::new(entries, true, None, Cost::new(1, 1)))
+        Ok(Listing::new(entries, true, None, Cost::new(1, 1).unwrap()))
     }
 
     fn entry(&self, _: &str, key: &str, output: &Path) -> Result<Downloaded, ProviderError> {
@@ -598,7 +632,7 @@ impl Provider for Results {
         }
         Ok(Downloaded::new(
             files.iter().map(|(name, _)| (*name).to_owned()).collect(),
-            Cost::new(1, 1),
+            Cost::new(1, 1).unwrap(),
         ))
     }
 
@@ -691,7 +725,12 @@ impl Provider for Slow {
         if query.artifact == "budget-history" {
             std::thread::sleep(history::RENEW_EVERY + Duration::from_millis(500));
         }
-        Ok(Listing::new(Vec::new(), true, None, Cost::new(1, 1)))
+        Ok(Listing::new(
+            Vec::new(),
+            true,
+            None,
+            Cost::new(1, 1).unwrap(),
+        ))
     }
 
     fn entry(&self, _: &str, _: &str, _: &Path) -> Result<Downloaded, ProviderError> {
@@ -714,7 +753,7 @@ fn a_renewal_that_fails_leaves_the_fetch_to_finish_and_store_its_answer() {
     let refreshed = history::refresh(&store, &[Unit::new("owner/repo")]).unwrap();
     assert_eq!(
         refreshed[0].cost,
-        Cost::new(2, 2),
+        Cost::new(2, 2).unwrap(),
         "the history and results listings"
     );
     assert!(*renewals.lock().unwrap() >= 1, "a renewal was tried");
@@ -811,11 +850,14 @@ impl Provider for Unwritten {
         } else {
             Vec::new()
         };
-        Ok(Listing::new(entries, true, None, Cost::new(1, 1)))
+        Ok(Listing::new(entries, true, None, Cost::new(1, 1).unwrap()))
     }
 
     fn entry(&self, _: &str, _: &str, _: &Path) -> Result<Downloaded, ProviderError> {
-        Ok(Downloaded::new(vec![PACK_FILE.into()], Cost::new(1, 1)))
+        Ok(Downloaded::new(
+            vec![PACK_FILE.into()],
+            Cost::new(1, 1).unwrap(),
+        ))
     }
 
     fn commits(&self, _: &CommitsQuery) -> Result<CommitListing, ProviderError> {
@@ -882,7 +924,7 @@ impl Provider for OnlyRuns {
             .iter()
             .map(|commit| history::provider::ListedCommit::new(commit.clone(), Vec::new()))
             .collect();
-        Ok(CommitListing::new(listed, true, Cost::new(1, 1)))
+        Ok(CommitListing::new(listed, true, Cost::new(1, 1).unwrap()))
     }
 }
 
@@ -964,7 +1006,7 @@ impl Provider for CutShort {
                 Vec::new(),
                 true,
                 Some("none".into()),
-                Cost::new(1, 0),
+                Cost::new(1, 0).unwrap(),
             ));
         }
         let mut queries = self.queries.lock().unwrap();
@@ -975,14 +1017,14 @@ impl Provider for CutShort {
                 vec![entry("e3")],
                 false,
                 Some("partial".into()),
-                Cost::new(1, 1),
+                Cost::new(1, 1).unwrap(),
             )
         } else {
             Listing::new(
                 vec![entry("e3"), entry("e2"), entry("e1")],
                 true,
                 Some("whole".into()),
-                Cost::new(1, 1),
+                Cost::new(1, 1).unwrap(),
             )
         })
     }
@@ -1106,9 +1148,9 @@ impl Provider for CommitsCutShort {
                 .collect()
         };
         Ok(if queries.len() == 1 {
-            CommitListing::new(listed(1), false, Cost::new(1, 1))
+            CommitListing::new(listed(1), false, Cost::new(1, 1).unwrap())
         } else {
-            CommitListing::new(listed(self.commits.len()), true, Cost::new(1, 1))
+            CommitListing::new(listed(self.commits.len()), true, Cost::new(1, 1).unwrap())
         })
     }
 }
@@ -1144,4 +1186,80 @@ fn a_commit_listing_cut_short_is_asked_again_from_where_the_last_whole_one_ended
         2,
         "a whole listing covers every run"
     );
+}
+
+#[test]
+fn a_damaged_listing_summary_list_of_commits_or_of_changes_is_recovered_without_downloading() {
+    let mut scenario = Scenario::new(31, 6);
+    scenario.budgets.push(BudgetScenario::new("b", 5.0, 1.0));
+    let generated = scenario.generate();
+    let memory = Memory::default();
+    let store = Store::new(Serving::newest(&generated), memory.clone());
+    let unit = Unit::new("owner/repo");
+    let held = history::held(&store, &unit).unwrap();
+    let spent = store.spent();
+    assert_eq!(
+        spent,
+        Cost::new(2, 2).unwrap(),
+        "one listing and one download"
+    );
+
+    // A damaged summary is worked out again from the entry held, asking nothing.
+    memory.damage("v1/summary/owner/repo/only");
+    assert_eq!(history::held(&store, &unit).unwrap(), held);
+    assert_eq!(store.spent(), spent);
+
+    // A damaged listing is listed again, whole; the entry held is not downloaded again.
+    memory.damage("v1/listing/owner/repo/budget-history");
+    assert_eq!(history::held(&store, &unit).unwrap(), held);
+    let relisted = store.spent().since(spent);
+    assert_eq!((relisted.requests(), relisted.charged()), (1, 1));
+
+    // A damaged list of changes waiting for a result is forgotten, as a cache that lost it
+    // would: the change is remembered again the next time it is asked about.
+    assert!(
+        history::change_result(&store, &unit, "waiting")
+            .unwrap()
+            .is_none()
+    );
+    memory.damage("v1/pending/owner/repo/changes");
+    let refreshed = history::refresh(&store, std::slice::from_ref(&unit)).unwrap();
+    assert!(refreshed[0].waiting.is_empty());
+    assert!(
+        history::change_result(&store, &unit, "waiting")
+            .unwrap()
+            .is_none()
+    );
+    let refreshed = history::refresh(&store, std::slice::from_ref(&unit)).unwrap();
+    assert_eq!(refreshed[0].waiting, ["waiting"]);
+}
+
+#[test]
+fn a_damaged_list_of_commits_is_listed_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let generated = Scenario::new(37, 3).generate();
+    let folder = dir.path().join("runs");
+    fs::create_dir_all(&folder).unwrap();
+    for (at, run) in generated.runs.iter().enumerate() {
+        fs::write(
+            folder.join(format!("{at}.json")),
+            serde_json::to_vec(run).unwrap(),
+        )
+        .unwrap();
+    }
+    let memory = Memory::default();
+    let provider = OnlyRuns {
+        results: Results {
+            entries: Vec::new(),
+        },
+        commits: generated.base.commits.clone(),
+    };
+    let store = Store::new(provider, memory.clone());
+    let unit = Unit::new("owner/repo").measured(Measurements::Folder { path: folder });
+    let held = history::held(&store, &unit).unwrap();
+    assert_eq!(held.commits().len(), 3);
+    let spent = store.spent();
+    memory.damage("v1/commits/owner/repo/main");
+    assert_eq!(history::held(&store, &unit).unwrap(), held);
+    assert_eq!(store.spent().since(spent).requests(), 1, "listed once more");
 }
