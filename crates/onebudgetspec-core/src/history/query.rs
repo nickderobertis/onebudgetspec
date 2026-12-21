@@ -276,6 +276,20 @@ pub enum Sort {
     Name,
 }
 
+impl Sort {
+    /// Every order, the default first.
+    pub const ALL: [Self; 2] = [Self::Change, Self::Name];
+
+    /// Its name on the command line and in each SDK.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Change => "change",
+            Self::Name => "name",
+        }
+    }
+}
+
 /// Which budgets a query keeps.
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq, Default)]

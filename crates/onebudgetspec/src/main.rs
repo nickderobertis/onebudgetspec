@@ -501,7 +501,11 @@ fn states(args: &cli::RowsArgs) -> Vec<history::BudgetState> {
 }
 
 fn sort(args: &cli::RowsArgs) -> history::Sort {
-    match args.sort {
+    sort_of(args.sort)
+}
+
+fn sort_of(sort: cli::SortArg) -> history::Sort {
+    match sort {
         cli::SortArg::Change => history::Sort::Change,
         cli::SortArg::Name => history::Sort::Name,
     }
@@ -834,4 +838,33 @@ fn run_report(
         Output::Text => write!(stdout, "{}", measured::render_text(&compared)),
     };
     Ok(delivered(written, compared.exit_code()))
+}
+
+#[cfg(test)]
+mod sort_tests {
+    use clap::ValueEnum;
+    use onebudgetspec_core::history::Sort;
+
+    use super::{cli::SortArg, sort_of};
+
+    /// `--sort` offers every order the library has, each by its name, and asks for that one.
+    #[test]
+    fn every_order_the_library_has_is_offered_by_its_name() {
+        let offered: Vec<(String, Sort)> = SortArg::value_variants()
+            .iter()
+            .map(|arg| {
+                let name = arg
+                    .to_possible_value()
+                    .expect("shown")
+                    .get_name()
+                    .to_owned();
+                (name, sort_of(*arg))
+            })
+            .collect();
+        let held: Vec<(String, Sort)> = Sort::ALL
+            .into_iter()
+            .map(|sort| (sort.name().to_owned(), sort))
+            .collect();
+        assert_eq!(offered, held);
+    }
 }

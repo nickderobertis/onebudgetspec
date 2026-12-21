@@ -231,7 +231,7 @@ fn strip_additions(schema: &mut Value, found: &mut Vec<String>) {
 /// A history document's copy of one of the history's own types, taking each of its members
 /// unchanged and adding only `added`: a member the original gains or changes fails here
 /// until the copy holds it too.
-fn holds_every_member_of(copy: &Value, original: &Value, added: &str, what: &str) {
+fn holds_every_member_of(copy: &Value, original: &Value, added: &[&str], what: &str) {
     let members = |schema: &Value| -> serde_json::Map<String, Value> {
         let mut members = schema["properties"]
             .as_object()
@@ -245,10 +245,12 @@ fn holds_every_member_of(copy: &Value, original: &Value, added: &str, what: &str
         members
     };
     let mut copied = members(copy);
-    assert!(copied.remove(added).is_some(), "{what} adds no {added}");
+    for member in added {
+        assert!(copied.remove(*member).is_some(), "{what} adds no {member}");
+    }
     assert_eq!(copied, members(original), "{what}'s members");
     let mut required: Vec<Value> = copy["required"].as_array().expect("required").clone();
-    required.retain(|member| member != added);
+    required.retain(|member| !added.iter().any(|added| member == added));
     assert_eq!(
         &required,
         original["required"].as_array().expect("required"),
@@ -263,13 +265,81 @@ fn a_budget_s_steps_and_an_index_s_changes_hold_every_member_of_a_step_and_a_cha
     holds_every_member_of(
         &value(schema_for!(BudgetStep)),
         &value(schema_for!(Step)),
-        "stretch",
+        &["stretch"],
         "BudgetStep",
     );
     holds_every_member_of(
         &value(schema_for!(IndexChange)),
         &value(schema_for!(Change)),
-        "state",
+        &["state"],
         "IndexChange",
     );
+}
+
+/// An export's index is a list of every row: each member of `history-list`, its rows those
+/// of an index, and the budgets removed and changes exported beside them.
+#[test]
+fn an_index_holds_every_member_of_a_list() {
+    use onebudgetspec_core::history::{HistoryIndex, HistoryList};
+    let without_rows = |schema: Value, row: &str| {
+        let mut schema = schema;
+        let rows = schema["properties"]
+            .as_object_mut()
+            .expect("properties")
+            .remove("rows")
+            .expect("rows");
+        assert_eq!(rows["items"]["$ref"], format!("#/$defs/{row}"));
+        schema
+    };
+    holds_every_member_of(
+        &without_rows(
+            serde_json::to_value(schema_for!(HistoryIndex)).unwrap(),
+            "IndexRow",
+        ),
+        &without_rows(
+            serde_json::to_value(schema_for!(HistoryList)).unwrap(),
+            "BudgetRow",
+        ),
+        &["removed", "exported_changes"],
+        "HistoryIndex",
+    );
+}
+
+/// A stretch states each thing whose change starts a new one, as `remeasured` names it.
+#[test]
+fn a_stretch_states_everything_whose_change_remeasures_a_budget() {
+    use onebudgetspec_core::history::{BudgetStretch, Remeasure};
+    let stretch = serde_json::to_value(schema_for!(BudgetStretch)).unwrap();
+    let remeasure = serde_json::to_value(schema_for!(Remeasure)).unwrap();
+    let names: Vec<&str> = remeasure["oneOf"]
+        .as_array()
+        .map(|choices| {
+            choices
+                .iter()
+                .filter_map(|choice| choice["const"].as_str())
+                .collect()
+        })
+        .or_else(|| {
+            remeasure["enum"]
+                .as_array()
+                .map(|names| names.iter().filter_map(Value::as_str).collect())
+        })
+        .expect("Remeasure's names");
+    assert!(!names.is_empty());
+    for name in names {
+        // A stretch's own `unit` would read as the budget's, so it says `measure_unit`.
+        let member = if name == "unit" { "measure_unit" } else { name };
+        assert!(
+            stretch["properties"].get(member).is_some(),
+            "a stretch states no {member}"
+        );
+        assert!(
+            stretch["required"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|required| required == member),
+            "a stretch may leave out {member}"
+        );
+    }
 }

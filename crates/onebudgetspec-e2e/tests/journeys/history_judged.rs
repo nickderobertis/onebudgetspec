@@ -495,6 +495,21 @@ fn a_reader_s_setting_judges_the_list_tree_and_each_budget_as_the_library_does_w
             s.noise_floor_percent = 4.0;
         }),
     ];
+    // Each key a repository's `analysis` holds is changed once.
+    let keys: Vec<&str> = cases
+        .iter()
+        .map(|(set, _)| set.split('=').next().expect("a key"))
+        .collect();
+    let analysis = own_answers["list"]["units"][0]["analysis"]
+        .as_object()
+        .expect("analysis");
+    let held: Vec<String> = analysis
+        .keys()
+        .map(|key| format!("analysis.{key}"))
+        .collect();
+    let mut sorted = keys.clone();
+    sorted.sort_unstable();
+    assert_eq!(sorted, held, "a case for every key");
     for (set, change) in cases {
         let asked = host.requests().len();
         let changed = answers(&setup, &["--set", set], false);

@@ -9,7 +9,7 @@ use std::fs;
 use std::path::Path;
 
 use onebudgetspec_core::history::{
-    DEFAULT_HISTORY_ARTIFACT, DEFAULT_RESULTS_ARTIFACT, PACK_FILE, ROLLING_FILE, RUN_FILE,
+    DEFAULT_HISTORY_ARTIFACT, DEFAULT_RESULTS_ARTIFACT, PACK_FILE, ROLLING_FILE, RUN_FILE, Sort,
 };
 use serde_json::Value;
 
@@ -252,14 +252,22 @@ fn the_states_and_paging_defaults_are_the_binary_s() {
         .and_then(|rest| rest.split("[default: ").nth(1))
         .and_then(|rest| rest.split(']').next())
         .expect("the default sort");
-    assert_eq!(sort, "change");
+    assert_eq!(sort, Sort::default().name());
     assert!(asking.contains("Rows are ranked by their change in standard deviations, largest first (`--sort name` for alphabetical)"));
+    // Each verb that sorts offers every order, and its synopsis names each.
+    let orders = Sort::ALL.map(Sort::name);
+    let synopsis = format!("[--sort {}]", orders.join("|"));
+    let block = section(&readme, "## The command line");
     for verb in ["list", "change"] {
         let help = help(&["history", verb]);
-        assert!(
-            help.contains("- change: ") && help.contains("- name: "),
-            "{verb}"
-        );
+        for order in orders {
+            assert!(help.contains(&format!("- {order}: ")), "{verb}: {order}");
+        }
+        let line = block
+            .lines()
+            .find(|line| line.starts_with(&format!("onebudgetspec history {verb} ")))
+            .expect("a synopsis");
+        assert!(line.contains(&synopsis), "{verb}: {line}");
     }
 }
 
