@@ -209,6 +209,27 @@ fn program(dir: &Path, name: &str, answer: &str, status: i32) -> Vec<String> {
 }
 
 #[test]
+fn costs_add_up_and_stop_at_the_largest_count_never_charging_more_than_was_sent() {
+    let cost = |requests, charged| Cost::new(requests, charged).unwrap();
+    let sum = cost(2, 1) + cost(3, 3);
+    assert_eq!((sum.requests(), sum.charged()), (5, 4));
+    // Requests stop at the largest count while what was charged still grows.
+    let sum = cost(u32::MAX, 0) + cost(1, 1);
+    assert_eq!((sum.requests(), sum.charged()), (u32::MAX, 1));
+    // Both stop there, and no more are charged than sent.
+    let sum = cost(u32::MAX, u32::MAX - 1) + cost(5, 5);
+    assert_eq!((sum.requests(), sum.charged()), (u32::MAX, u32::MAX));
+    for (first, second) in [
+        (cost(u32::MAX, u32::MAX), cost(u32::MAX, 7)),
+        (cost(u32::MAX - 3, 2), cost(9, 9)),
+    ] {
+        let sum = first + second;
+        assert!(sum.charged() <= sum.requests(), "{sum:?}");
+        assert_eq!(Cost::new(sum.requests(), sum.charged()), Some(sum));
+    }
+}
+
+#[test]
 fn a_provider_program_s_every_malformed_answer_is_refused_by_name() {
     let dir = tempfile::tempdir().unwrap();
     let missing =
