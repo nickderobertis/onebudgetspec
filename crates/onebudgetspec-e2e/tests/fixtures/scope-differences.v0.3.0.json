@@ -18,10 +18,7 @@
           "description": null,
           "labels": [],
           "measure": "reported",
-          "command": [
-            "node",
-            "measure.js"
-          ],
+          "command": ["node", "measure.js"],
           "unit": "ms",
           "direction": "max",
           "threshold": 12.0,
@@ -33,10 +30,7 @@
           "description": null,
           "labels": [],
           "measure": "reported",
-          "command": [
-            "node",
-            "measure.js"
-          ],
+          "command": ["node", "measure.js"],
           "unit": "ms",
           "direction": "max",
           "threshold": 12.0,
@@ -48,10 +42,7 @@
           "description": null,
           "labels": [],
           "measure": "reported",
-          "command": [
-            "node",
-            "measure.js"
-          ],
+          "command": ["node", "measure.js"],
           "unit": "ms",
           "direction": "max",
           "threshold": 12.0,
@@ -63,10 +54,7 @@
           "description": null,
           "labels": [],
           "measure": "reported",
-          "command": [
-            "node",
-            "measure.js"
-          ],
+          "command": ["node", "measure.js"],
           "unit": "ms",
           "direction": "max",
           "threshold": 12.0,
@@ -78,10 +66,7 @@
           "description": null,
           "labels": [],
           "measure": "reported",
-          "command": [
-            "node",
-            "measure.js"
-          ],
+          "command": ["node", "measure.js"],
           "unit": "ms",
           "direction": "max",
           "threshold": 12.0,
@@ -93,10 +78,7 @@
           "description": null,
           "labels": [],
           "measure": "reported",
-          "command": [
-            "node",
-            "measure.js"
-          ],
+          "command": ["node", "measure.js"],
           "unit": "ms",
           "direction": "max",
           "threshold": 12.0,
@@ -108,10 +90,7 @@
           "description": null,
           "labels": [],
           "measure": "reported",
-          "command": [
-            "node",
-            "measure.js"
-          ],
+          "command": ["node", "measure.js"],
           "unit": "ms",
           "direction": "max",
           "threshold": 12.0,
@@ -372,8 +351,6 @@
         "unavailable": "measurement/command scope mismatch (8 of 8 baseline samples)"
       }
     ],
-    "diagnostics": [
-      "baseline: 8 base commits, base-00 \u2026 base-07"
-    ]
+    "diagnostics": ["baseline: 8 base commits, base-00 \u2026 base-07"]
   }
 }
