@@ -106,8 +106,8 @@ impl std::error::Error for CacheError {}
 
 /// A store of values by key, shared by the programs of a host.
 ///
-/// Only [`Cache::get`] and [`Cache::put`] are required; [`Cache::claim`] and
-/// [`Cache::release`] answer [`ClaimState::Unsupported`] unless a cache offers claims.
+/// Only [`Cache::get`] and [`Cache::put`] are required; unless a cache offers claims,
+/// [`Cache::claim`] answers [`ClaimState::Unsupported`] and [`Cache::release`] does nothing.
 pub trait Cache: Send + Sync {
     /// The value held under `key`, or `None` when it holds none.
     ///
@@ -367,14 +367,13 @@ fn new_mark() -> Mark {
     ))
 }
 
-/// A key as one file name: letters, digits, `.`, `_` and `-` as they are, every other byte
-/// as `%` and its two hex digits; a name too long for a file system keeps its start and adds
-/// a hash of the whole key.
+/// A key as one file name: lowercase letters, digits, `_` and `-` as they are, every other
+/// byte as `%` and its two lowercase hex digits; a name too long for a file system keeps its
+/// start and adds a hash of the whole key.
 fn file_name(key: &str) -> String {
-    // Only lowercase letters, digits, `_` and `-` stand for themselves, and every other
-    // byte is `%` and two lowercase hex digits, so a name is all lowercase and holds no
-    // dot: a disk that folds letter case, or drops a trailing dot or space as Windows
-    // does, still gives distinct keys distinct files, and no name is hidden or `..`.
+    // So a name is all lowercase and holds no dot: a disk that folds letter case, or drops
+    // a trailing dot or space as Windows does, still gives distinct keys distinct files,
+    // and no name is hidden or `..`.
     let mut name = String::with_capacity(key.len());
     for byte in key.bytes() {
         if byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'_' | b'-') {
