@@ -347,7 +347,7 @@ fn now_vs_base(row: &ComparisonRow, judged: Option<&Judgements<'_>>) -> String {
             let _ = write!(text, "<br>measured {at}");
         }
         for note in judged.notes(row) {
-            let _ = write!(text, "<br>{}", cell(&note));
+            let _ = write!(text, "<br>{}", cell(&note.text));
         }
     }
     text

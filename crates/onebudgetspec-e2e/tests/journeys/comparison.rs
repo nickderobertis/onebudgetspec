@@ -1035,7 +1035,6 @@ fn every_value_states_when_it_was_measured_and_its_link() {
         markdown_row(&markdown, "steady")
             .contains("[Dashboard](https://dashboards.example.test/steady)")
     );
-    // None where there is none.
     assert!(!markdown_row(&markdown, "small").contains("]("));
     let own = text_line(&text, "  Measured at their own time or linked", "build");
     assert!(

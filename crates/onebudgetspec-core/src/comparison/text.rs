@@ -1,7 +1,7 @@
 //! The budget report as plain text for a log: the verdict first, then the enforced budgets
 //! failing the check, then everything that does not fail it, then the diagnostics.
 
-use super::judged::Judgements;
+use super::judged::{Judgements, NoteKind};
 use super::{ComparisonReport, ComparisonRow, short_sha};
 use crate::text::{against_limit, amount, figure, one_line};
 use crate::{CheckResult, Verdict};
@@ -235,7 +235,7 @@ fn judged_groups(
     judged: &Judgements<'_>,
 ) -> Vec<(&'static str, Vec<String>)> {
     let name = |row: &ComparisonRow| display(report, &row.file, &row.id);
-    let noted = |prefix: &str| -> Vec<String> {
+    let noted = |kind: NoteKind| -> Vec<String> {
         report
             .rows
             .iter()
@@ -243,7 +243,8 @@ fn judged_groups(
                 let notes: Vec<String> = judged
                     .notes(row)
                     .into_iter()
-                    .filter(|note| note.starts_with(prefix))
+                    .filter(|note| note.kind == kind)
+                    .map(|note| note.text)
                     .collect();
                 (!notes.is_empty()).then(|| format!("{}: {}", name(row), notes.join("; ")))
             })
@@ -271,13 +272,13 @@ fn judged_groups(
     vec![
         (
             "Accepted by this change's loosened limit",
-            noted("accepted"),
+            noted(NoteKind::Accepted),
         ),
         (
             "Measured differently from the base",
-            noted("Measured differently"),
+            noted(NoteKind::Remeasured),
         ),
-        ("No expected range", noted("No expected range")),
+        ("No expected range", noted(NoteKind::NoExpectedRange)),
         ("Worse on the base", regressions),
         ("Measured at their own time or linked", own),
     ]
@@ -290,7 +291,7 @@ fn judged_line(row: &ComparisonRow, judged: &Judgements<'_>) -> String {
         row.current
             .map_or_else(|| "no value".to_owned(), |value| amount(value, &row.unit)),
     ];
-    parts.extend(judged.notes(row));
+    parts.extend(judged.notes(row).into_iter().map(|note| note.text));
     if let (Some(mean), Some(sd)) = (row.mean, row.sd) {
         let mut figures = format!(
             "vs last {} commits: mean {}, SD {}",

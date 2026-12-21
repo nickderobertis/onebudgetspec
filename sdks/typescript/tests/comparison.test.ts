@@ -5,8 +5,11 @@ import { join } from "node:path";
 import {
   type ComparisonInput,
   type ComparisonReport,
+  type ComparisonRow,
   compare,
   type JudgedBudget,
+  type Regression,
+  type RemovedBudget,
   type RollingHistory,
   renderMarkdown,
 } from "../src/index.ts";
@@ -107,15 +110,15 @@ test("a judged input compares as the command line reports it, typed", async () =
   expect(flagged.has("loosened") || flagged.has("unit")).toBe(false);
   // Every regression, member for member, as history-change gave it from the whole history.
   const change = JSON.parse(readFileSync(HISTORY_CHANGE, "utf8")) as {
-    rows: { id: string; regression?: unknown }[];
-    removed: unknown[];
+    rows: { id: string; regression?: Regression }[];
+    removed: RemovedBudget[];
   };
   for (const id of ["open-old", "fixed-old", "accepted-old", "build"]) {
     expect(judged.get(id)?.regression).toEqual(
-      change.rows.find((row) => row.id === id)?.regression as never,
+      change.rows.find((row) => row.id === id)?.regression,
     );
   }
-  expect(analysis.removed).toEqual(change.removed as never);
+  expect(analysis.removed).toEqual(change.removed);
   const markdown = await renderMarkdown({ input: HISTORY_INPUT, binary: builtBinary(), cwd: dir });
   expect(markdown).toBe(
     runCli(["report", "--input", HISTORY_INPUT, "--output", "markdown"], dir).stdout,
@@ -127,7 +130,7 @@ test("a judged input compares as the command line reports it, typed", async () =
 test("an input an earlier release saved keeps its figures and gets the shared flags", async () => {
   const dir = scratch();
   const recorded = JSON.parse(readFileSync(join(FIXTURES, "scope-differences.v0.3.0.json"), "utf8"))
-    .report as { rows: Record<string, unknown>[] };
+    .report as { rows: ComparisonRow[] };
   const report = await compare({
     input: join(FIXTURES, "scope-differences.json"),
     binary: builtBinary(),
@@ -144,7 +147,7 @@ test("an input an earlier release saved keeps its figures and gets the shared fl
     "unavailable",
   ] as const;
   expect(report.rows.map((row) => kept.map((key) => row[key] ?? null))).toEqual(
-    recorded.rows.map((row) => kept.map((key) => row[key] ?? null)) as never,
+    recorded.rows.map((row) => kept.map((key) => row[key] ?? null)),
   );
   // The expected range of all eight base runs flags these two, whatever their timeouts.
   expect(report.rows.filter((row) => row.flag).map((row) => row.id)).toEqual([

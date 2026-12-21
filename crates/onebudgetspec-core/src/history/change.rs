@@ -258,7 +258,6 @@ fn result_of<'a>(
 }
 
 impl Judgement {
-    /// `document`, with no row judged.
     fn alone(document: HistoryChange) -> Self {
         Self {
             document,

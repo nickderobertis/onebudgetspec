@@ -11,6 +11,32 @@ use crate::history::{Regression, Remeasure, Remeasured, Step};
 use crate::measured::{ComparisonAnalysis, JudgedBudget, Link, MeasuredRun};
 use crate::text::figure;
 
+/// Which of the things a judgement adds to a row a [`Note`] says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NoteKind {
+    /// The row's result is measured differently from the base's newest stretch.
+    Remeasured,
+    /// This change loosened the limit enough to take the result in.
+    Accepted,
+    /// A measured row with no baseline step to judge it against.
+    NoExpectedRange,
+    /// A flagged row's expected range and its move from it.
+    Flagged,
+}
+
+/// One phrase a judgement adds to a row, with which kind of phrase it is.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Note {
+    pub kind: NoteKind,
+    pub text: String,
+}
+
+impl Note {
+    fn new(kind: NoteKind, text: String) -> Self {
+        Self { kind, text }
+    }
+}
+
 /// What a judged comparison adds to today's report, for its renderers.
 pub(crate) struct Judgements<'a> {
     pub current: &'a MeasuredRun,
@@ -45,19 +71,25 @@ impl Judgements<'_> {
     /// What `row`'s judgement adds to it, each a phrase: the expected range and its move
     /// from it when flagged, a loosened limit that accepted it, what it measures
     /// differently, or that a measured row has no expected range.
-    pub(crate) fn notes(&self, row: &ComparisonRow) -> Vec<String> {
+    pub(crate) fn notes(&self, row: &ComparisonRow) -> Vec<Note> {
         let judged = self.of(row);
         let unit = &row.unit;
         let mut notes = Vec::new();
         if let Some(remeasured) = judged.and_then(|judged| judged.remeasured.as_ref()) {
-            notes.push(format!("Measured differently: {}", differs(remeasured)));
+            notes.push(Note::new(
+                NoteKind::Remeasured,
+                format!("Measured differently: {}", differs(remeasured)),
+            ));
             return notes;
         }
         if let Some((from, to)) = judged.and_then(|judged| judged.accepted) {
-            notes.push(format!(
-                "accepted: limit loosened from {} to {}",
-                amount(from, unit),
-                amount(to, unit)
+            notes.push(Note::new(
+                NoteKind::Accepted,
+                format!(
+                    "accepted: limit loosened from {} to {}",
+                    amount(from, unit),
+                    amount(to, unit)
+                ),
             ));
         }
         match (
@@ -65,13 +97,15 @@ impl Judgements<'_> {
             judged.and_then(|judged| judged.baseline.as_ref()),
         ) {
             (Some(value), Some(step)) if row.flag => {
-                notes.push(format!(
-                    "{} · {}",
-                    range(step, unit),
-                    moved(value, step, unit)
+                notes.push(Note::new(
+                    NoteKind::Flagged,
+                    format!("{} · {}", range(step, unit), moved(value, step, unit)),
                 ));
             }
-            (Some(_), None) => notes.push("No expected range".to_owned()),
+            (Some(_), None) => notes.push(Note::new(
+                NoteKind::NoExpectedRange,
+                "No expected range".to_owned(),
+            )),
             _ => {}
         }
         notes
