@@ -1,7 +1,8 @@
 //! The `onebudgetspec-sdk` wheel, installed into a fresh environment beside the
 //! `onebudgetspec-cli` wheel it requires, checks, validates and lists a conformance case and
 //! prints the schema through the binary that wheel installed; and a measurement written in
-//! Python reports through it to that binary's check.
+//! Python reports through it to that binary's check. Every history call answers the shared
+//! history questions as the binary does.
 
 use std::path::Path;
 use std::process::Command;
@@ -9,9 +10,9 @@ use std::process::Command;
 use serde_json::Value;
 
 use crate::common::{
-    SDK_CASE, VERSION, artifact, assert_reports, assert_sampled, assert_sdk_answers,
-    comparison_consumer, conformance_case, exe, node_dir, saved_comparison, succeed, venv_bin,
-    write_reporting_budgets, write_sampled_budget,
+    SDK_CASE, VERSION, artifact, assert_history_answers, assert_reports, assert_sampled,
+    assert_sdk_answers, comparison_consumer, conformance_case, exe, history_reader, node_dir,
+    saved_comparison, succeed, venv_bin, write_reporting_budgets, write_sampled_budget,
 };
 
 /// Each call over the case named by argv[1], with the selection its case.json gives.
@@ -71,6 +72,33 @@ print(json.dumps({
     "validate": sdk.validate(cwd=case).model_dump(mode="json", exclude_unset=True),
     "schema": sdk.schema(),
     "binary": str(sdk.resolve_binary()),
+}))
+"#;
+
+/// Every history call over the history fixture's reader named by argv[1].
+const HISTORY: &str = r#"
+import json, sys
+from pathlib import Path
+import onebudgetspec_sdk as sdk
+
+work = Path(sys.argv[1])
+widgets = "example.test/owner/widgets"
+window = {"since": "2026-01-01T00:00:00Z", "until": "2026-01-04T00:00:00Z"}
+dump = lambda answer: answer.model_dump(mode="json", by_alias=True, exclude_unset=True)
+refresh = sdk.history_refresh(cwd=work)
+out = work / "export"
+sdk.history_export(out, cwd=work, changes=[(widgets, "pull/7", "7" * 40), (widgets, "pull/8")])
+print(json.dumps({
+    "refresh": refresh,
+    "list": dump(sdk.history_list(cwd=work, **window)),
+    "tree": dump(sdk.history_tree(cwd=work, unit=widgets, **window)),
+    "budget": dump(sdk.history_budget("build-seconds", cwd=work, unit=widgets,
+                                      since="2026-01-02T00:00:00Z", until="2026-01-04T00:00:00Z")),
+    "shifts": dump(sdk.history_shifts(cwd=work, **window)),
+    "change": dump(sdk.history_change("pull/7", cwd=work, unit=widgets, head="7" * 40)),
+    "config": dump(sdk.config_show(cwd=work, unit=widgets))["analysis"],
+    "export": {path.relative_to(out).as_posix(): json.loads(path.read_text())
+               for path in out.rglob("*.json")},
 }))
 "#;
 
@@ -247,4 +275,26 @@ fn a_python_measurement_s_samples_time_and_link_reach_the_saved_report_and_run()
     std::fs::write(budgets.join("measure.py"), MEASURE_SAMPLED).unwrap();
     write_sampled_budget(&budgets, &[python.to_str().unwrap(), "measure.py"]);
     assert_sampled(&bin.join(exe("onebudgetspec")), &[], &budgets);
+}
+
+#[test]
+fn the_installed_sdk_answers_every_history_question_as_the_binary_does() {
+    let sdk = artifact("sdk-python");
+    let cli = artifact("cli-wheel");
+    let dir = tempfile::tempdir().unwrap();
+    let bin = venv_with_requirements(dir.path(), &[&sdk, &cli]);
+    let (work, environment) = history_reader(dir.path());
+    let output = Command::new(bin.join(exe("python")))
+        .args(["-c", HISTORY, work.to_str().unwrap()])
+        .env_remove("ONEBUDGETSPEC_BIN")
+        .envs(environment)
+        .current_dir(dir.path())
+        .output()
+        .expect("the environment's python runs");
+    assert!(
+        output.status.success(),
+        "the SDK failed:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_history_answers(&serde_json::from_slice(&output.stdout).expect("one JSON document"));
 }

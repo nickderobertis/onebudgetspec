@@ -675,3 +675,115 @@ fn main() {
     std::io::stdout().write_all(&serde_json::to_vec(&result).unwrap()).unwrap();
 }
 "#;
+
+/// A reader of the committed history fixture under `dir`: a copy of its host, a working
+/// directory whose project file names the stand-in provider over that copy, the host cache
+/// and both repositories, and the environment to run in, which reads no user file.
+pub fn history_reader(dir: &Path) -> (PathBuf, Vec<(String, String)>) {
+    fn copy(from: &Path, to: &Path) {
+        fs::create_dir_all(to).expect("a directory");
+        for entry in fs::read_dir(from).expect("readable").flatten() {
+            let target = to.join(entry.file_name());
+            if entry.path().is_dir() {
+                copy(&entry.path(), &target);
+            } else {
+                fs::copy(entry.path(), target).expect("copied");
+            }
+        }
+    }
+    let work = dir.join("history-reader");
+    let host = work.join("host");
+    copy(&root().join("conformance/history/host"), &host);
+    let provider = serde_json::json!([
+        "node",
+        root().join("crates/onebudgetspec-e2e/tests/fixtures/history/provider.mjs"),
+        host,
+    ]);
+    fs::write(
+        work.join("onebudgetspec.yaml"),
+        format!(
+            "provider: {provider}\ncache: {{from: host}}\nrepositories:\n  - repository: example.test/owner/widgets\n  - repository: example.test/owner/gadgets\n"
+        ),
+    )
+    .expect("the settings file");
+    let at = |name: &str| {
+        let path = work.join(name);
+        fs::create_dir_all(&path).expect("a directory");
+        path.to_string_lossy().into_owned()
+    };
+    let environment = vec![
+        ("ONEBUDGETSPEC_CACHE_DIR".to_owned(), at("cache")),
+        ("XDG_CONFIG_HOME".to_owned(), at("xdg")),
+        ("HOME".to_owned(), at("home")),
+        ("APPDATA".to_owned(), at("xdg")),
+        ("LOCALAPPDATA".to_owned(), at("home")),
+    ];
+    (work, environment)
+}
+
+/// `value` without when it was asked or refreshed, nor, with `windows`, any window.
+fn steady(value: &mut Value, windows: bool) {
+    match value {
+        Value::Object(fields) => {
+            fields.remove("observed_at");
+            fields.remove("refreshed_at");
+            if windows {
+                fields.remove("window");
+            }
+            fields.values_mut().for_each(|inner| steady(inner, windows));
+        }
+        Value::Array(items) => items.iter_mut().for_each(|inner| steady(inner, windows)),
+        _ => {}
+    }
+}
+
+/// `value` with every number a float.
+fn floats(value: Value) -> Value {
+    match value {
+        Value::Number(number) => number
+            .as_f64()
+            .and_then(serde_json::Number::from_f64)
+            .map_or(Value::Null, Value::Number),
+        Value::Array(items) => Value::Array(items.into_iter().map(floats).collect()),
+        Value::Object(fields) => Value::Object(
+            fields
+                .into_iter()
+                .map(|(key, inner)| (key, floats(inner)))
+                .collect(),
+        ),
+        other => other,
+    }
+}
+
+/// Hold an installed SDK's answers to the history questions `list`, `tree`, `budget`,
+/// `shifts`, `change`, `config-widgets` and `export` to `conformance/history/answers.json`,
+/// which the binary and the library answer alike, and its refresh to naming both
+/// repositories.
+pub fn assert_history_answers(printed: &Value) {
+    let answers: Value = serde_json::from_slice(
+        &fs::read(root().join("conformance/history/answers.json")).expect("the answers"),
+    )
+    .expect("JSON");
+    for (key, name) in [
+        ("list", "list"),
+        ("tree", "tree"),
+        ("budget", "budget"),
+        ("shifts", "shifts"),
+        ("change", "change"),
+        ("config", "config-widgets"),
+        ("export", "export"),
+    ] {
+        let mut answer = printed[key].clone();
+        steady(&mut answer, key == "export");
+        // JavaScript writes 3.0 as 3: every number is compared as the float it is.
+        assert_eq!(
+            floats(answer),
+            floats(answers[name].clone()),
+            "{key} differs from the binary's answer"
+        );
+    }
+    let refreshed = printed["refresh"].as_str().expect("refresh prints text");
+    for repository in ["example.test/owner/widgets", "example.test/owner/gadgets"] {
+        assert!(refreshed.contains(repository), "{refreshed}");
+    }
+}
