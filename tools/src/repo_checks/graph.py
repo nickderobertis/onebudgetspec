@@ -182,7 +182,9 @@ def problems(root: Path = ROOT) -> list[str]:
                 dependency
                 for table in ("dependencies", "dev-dependencies", "build-dependencies")
                 for dependency in cargo.get(table, {})
-                if dependency in found
+                # A crate's dev-dependency on itself turns on its own feature for its
+                # integration tests; it is not an edge between projects.
+                if dependency in found and dependency != name
             }
             missing = sorted(crates - set(project.dependencies))
             if missing:
