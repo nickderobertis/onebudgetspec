@@ -1533,3 +1533,54 @@ fn a_missing_result_of_a_budget_commits_do_not_cause_is_placed_by_its_commits_ti
         .unwrap();
     assert_ne!(measured.at(), measured.commit.committed_at);
 }
+
+#[test]
+fn a_gradual_move_of_a_budget_commits_do_not_cause_is_dated_by_measurement_and_names_no_commit() {
+    let mut free = budget(
+        "free-creeping",
+        vec![Event::Gradual {
+            from: 60,
+            commits: 100,
+            by: 5.0,
+        }],
+    );
+    free.commit_related = false;
+    let generated = one(13, 200, free);
+    let history = analysed(&generated);
+    let stretch = only(&history).newest().unwrap();
+    let gradual = stretch
+        .changes
+        .iter()
+        .find(|found| found.change.kind == ChangeKind::Gradual)
+        .unwrap_or_else(|| panic!("{:?}", stretch.changes));
+    assert!(gradual.change.amount > 0.0, "{gradual:?}");
+    // It begins at the time its first point was measured, not at that point's commit time.
+    let first = stretch
+        .points
+        .iter()
+        .find(|point| point.at() == gradual.begins)
+        .unwrap_or_else(|| panic!("{gradual:?}"));
+    assert_eq!(gradual.begins, gradual.change.began_at);
+    assert_ne!(gradual.begins, first.commit.committed_at, "{first:?}");
+    assert!(
+        gradual.suspects.commits.is_empty() && gradual.suspects.span.is_none(),
+        "{gradual:?}"
+    );
+    let [regression] = &stretch.regressions[..] else {
+        panic!("{:?}", stretch.regressions);
+    };
+    assert_eq!(regression.state, RegressionState::Open);
+    assert!(regression.gradual, "{regression:?}");
+    assert!(regression.suspects.is_none(), "{regression:?}");
+    let shown = row(
+        &history,
+        UNIT,
+        "budgets.yaml",
+        "free-creeping",
+        &week(&generated),
+    )
+    .unwrap();
+    assert_eq!(shown.state, BudgetState::Worse);
+    assert!(!shown.commit_related && shown.suspects.is_none());
+    assert_eq!(shown.change.as_ref().unwrap().kind, ChangeKind::Gradual);
+}
