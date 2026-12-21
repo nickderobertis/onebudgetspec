@@ -1,0 +1,309 @@
+//! What the README and AGENTS.md restate of the binary is what the binary has: each verb's
+//! synopsis names every flag its `--help` lists, the schema roots they name are the bundle's,
+//! a row's states and the paging defaults are the ones `--help` gives, the artifacts and
+//! files a repository provides are the ones the library reads, and the folder example is
+//! settings `config show` accepts.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::path::Path;
+
+use onebudgetspec_core::history::{
+    DEFAULT_HISTORY_ARTIFACT, DEFAULT_RESULTS_ARTIFACT, PACK_FILE, ROLLING_FILE, RUN_FILE,
+};
+use serde_json::Value;
+
+use crate::common::{run_in, validate};
+
+/// The flags every verb takes, which the README states once rather than in each synopsis.
+const STATED_ONCE: [&str; 6] = [
+    "--config",
+    "--set",
+    "--output",
+    "--json",
+    "--help",
+    "--version",
+];
+
+fn document(name: &str) -> String {
+    let text = fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .join(name),
+    )
+    .unwrap_or_else(|error| panic!("{name}: {error}"));
+    // Read as checked out on any platform.
+    text.replace("\r\n", "\n")
+}
+
+/// `text` from the line starting `heading` to the next heading of its level or above.
+fn section<'a>(text: &'a str, heading: &str) -> &'a str {
+    let start = text
+        .find(&format!("\n{heading}\n"))
+        .unwrap_or_else(|| panic!("no section {heading}"));
+    let level = heading.split(' ').next().expect("hashes").len();
+    let body = &text[start + heading.len() + 2..];
+    let end = body
+        .match_indices("\n#")
+        .find(|(at, _)| {
+            let hashes = body[at + 1..].chars().take_while(|c| *c == '#').count();
+            hashes <= level
+        })
+        .map_or(body.len(), |(at, _)| at);
+    &body[..end]
+}
+
+/// Each `--flag` written in `text`.
+fn flags(text: &str) -> BTreeSet<String> {
+    let mut found = BTreeSet::new();
+    let bytes = text.as_bytes();
+    let mut at = 0;
+    while let Some(offset) = text[at..].find("--") {
+        let start = at + offset;
+        let mut end = start + 2;
+        while end < bytes.len() && (bytes[end].is_ascii_lowercase() || bytes[end] == b'-') {
+            end += 1;
+        }
+        let before = start.checked_sub(1).map(|before| bytes[before]);
+        if end > start + 2 && !before.is_some_and(|b| b.is_ascii_alphanumeric() || b == b'-') {
+            found.insert(text[start..end].trim_end_matches('-').to_owned());
+        }
+        at = end.max(start + 2);
+    }
+    found
+}
+
+/// Each backticked word of `text` shaped as a schema root: lowercase words joined by `-`.
+fn roots_named(text: &str) -> BTreeSet<String> {
+    text.split('`')
+        .skip(1)
+        .step_by(2)
+        .filter(|word| {
+            word.contains('-')
+                && word
+                    .split('-')
+                    .all(|part| !part.is_empty() && part.chars().all(|c| c.is_ascii_lowercase()))
+        })
+        .map(str::to_owned)
+        .collect()
+}
+
+fn help(verb: &[&str]) -> String {
+    let run = run_in(
+        Path::new(env!("CARGO_MANIFEST_DIR")),
+        [verb, &["--help"]].concat(),
+        &[],
+    );
+    assert_eq!(run.status, 0, "{verb:?}: {}", run.stderr);
+    run.stdout
+}
+
+/// The flags `--help` lists for `verb`: each option line's long name.
+fn help_flags(verb: &[&str]) -> BTreeSet<String> {
+    help(verb)
+        .lines()
+        .map(str::trim_start)
+        .filter(|line| {
+            line.starts_with("--") || (line.starts_with('-') && line.get(2..4) == Some(", "))
+        })
+        .flat_map(|line| flags(line.split("  ").next().unwrap_or(line)))
+        .collect()
+}
+
+/// Each verb's synopsis names exactly the flags its `--help` lists, less those every verb
+/// takes, which the README states once beneath them.
+#[test]
+fn each_synopsis_names_every_flag_its_verb_takes() {
+    let readme = document("README.md");
+    let block = section(&readme, "## The command line");
+    let synopses = block
+        .split("```sh\n")
+        .nth(1)
+        .and_then(|rest| rest.split("```").next())
+        .expect("the synopses");
+    let mut by_verb: BTreeMap<Vec<String>, BTreeSet<String>> = BTreeMap::new();
+    for line in synopses.lines() {
+        let words: Vec<&str> = line.split_whitespace().collect();
+        assert_eq!(words.first(), Some(&"onebudgetspec"), "{line}");
+        let verb: Vec<String> = words[1..]
+            .iter()
+            .take_while(|word| word.chars().all(|c| c.is_ascii_lowercase()))
+            .map(|word| (*word).to_owned())
+            .collect();
+        by_verb.entry(verb).or_default().extend(flags(line));
+    }
+    assert!(by_verb.len() >= 14, "{by_verb:?}");
+    for (verb, stated) in &by_verb {
+        let words: Vec<&str> = verb.iter().map(String::as_str).collect();
+        let listed: BTreeSet<String> = help_flags(&words)
+            .into_iter()
+            .filter(|flag| !STATED_ONCE.contains(&flag.as_str()))
+            .collect();
+        assert_eq!(stated, &listed, "onebudgetspec {}", verb.join(" "));
+    }
+    let once = section(&readme, "## The command line");
+    for flag in ["--set", "--config", "--output", "--json"] {
+        assert!(once.contains(&format!("`{flag}")), "{flag} is stated once");
+    }
+}
+
+/// The history roots the README and AGENTS.md name are the bundle's, and every history
+/// answer is named in both.
+#[test]
+fn the_schema_roots_they_name_are_the_bundle_s() {
+    let bundle = run_in(Path::new(env!("CARGO_MANIFEST_DIR")), ["schema"], &[]);
+    assert_eq!(bundle.status, 0, "{}", bundle.stderr);
+    let bundle: Value = serde_json::from_str(&bundle.stdout).expect("the bundle");
+    let roots: BTreeSet<String> = bundle["roots"]
+        .as_object()
+        .expect("roots")
+        .keys()
+        .cloned()
+        .collect();
+    let history: BTreeSet<String> = roots
+        .iter()
+        .filter(|root| root.starts_with("history-"))
+        .cloned()
+        .collect();
+    let readme = document("README.md");
+    let printed = readme
+        .split("`schema` prints the JSON Schema bundle")
+        .nth(1)
+        .and_then(|rest| rest.split("\n\n").next())
+        .expect("what schema prints");
+    let answers: BTreeSet<String> = history
+        .iter()
+        .filter(|root| *root != "history-pack")
+        .cloned()
+        .collect();
+    assert_eq!(roots_named(printed), answers, "the history's answers");
+    let agents = document("AGENTS.md");
+    let contract = section(&agents, "## The contract");
+    let named = roots_named(contract);
+    assert!(named.is_superset(&history), "{named:?}");
+    for word in named.iter().filter(|word| word.starts_with("history-")) {
+        assert!(
+            roots.contains(word),
+            "AGENTS.md names {word}, which is no root"
+        );
+    }
+}
+
+/// A row's states, the sort and the page size the README gives are the ones `--help` gives.
+#[test]
+fn the_states_and_paging_defaults_are_the_binary_s() {
+    let readme = document("README.md");
+    let asking = section(&readme, "### Asking the history")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let written = asking
+        .as_str()
+        .split("A row's state is the first of ")
+        .nth(1)
+        .and_then(|rest| rest.split(" that holds").next())
+        .expect("the states");
+    let stated: BTreeSet<String> = written
+        .split('`')
+        .skip(1)
+        .step_by(2)
+        .map(str::to_owned)
+        .collect();
+    let list = help(&["history", "list"]);
+    let possible: BTreeSet<String> = list
+        .split("[possible values: ")
+        .nth(1)
+        .and_then(|rest| rest.split(']').next())
+        .expect("the states --state takes")
+        .split(", ")
+        .map(str::to_owned)
+        .collect();
+    assert_eq!(stated, possible);
+    let limit = list
+        .split("--limit <N>")
+        .nth(1)
+        .and_then(|rest| rest.split("[default: ").nth(1))
+        .and_then(|rest| rest.split(']').next())
+        .expect("the default limit");
+    assert!(
+        asking.contains(&format!("`--limit` (default {limit})")),
+        "{limit}"
+    );
+    let sort = list
+        .split("--sort <SORT>")
+        .nth(1)
+        .and_then(|rest| rest.split("[default: ").nth(1))
+        .and_then(|rest| rest.split(']').next())
+        .expect("the default sort");
+    assert_eq!(sort, "change");
+    assert!(asking.contains("Rows are ranked by their change in standard deviations, largest first (`--sort name` for alphabetical)"));
+    for verb in ["list", "change"] {
+        let help = help(&["history", verb]);
+        assert!(
+            help.contains("- change: ") && help.contains("- name: "),
+            "{verb}"
+        );
+    }
+}
+
+/// The artifacts and files a repository provides are the names the library reads, and the
+/// folder example is settings `config show` accepts as a folder.
+#[test]
+fn what_a_repository_provides_is_what_the_library_reads() {
+    let readme = document("README.md");
+    let provide = section(&readme, "### What a repository has to provide");
+    let named: Vec<&str> = provide.split('`').skip(1).step_by(2).collect();
+    for name in [
+        PACK_FILE,
+        DEFAULT_HISTORY_ARTIFACT,
+        RUN_FILE,
+        ROLLING_FILE,
+        DEFAULT_RESULTS_ARTIFACT,
+    ] {
+        assert!(named.contains(&name), "{name}: {named:?}");
+    }
+    let artifacts = provide
+        .split("**One CI job**")
+        .nth(1)
+        .and_then(|rest| rest.split("\n\n").next())
+        .expect("the CI job");
+    let stated: Vec<&str> = artifacts.split('`').skip(1).step_by(2).collect();
+    assert_eq!(
+        stated,
+        [
+            PACK_FILE,
+            DEFAULT_HISTORY_ARTIFACT,
+            RUN_FILE,
+            ROLLING_FILE,
+            DEFAULT_RESULTS_ARTIFACT,
+            "measurements"
+        ]
+    );
+
+    let example = named
+        .iter()
+        .find(|word| word.starts_with("repositories: "))
+        .expect("the folder example");
+    let directory = tempfile::tempdir().expect("a directory");
+    fs::write(
+        directory.path().join("onebudgetspec.yaml"),
+        format!("{example}\n"),
+    )
+    .expect("written");
+    let xdg = directory.path().join("xdg");
+    fs::create_dir_all(&xdg).expect("a directory");
+    let xdg = xdg.to_string_lossy().into_owned();
+    let shown = run_in(
+        directory.path(),
+        ["config", "show", "--json"],
+        &[("XDG_CONFIG_HOME", &xdg), ("APPDATA", &xdg)],
+    );
+    assert_eq!(shown.status, 0, "{example}: {}", shown.stderr);
+    let shown: Value = serde_json::from_str(&shown.stdout).expect("config-show");
+    validate("config-show", &shown);
+    let text = shown["repositories"].to_string();
+    assert!(
+        text.contains("\"folder\"") && text.contains("/srv/budget-results"),
+        "{text}"
+    );
+}

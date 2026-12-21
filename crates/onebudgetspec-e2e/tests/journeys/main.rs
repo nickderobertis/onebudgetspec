@@ -31,6 +31,7 @@ mod list;
 mod measurement_order;
 mod output_streams;
 mod quiet_host;
+mod readme;
 mod record;
 mod report_layout;
 mod report_text;

@@ -878,3 +878,43 @@ fn a_page_no_question_gives_is_refused() {
         }
     }
 }
+
+/// The files the README says an export writes are the files it writes, by name or, for one
+/// a key names, by folder.
+#[test]
+fn the_files_the_readme_names_are_the_files_written() {
+    let readme =
+        std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../README.md"))
+            .expect("the README")
+            .replace("\r\n", "\n");
+    let paragraph = readme
+        .split("`history export --out DIR` writes ")
+        .nth(1)
+        .and_then(|rest| rest.split("\n\n").next())
+        .expect("what an export writes");
+    let named: std::collections::BTreeSet<String> = paragraph
+        .split('`')
+        .skip(1)
+        .step_by(2)
+        // A file's name, not the bare `.json` the paragraph also says.
+        .filter(|word| word.len() > ".json".len() && word.to_ascii_lowercase().ends_with(".json"))
+        .map(str::to_owned)
+        .collect();
+    let exported = Exported::new();
+    let out = exported.setup.path().join("export");
+    let mut written = std::collections::BTreeSet::new();
+    for entry in std::fs::read_dir(&out).expect("the export") {
+        let entry = entry.expect("an entry");
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if entry.file_type().expect("a type").is_dir() {
+            assert!(
+                std::fs::read_dir(entry.path()).expect("a folder").count() > 0,
+                "{name}"
+            );
+            written.insert(format!("{name}/<key>.json"));
+        } else {
+            written.insert(name);
+        }
+    }
+    assert_eq!(named, written);
+}
