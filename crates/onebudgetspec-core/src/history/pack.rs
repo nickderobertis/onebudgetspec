@@ -914,7 +914,7 @@ struct Model {
 
 /// How far each stage of leaving out for size reaches.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-struct Plan {
+struct Leaving {
     /// The oldest runs held one by one whose results' links are left out.
     links: usize,
     /// Runs left out, oldest first.
@@ -1273,81 +1273,85 @@ impl Model {
     /// each kind of thing it left out.
     fn fit(&self, limit: usize) -> (PackWire, Vec<String>) {
         if self.runs.is_empty() {
-            return self.done(&Plan::default(), &[]);
+            return self.done(&Leaving::default(), &[]);
         }
-        let mut plan = Plan::default();
-        let mut carried = self.carry_for(&plan);
-        let fits = |plan: &Plan, carried: &[Selection]| {
-            limit == usize::MAX || size(&self.write(plan, carried)) <= limit
+        let mut leaving = Leaving::default();
+        let mut carried = self.carry_for(&leaving);
+        let fits = |leaving: &Leaving, carried: &[Selection]| {
+            limit == usize::MAX || size(&self.write(leaving, carried)) <= limit
         };
-        if fits(&plan, &carried) {
-            return self.done(&plan, &carried);
+        if fits(&leaving, &carried) {
+            return self.done(&leaving, &carried);
         }
         let held = self.held(0).len();
         // Each stage reaches as far as the smallest number that fits; the size falls as each
         // number grows, so the search halves its range each time.
-        plan.links = smallest(1, held - 1, |links| fits(&Plan { links, ..plan }, &carried));
-        if fits(&plan, &carried) {
-            return self.done(&plan, &carried);
+        leaving.links = smallest(1, held - 1, |links| {
+            fits(&Leaving { links, ..leaving }, &carried)
+        });
+        if fits(&leaving, &carried) {
+            return self.done(&leaving, &carried);
         }
-        plan.links = held - 1;
+        leaving.links = held - 1;
         let runs = smallest(1, held - 1, |runs| {
-            let trial = Plan {
+            let trial = Leaving {
                 runs,
                 links: held - 1 - runs,
-                ..plan
+                ..leaving
             };
             fits(&trial, &self.carry_for(&trial))
         });
-        plan.runs = runs;
-        plan.links = held - 1 - runs;
-        carried = self.carry_for(&plan);
-        if fits(&plan, &carried) {
-            return self.done(&plan, &carried);
+        leaving.runs = runs;
+        leaving.links = held - 1 - runs;
+        carried = self.carry_for(&leaving);
+        if fits(&leaving, &carried) {
+            return self.done(&leaving, &carried);
         }
         let steps = older_steps(&carried).len();
-        plan.steps = smallest(1, steps, |steps| fits(&Plan { steps, ..plan }, &carried));
-        if fits(&plan, &carried) {
-            return self.done(&plan, &carried);
-        }
-        plan.steps = steps;
-        let budgets = carried.len();
-        plan.budgets = smallest(1, budgets, |budgets| {
-            fits(&Plan { budgets, ..plan }, &carried)
+        leaving.steps = smallest(1, steps, |steps| {
+            fits(&Leaving { steps, ..leaving }, &carried)
         });
-        self.done(&plan, &carried)
+        if fits(&leaving, &carried) {
+            return self.done(&leaving, &carried);
+        }
+        leaving.steps = steps;
+        let budgets = carried.len();
+        leaving.budgets = smallest(1, budgets, |budgets| {
+            fits(&Leaving { budgets, ..leaving }, &carried)
+        });
+        self.done(&leaving, &carried)
     }
 
-    fn carry_for(&self, plan: &Plan) -> Vec<Selection> {
-        let held = self.held(plan.runs);
+    fn carry_for(&self, leaving: &Leaving) -> Vec<Selection> {
+        let held = self.held(leaving.runs);
         let boundary = held.first().map_or(0, |run| run.order);
         self.carry(boundary, &held)
     }
 
-    fn done(&self, plan: &Plan, carried: &[Selection]) -> (PackWire, Vec<String>) {
-        let mut wire = self.write(plan, carried);
+    fn done(&self, leaving: &Leaving, carried: &[Selection]) -> (PackWire, Vec<String>) {
+        let mut wire = self.write(leaving, carried);
         let dropped = wire.dropped.unwrap_or_default();
         if dropped.is_empty() {
             wire.dropped = None;
         }
         let worse = emptied_order(carried)
             .into_iter()
-            .take(plan.budgets)
+            .take(leaving.budgets)
             .filter(|index| carried[*index].open.is_some())
             .count();
         (wire, notes(&dropped, count(worse)))
     }
 
-    /// The file `plan` leaves, from the carried histories `carried`.
+    /// The file `leaving` leaves, from the carried histories `carried`.
     #[expect(
         clippy::too_many_lines,
         reason = "one pass writes every table of the file, each index into the one before; split up, each part would take the same half-built tables"
     )]
-    fn write(&self, plan: &Plan, carried: &[Selection]) -> PackWire {
+    fn write(&self, leaving: &Leaving, carried: &[Selection]) -> PackWire {
         let held = if self.runs.is_empty() {
             Vec::new()
         } else {
-            self.held(plan.runs)
+            self.held(leaving.runs)
         };
         let (_, analysis) = self.settings();
         let first_order = held.first().map_or(0, |run| run.order);
@@ -1377,7 +1381,7 @@ impl Model {
         let mut links: Vec<Link> = Vec::new();
         let mut link_index: HashMap<Link, usize> = HashMap::new();
         let mut dropped = Dropped {
-            runs: count(plan.runs),
+            runs: count(leaving.runs),
             ..Dropped::default()
         };
         let mut runs = Vec::with_capacity(held.len());
@@ -1392,7 +1396,7 @@ impl Model {
                 catalogs.push(catalog);
                 next
             });
-            let without_links = index < plan.links;
+            let without_links = index < leaving.links;
             let results = run
                 .results
                 .iter()
@@ -1450,11 +1454,11 @@ impl Model {
         }
         // Which steps and budgets go for size.
         let older = older_steps(carried);
-        let gone: HashSet<(usize, usize)> = older.iter().take(plan.steps).copied().collect();
+        let gone: HashSet<(usize, usize)> = older.iter().take(leaving.steps).copied().collect();
         dropped.steps = count(gone.len());
         let emptied: HashSet<usize> = emptied_order(carried)
             .into_iter()
-            .take(plan.budgets)
+            .take(leaving.budgets)
             .collect();
         dropped.budgets = count(emptied.len());
         let items: Vec<ItemModel> = carried
