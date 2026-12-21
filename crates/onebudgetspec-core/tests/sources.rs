@@ -337,7 +337,11 @@ fn a_cache_program_s_every_malformed_answer_is_refused_by_name() {
     for (answer, expected, ask) in [
         (r#"{"value":"***"}"#, "not base64", "get"),
         (r#"{"value":3}"#, "answered get with", "get"),
-        (r#"{"state":"granted","claim":""}"#, "no mark", "claim"),
+        (
+            r#"{"state":"granted","claim":""}"#,
+            "mark is never empty",
+            "claim",
+        ),
         (r#"{"state":"lost"}"#, "answered claim with", "claim"),
         ("{}", "said no", "fail"),
     ] {

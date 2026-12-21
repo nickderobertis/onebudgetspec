@@ -507,7 +507,7 @@ struct GetAnswer {
 #[derive(Deserialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
 enum ClaimAnswer {
-    Granted { claim: String },
+    Granted { claim: Mark },
     Held,
     Unsupported,
 }
@@ -580,14 +580,7 @@ impl Cache for ProgramCache {
             ))
         })?;
         Ok(match answer {
-            ClaimAnswer::Granted { claim } => ClaimState::Granted {
-                claim: Mark::new(claim).ok_or_else(|| {
-                    CacheError::new(format!(
-                        "the cache program {} granted a claim with no mark",
-                        self.command.program()
-                    ))
-                })?,
-            },
+            ClaimAnswer::Granted { claim } => ClaimState::Granted { claim },
             ClaimAnswer::Held => ClaimState::Held,
             ClaimAnswer::Unsupported => ClaimState::Unsupported,
         })
