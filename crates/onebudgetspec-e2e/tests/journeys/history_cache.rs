@@ -448,6 +448,27 @@ fn a_provider_that_cannot_be_started_is_named_with_its_setting() {
         "{}",
         refused.stderr
     );
+
+    // With no directory for the host cache in the environment, it is refused before asking.
+    let mut command = std::process::Command::new(crate::common::binary());
+    command
+        .args(["history", "refresh", "--unit", REPOSITORY])
+        .current_dir(setup.path());
+    for name in [
+        "ONEBUDGETSPEC_CACHE_DIR",
+        "XDG_CACHE_HOME",
+        "HOME",
+        "LOCALAPPDATA",
+    ] {
+        command.env_remove(name);
+    }
+    let homeless = Run::from(crate::common::output(&mut command));
+    homeless.expect_status(2);
+    assert!(
+        homeless.stderr.contains("the host cache has no directory"),
+        "{}",
+        homeless.stderr
+    );
 }
 
 #[test]
@@ -555,4 +576,17 @@ fn a_cached_entry_that_cannot_be_read_is_fetched_again_never_an_error() {
     assert_eq!(host.count("entry"), asked + 1);
     assert_eq!(history::held(&store, &unit()).expect("held"), held);
     assert_eq!(host.count("entry"), asked + 1, "and is held again");
+}
+
+#[test]
+fn the_readme_states_the_wait_and_claim_this_library_keeps() {
+    let readme = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../README.md"))
+        .expect("the README");
+    let wait = format!(
+        "for at most {} seconds by default",
+        history::QUIET_WAIT_DEFAULT.as_secs()
+    );
+    let claim = format!("A claim lasts {} seconds", history::cache::CLAIM_SECONDS);
+    assert!(readme.contains(&wait), "the README says {wait:?}");
+    assert!(readme.contains(&claim), "the README says {claim:?}");
 }

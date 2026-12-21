@@ -188,12 +188,17 @@ fn a_provider_program_s_every_malformed_answer_is_refused_by_name() {
         (
             r#"{"entries":[{"key":"","ref":"main","head_sha":"a","created_at":"2026-01-01T00:00:00Z"}],"complete":true,"cost":{"requests":1,"charged":1}}"#,
             0,
-            "no key",
+            "no key, branch or commit",
         ),
         (
             r#"{"entries":[],"complete":true}"#,
             0,
             "answered entries with",
+        ),
+        (
+            r#"{"entries":[{"key":"k","ref":" ","head_sha":"a","created_at":"2026-01-01T00:00:00Z"}],"complete":true,"cost":{"requests":1,"charged":1}}"#,
+            0,
+            "no key, branch or commit",
         ),
         (
             r#"{"entries":[],"complete":true,"cost":{"requests":1,"charged":2}}"#,

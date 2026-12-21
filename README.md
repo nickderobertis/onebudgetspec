@@ -531,12 +531,23 @@ only `get` and `put`. This one keeps values in a directory and offers claims:
 ```js
 // budget-cache.mjs DIRECTORY: a cache in DIRECTORY, shared by every machine that mounts it.
 // cache: {command: [node, budget-cache.mjs, /mnt/shared/budget-cache]}
-import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { createHash, randomUUID } from "node:crypto";
 import { join } from "node:path";
 
 const root = process.argv[2];
 const request = JSON.parse(readFileSync(0, "utf8"));
+const text = (value) => typeof value === "string" && value !== "";
+const valid = text(request.key) && {
+  get: true,
+  put: typeof request.value === "string",
+  claim: Number.isFinite(request.seconds) && request.seconds >= 0 && (request.claim === undefined || text(request.claim)),
+  release: text(request.claim),
+}[request.op];
+if (!valid) {
+  process.stderr.write(`budget-cache: not a request: ${JSON.stringify(request)}\n`);
+  process.exit(1);
+}
 mkdirSync(root, { recursive: true });
 const file = join(root, createHash("sha256").update(request.key).digest("hex"));
 const write = (path, text) => {
@@ -547,11 +558,24 @@ const holder = () => {
   try {
     return JSON.parse(readFileSync(`${file}.claim`, "utf8"));
   } catch (error) {
-    // None, or one only just being created, which counts as held.
+    // None, or one only just being written, which counts as held.
     return error.code === "ENOENT" ? null : { until: Number.POSITIVE_INFINITY };
   }
 };
 const until = () => Date.now() + request.seconds * 1000;
+// Takers go one at a time: only one can make the `.taking` directory. One left by a taker
+// that died is cleared once it is older than any claim.
+const taking = () => {
+  try {
+    mkdirSync(`${file}.taking`);
+    return true;
+  } catch {
+    if (Date.now() - statSync(`${file}.taking`, { throwIfNoEntry: false })?.mtimeMs > 60_000) {
+      rmSync(`${file}.taking`, { recursive: true, force: true });
+    }
+    return false;
+  }
+};
 
 let answer = {};
 if (request.op === "get" && existsSync(file)) {
@@ -564,19 +588,17 @@ if (request.op === "get" && existsSync(file)) {
   if (mine) write(`${file}.claim`, JSON.stringify({ claim: request.claim, until: until() }));
   answer = mine ? { state: "granted", claim: request.claim } : { state: "held" };
 } else if (request.op === "claim") {
-  const held = holder();
-  if (held && held.until > Date.now()) {
-    answer = { state: "held" };
-  } else {
-    // A claim that ran out, its holder gone, is set aside; only one taker creates the next.
-    if (held) unlinkSync(`${file}.claim`);
-    const claim = randomUUID();
-    try {
-      writeFileSync(`${file}.claim`, JSON.stringify({ claim, until: until() }), { flag: "wx" });
+  answer = { state: "held" };
+  if (!(holder()?.until > Date.now()) && taking()) {
+    // Looked at again by the one taker: none, or one that ran out, its holder gone.
+    const held = holder();
+    if (!(held?.until > Date.now())) {
+      if (held) unlinkSync(`${file}.claim`);
+      const claim = randomUUID();
+      writeFileSync(`${file}.claim`, JSON.stringify({ claim, until: until() }));
       answer = { state: "granted", claim };
-    } catch {
-      answer = { state: "held" };
     }
+    rmSync(`${file}.taking`, { recursive: true });
   }
 } else if (request.op === "release" && holder()?.claim === request.claim) {
   unlinkSync(`${file}.claim`);

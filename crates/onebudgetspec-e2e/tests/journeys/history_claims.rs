@@ -444,3 +444,42 @@ fn a_cache_that_knows_only_get_and_put_still_gives_both_the_full_history() {
     let downloads = host.count("entry");
     assert!((1..=2).contains(&downloads), "{downloads}");
 }
+
+#[test]
+fn takers_of_a_claim_that_ran_out_are_granted_it_one_at_most_by_the_readme_s_cache() {
+    let host = Host::new();
+    let setup = Setup::new(&host, CacheKind::Program, "");
+    let program = setup.path().join("budget-cache.mjs");
+    let ask = |request: &str| {
+        let mut command = Command::new("node");
+        command
+            .arg(&program)
+            .arg(setup.program_cache())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut child = spawn(&mut command);
+        std::io::Write::write_all(&mut child.stdin.take().expect("stdin"), request.as_bytes())
+            .expect("the request is sent");
+        child
+    };
+    let first = ask(r#"{"op":"claim","key":"k","seconds":0}"#)
+        .wait_with_output()
+        .expect("answered");
+    assert!(String::from_utf8_lossy(&first.stdout).contains("granted"));
+    std::thread::sleep(Duration::from_millis(20));
+    let takers: Vec<Child> = (0..8)
+        .map(|_| ask(r#"{"op":"claim","key":"k","seconds":15}"#))
+        .collect();
+    let granted = takers
+        .into_iter()
+        .map(|taker| taker.wait_with_output().expect("answered"))
+        .filter(|answer| String::from_utf8_lossy(&answer.stdout).contains("granted"))
+        .count();
+    assert_eq!(granted, 1);
+    let refused = ask(r#"{"op":"claim","key":"k","seconds":"soon"}"#)
+        .wait_with_output()
+        .expect("answered");
+    assert!(!refused.status.success());
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("not a request"));
+}

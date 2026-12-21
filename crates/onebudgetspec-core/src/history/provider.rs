@@ -509,9 +509,14 @@ impl Provider for ProgramProvider {
                 self.command.program()
             )));
         }
-        if wire.entries.iter().any(|entry| entry.key.is_empty()) {
+        let blank = |text: &str| text.trim().is_empty();
+        if wire
+            .entries
+            .iter()
+            .any(|entry| blank(&entry.key) || blank(&entry.branch) || blank(&entry.head_sha))
+        {
             return Err(ProviderError::new(format!(
-                "the provider program {} listed an entry with no key",
+                "the provider program {} listed an entry with no key, branch or commit",
                 self.command.program()
             )));
         }
