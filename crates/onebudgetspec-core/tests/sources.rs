@@ -426,6 +426,21 @@ impl Memory {
         );
         values.insert(key.to_owned(), b"{ damaged".to_vec());
     }
+
+    /// Change the JSON under `key` with `change`, so it still reads as JSON of its shape.
+    fn alter(&self, key: &str, change: impl FnOnce(&mut serde_json::Value)) {
+        let mut values = self.0.lock().unwrap();
+        let held = values
+            .get_mut(key)
+            .unwrap_or_else(|| panic!("{key} is held"));
+        let mut value: serde_json::Value = serde_json::from_slice(held).unwrap();
+        change(&mut value);
+        *held = serde_json::to_vec(&value).unwrap();
+    }
+
+    fn value(&self, key: &str) -> Option<Vec<u8>> {
+        self.0.lock().unwrap().get(key).cloned()
+    }
 }
 
 impl Cache for Memory {
@@ -1310,6 +1325,60 @@ fn a_damaged_listing_summary_or_list_of_changes_is_recovered_without_downloading
 }
 
 #[test]
+fn a_stored_listing_summary_or_derived_file_that_reads_but_does_not_hold_together_is_recovered() {
+    let mut scenario = Scenario::new(31, 6);
+    scenario.budgets.push(BudgetScenario::new("b", 5.0, 1.0));
+    let generated = scenario.generate();
+    let memory = Memory::default();
+    let store = Store::new(Serving::newest(&generated), memory.clone());
+    let unit = Unit::new("owner/repo");
+    let held = history::held(&store, &unit).unwrap();
+    let spent = store.spent();
+
+    // A summary beside another compact history, here one covering nothing, is worked out
+    // again from the entry held, asking nothing.
+    let summary_key = "v1/summary/owner/repo/only";
+    let summary = memory.value(summary_key);
+    memory.alter(summary_key, |summary| {
+        summary["pack_sha256"] = serde_json::json!("0".repeat(64));
+        summary["runs"] = serde_json::json!([]);
+        summary["commits"] = serde_json::json!([]);
+    });
+    history::refresh(&store, std::slice::from_ref(&unit)).unwrap();
+    assert_eq!(memory.value(summary_key), summary, "worked out again");
+    assert_eq!(history::held(&store, &unit).unwrap(), held);
+
+    // A derived file naming one commit twice is rebuilt, asking nothing.
+    let derived_key = "v1/derived/owner/repo/main";
+    let derived = memory.value(derived_key);
+    memory.alter(derived_key, |derived| {
+        let first = derived["commits"][0].clone();
+        derived["commits"].as_array_mut().unwrap().push(first);
+    });
+    assert_eq!(history::held(&store, &unit).unwrap(), held);
+    assert_eq!(memory.value(derived_key), derived, "rebuilt");
+
+    // A listing naming an entry with no key is listed again, whole, and the entry held is not
+    // downloaded again.
+    let before = store.spent();
+    let listing_key = "v1/listing/owner/repo/budget-history";
+    memory.alter(listing_key, |listing| {
+        listing["entries"][0]["key"] = serde_json::json!("");
+    });
+    assert_eq!(history::held(&store, &unit).unwrap(), held);
+    let relisted: serde_json::Value =
+        serde_json::from_slice(&memory.value(listing_key).unwrap()).unwrap();
+    assert_eq!(relisted["entries"][0]["key"], "only", "listed again");
+    let relisted = store.spent().since(before);
+    assert_eq!((relisted.requests(), relisted.charged()), (1, 1));
+    assert_eq!(
+        store.spent().since(spent).requests(),
+        2,
+        "the refresh's listing and this one alone"
+    );
+}
+
+#[test]
 fn a_damaged_list_of_commits_is_listed_again() {
     let dir = tempfile::tempdir().unwrap();
     let generated = Scenario::new(37, 3).generate();
@@ -1335,6 +1404,15 @@ fn a_damaged_list_of_commits_is_listed_again() {
     assert_eq!(held.commits().len(), 3);
     let spent = store.spent();
     memory.damage("v1/commits/owner/repo/main");
+    assert_eq!(history::held(&store, &unit).unwrap(), held);
+    assert_eq!(store.spent().since(spent).requests(), 1, "listed once more");
+
+    // One that reads but names a commit twice is listed again too.
+    let spent = store.spent();
+    memory.alter("v1/commits/owner/repo/main", |stored| {
+        let first = stored["commits"][0].clone();
+        stored["commits"].as_array_mut().unwrap().push(first);
+    });
     assert_eq!(history::held(&store, &unit).unwrap(), held);
     assert_eq!(store.spent().since(spent).requests(), 1, "listed once more");
 }

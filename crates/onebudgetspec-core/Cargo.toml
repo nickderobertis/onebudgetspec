@@ -22,6 +22,8 @@ serde.workspace = true
 serde_json = { workspace = true, features = ["raw_value"] }
 serde-saphyr.workspace = true
 serde_path_to_error.workspace = true
+# A compact history's summary names the file it was worked out from by its hash.
+sha2.workspace = true
 tempfile.workspace = true
 
 [target.'cfg(unix)'.dependencies]
@@ -39,7 +41,6 @@ testing = []
 # This crate's own integration tests read the generator, so they turn its feature on.
 onebudgetspec-core = { path = ".", features = ["testing"] }
 jsonschema.workspace = true
-sha2.workspace = true
 
 [lints]
 workspace = true

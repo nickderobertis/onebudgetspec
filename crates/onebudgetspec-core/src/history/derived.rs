@@ -366,6 +366,10 @@ impl Held {
         }) {
             return None;
         }
+        // Each commit it names has a hash, and no hash is named twice.
+        if !super::store::distinct_names(file.commits.iter().map(|commit| commit.sha.as_str())) {
+            return None;
+        }
         let commits: Vec<Commit> = file.commits.into_iter().map(CommitDoc::commit).collect();
         let count = commits.len();
         let mut carried = file

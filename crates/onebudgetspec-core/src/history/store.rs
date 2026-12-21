@@ -16,7 +16,7 @@
 //! and the derived file ([`Held`]) a query reads.
 
 use std::collections::{BTreeSet, HashSet};
-use std::fmt;
+use std::fmt::{self, Write as _};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, RecvTimeoutError};
@@ -25,6 +25,7 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use super::cache::{CLAIM_SECONDS, Cache, CacheError, ClaimState, HostCache, Mark, ProgramCache};
 use super::derived::Held;
@@ -319,6 +320,15 @@ fn run_entry<'a>(listing: &'a StoredListing, head_sha: &str) -> Option<&'a Liste
         .find(|entry| entry.head_sha == head_sha)
 }
 
+/// Whether every one of `names` says something and none is said twice: how a stored list of
+/// keys or commit hashes is told from a damaged one.
+pub(super) fn distinct_names<'a>(names: impl IntoIterator<Item = &'a str>) -> bool {
+    let mut seen = HashSet::new();
+    names
+        .into_iter()
+        .all(|name| !name.trim().is_empty() && seen.insert(name))
+}
+
 /// A listing as stored: every entry ever listed, newest key first, when it was made, the
 /// newest key every older entry is known through, and the mark of the listing that reached
 /// it. A listing the provider cut short adds what it listed and moves neither, so the next
@@ -382,10 +392,38 @@ impl CommitDoc {
 /// oldest run completed.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct Summary {
+    /// The SHA-256 of the compact history file it was worked out from, so a summary beside
+    /// another file, or a damaged one, is worked out again.
+    #[serde(default)]
+    pack_sha256: Option<String>,
     runs: Vec<String>,
     commits: Vec<String>,
     newest: Option<String>,
     oldest_completed: Option<DateTime<Utc>>,
+}
+
+impl StoredListing {
+    /// The listing `bytes` hold; `None` when they do not parse, or name an entry with no
+    /// key, branch or commit, as a provider's answer may not, or one key twice.
+    fn read(bytes: &[u8]) -> Option<Self> {
+        serde_json::from_slice::<Self>(bytes)
+            .ok()
+            .filter(|listing| {
+                listing.entries.iter().all(|entry| {
+                    !entry.branch.trim().is_empty() && !entry.head_sha.trim().is_empty()
+                }) && distinct_names(listing.entries.iter().map(|entry| entry.key.as_str()))
+            })
+    }
+}
+
+impl StoredCommits {
+    /// The commits `bytes` hold; `None` when they do not parse, or name a commit with no hash
+    /// or one hash twice.
+    fn read(bytes: &[u8]) -> Option<Self> {
+        serde_json::from_slice::<Self>(bytes).ok().filter(|stored| {
+            distinct_names(stored.commits.iter().map(|commit| commit.sha.as_str()))
+        })
+    }
 }
 
 /// The changes asked about that have no result yet.
@@ -489,18 +527,22 @@ impl Reader<'_> {
         })
     }
 
+    /// The stored listing of `artifact`; one that cannot be read, or names an entry with no
+    /// key, branch or commit or one key twice, is held as none and so listed again.
     fn listing(&self, artifact: &str) -> Result<Option<StoredListing>, HistoryError> {
         Ok(self
             .cache()
             .get(&self.key("listing", artifact))?
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok()))
+            .and_then(|bytes| StoredListing::read(&bytes)))
     }
 
+    /// The stored commits of the base branch; a list that cannot be read, or names a commit
+    /// with no hash or one hash twice, is held as none and so listed again.
     fn commits(&self) -> Result<Option<StoredCommits>, HistoryError> {
         Ok(self
             .cache()
             .get(&self.key("commits", &self.unit.base_ref))?
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok()))
+            .and_then(|bytes| StoredCommits::read(&bytes)))
     }
 
     /// Look for what is new: the compact histories, or where there are none, the newest
@@ -615,14 +657,12 @@ impl Reader<'_> {
         let key = self.key("listing", artifact);
         let fresh = |stored: Option<&[u8]>| {
             stored
-                .and_then(|bytes| serde_json::from_slice::<StoredListing>(bytes).ok())
+                .and_then(StoredListing::read)
                 .filter(|listing| listing.made_at.is_some_and(|made| made >= started))
         };
         let what = format!("the listing of {artifact} of {}", self.unit.repository);
         self.obtain(&key, &what, fresh, |stored| {
-            let held: StoredListing = stored
-                .and_then(|bytes| serde_json::from_slice(bytes).ok())
-                .unwrap_or_default();
+            let held: StoredListing = stored.and_then(StoredListing::read).unwrap_or_default();
             let answer = self.provider().entries(&EntriesQuery {
                 repository: self.unit.repository.clone(),
                 artifact: artifact.to_owned(),
@@ -699,10 +739,19 @@ impl Reader<'_> {
     /// What compact history entry `key` covers, from beside it, else worked out from it.
     fn summary(&self, key: &str, bundle: &Bundle) -> Result<Summary, HistoryError> {
         let summary_key = self.key("summary", key);
+        let pack_sha256 = bundle.file(PACK_FILE).map(|bytes| {
+            Sha256::digest(bytes)
+                .iter()
+                .fold(String::new(), |mut hex, byte| {
+                    let _ = write!(hex, "{byte:02x}");
+                    hex
+                })
+        });
         if let Some(summary) = self
             .cache()
             .get(&summary_key)?
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .and_then(|bytes| serde_json::from_slice::<Summary>(&bytes).ok())
+            .filter(|summary| pack_sha256.is_some() && summary.pack_sha256 == pack_sha256)
         {
             return Ok(summary);
         }
@@ -712,6 +761,7 @@ impl Reader<'_> {
             .map(|pack| {
                 let commits = pack.commits();
                 Summary {
+                    pack_sha256: pack_sha256.clone(),
                     runs: pack
                         .runs()
                         .iter()
@@ -872,13 +922,11 @@ impl Reader<'_> {
         let what = format!("the commits of {}", self.unit.repository);
         let fresh = |stored: Option<&[u8]>| {
             stored
-                .and_then(|bytes| serde_json::from_slice::<StoredCommits>(bytes).ok())
+                .and_then(StoredCommits::read)
                 .filter(|commits| commits.made_at.is_some_and(|made| made >= started))
         };
         self.obtain(&key, &what, fresh, |stored| {
-            let held: StoredCommits = stored
-                .and_then(|bytes| serde_json::from_slice(bytes).ok())
-                .unwrap_or_default();
+            let held: StoredCommits = stored.and_then(StoredCommits::read).unwrap_or_default();
             let answer = self.provider().commits(&CommitsQuery {
                 repository: self.unit.repository.clone(),
                 base_ref: self.unit.base_ref.clone(),
