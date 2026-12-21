@@ -409,6 +409,9 @@ fn result_of(
     result: &ResultWire,
     done: DateTime<Utc>,
 ) -> Result<(CheckResult, Extras), String> {
+    // A completion time RFC 3339 can state, less or plus the 292 years an `i64` of
+    // nanoseconds spans, stays far inside chrono's range, so no file that parsed is refused
+    // here and none is tested; the arithmetic is checked so that none can panic.
     let started = done
         .checked_sub_signed(Duration::nanoseconds(result.start))
         .ok_or("a result's start is out of range")?;
