@@ -41,9 +41,7 @@ log({ ...request, pid: process.pid, at: Date.now() });
 // The state directory this request's repository is answered from.
 const served = read("repositories.json", {})[request.repository] ?? state;
 const readServed = (name, fallback) =>
-  existsSync(join(served, name))
-    ? JSON.parse(readFileSync(join(served, name), "utf8"))
-    : fallback;
+  existsSync(join(served, name)) ? JSON.parse(readFileSync(join(served, name), "utf8")) : fallback;
 
 // The first request of an op that a rule names, once across every process: the rule's
 // marker file is created exclusively.
