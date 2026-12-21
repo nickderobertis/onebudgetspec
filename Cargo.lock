@@ -790,41 +790,21 @@ checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
 
 [[package]]
 name = "onebudgetspec"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "clap",
- "onebudgetspec-core 0.3.0",
+ "onebudgetspec-core 0.3.1",
  "serde",
  "serde_json",
 ]
 
 [[package]]
 name = "onebudgetspec-conformance"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "jsonschema",
  "serde_json",
  "tempfile",
-]
-
-[[package]]
-name = "onebudgetspec-core"
-version = "0.3.0"
-dependencies = [
- "chrono",
- "ignore",
- "jsonschema",
- "libc",
- "onebudgetspec-core 0.3.0",
- "regex",
- "schemars",
- "serde",
- "serde-saphyr",
- "serde_json",
- "serde_path_to_error",
- "sha2",
- "tempfile",
- "windows-sys",
 ]
 
 [[package]]
@@ -847,14 +827,34 @@ dependencies = [
 ]
 
 [[package]]
+name = "onebudgetspec-core"
+version = "0.3.1"
+dependencies = [
+ "chrono",
+ "ignore",
+ "jsonschema",
+ "libc",
+ "onebudgetspec-core 0.3.1",
+ "regex",
+ "schemars",
+ "serde",
+ "serde-saphyr",
+ "serde_json",
+ "serde_path_to_error",
+ "sha2",
+ "tempfile",
+ "windows-sys",
+]
+
+[[package]]
 name = "onebudgetspec-e2e"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "chrono",
  "jsonschema",
  "libc",
  "onebudgetspec-core 0.3.0",
- "onebudgetspec-core 0.3.0 (registry+https://github.com/rust-lang/crates.io-index)",
+ "onebudgetspec-core 0.3.1",
  "regex",
  "serde-saphyr",
  "serde_json",
@@ -864,7 +864,7 @@ dependencies = [
 
 [[package]]
 name = "onebudgetspec-packaging-e2e"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "serde_json",
  "tempfile",
