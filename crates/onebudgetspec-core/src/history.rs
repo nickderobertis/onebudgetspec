@@ -1057,8 +1057,16 @@ fn window<'a>(
     if window.len() > most {
         let oldest_first: Vec<Commit> = base.commits.iter().rev().cloned().collect();
         let runs: Vec<&MeasuredRun> = window.iter().map(|(_, run)| *run).collect();
-        if let Ok(folded) = pack::fold(pack.as_deref(), &runs, &oldest_first) {
-            pack = Some(Cow::Owned(folded));
+        // Folding refuses only a run that is not valid, of another repository or base
+        // branch, or of a commit the branch does not list, and every run here was held to
+        // all of those above; should one still be refused, it is said, and the older runs
+        // go uncarried.
+        match pack::fold(pack.as_deref(), &runs, &oldest_first) {
+            Ok(folded) => pack = Some(Cow::Owned(folded)),
+            Err(error) => rejected.push(Rejected {
+                name: format!("the saved runs older than the newest {most}"),
+                reason: error.reason,
+            }),
         }
         window.drain(..window.len() - most);
     }

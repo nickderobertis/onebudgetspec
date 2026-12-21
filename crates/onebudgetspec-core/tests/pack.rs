@@ -1495,3 +1495,316 @@ fn a_reader_rebuilds_exactly_what_a_carried_move_leaves_out() {
     }
     assert!(compared >= 10, "{compared}");
 }
+
+/// Three budgets over 30 commits, packed whole.
+fn thirty() -> Generated {
+    let mut scenario = Scenario::new(5, 30);
+    scenario.budgets.extend([
+        stair_budget("a", 30),
+        shaped("b", 30, |_| 100.0),
+        shaped("c", 30, |at| if at < 15 { 100.0 } else { 110.0 }),
+    ]);
+    scenario.generate()
+}
+
+/// A change that makes a run one `pack_append` refuses.
+type Spoil = fn(&mut MeasuredRun);
+
+#[test]
+fn a_run_not_valid_or_not_of_this_branch_is_refused_and_nothing_is_packed() {
+    let generated = thirty();
+    let commits = oldest_first(&generated);
+    let first = pack_append(None, &generated.runs[..5], &commits).unwrap();
+    let spoils: [(Spoil, &str); 4] = [
+        (|run| run.run.attempt = 0, "is not valid: "),
+        (
+            |run| run.run.repository = "other/repo".into(),
+            "states the repository other/repo, not owner/repo",
+        ),
+        (
+            |run| run.run.base_ref = "release".into(),
+            "states the base branch release, not main",
+        ),
+        (
+            |run| run.run.head_sha = "f".repeat(40),
+            "is of a commit the base branch's commits do not list",
+        ),
+    ];
+    for (spoil, said) in spoils {
+        let mut runs = generated.runs[5..10].to_vec();
+        spoil(&mut runs[3]);
+        // Among new runs, and appended to a file before.
+        let alone = pack_append(
+            None,
+            &[generated.runs[5].clone(), runs[3].clone()],
+            &commits,
+        );
+        let appended = pack_append(Some(&first.history), &runs, &commits);
+        for refused in [alone, appended] {
+            let error = refused.err().unwrap_or_else(|| panic!("{said}"));
+            assert!(error.reason.starts_with("the run of "), "{error}");
+            assert!(error.to_string().contains(said), "{error}");
+        }
+    }
+    // No run and no file before would leave a file of no repository.
+    let error = pack_append(None, &[], &commits).unwrap_err();
+    assert_eq!(
+        error.reason,
+        "there is no run to pack and no file before it"
+    );
+    // No run with a file before leaves it as it was.
+    let again = pack_append(Some(&first.history), &[], &commits).unwrap();
+    assert_eq!(again.history, first.history);
+    assert!(again.notes.is_empty());
+}
+
+#[test]
+fn a_commit_keeps_its_highest_attempt_then_latest_completion_then_highest_run_id() {
+    let generated = thirty();
+    let commits = oldest_first(&generated);
+    let run = generated.runs[10].clone();
+    let sha = run.run.head_sha.clone();
+    let variant = |tag: &str, attempt: u32, later: bool, run_id: &str| {
+        let mut variant = run.clone();
+        variant.run.attempt = attempt;
+        variant.run.run_id = run_id.to_owned();
+        variant.run.run_url = format!("{}/{tag}", run.run.run_url);
+        if later {
+            let done: DateTime<Utc> = run.run.completed_at.parse().unwrap();
+            variant.run.completed_at = (done + chrono::Duration::minutes(1)).to_rfc3339();
+        }
+        variant
+    };
+    let retried = variant("retried", 2, false, "100");
+    let later = variant("later", 1, true, "100");
+    let higher = variant("higher", 1, false, "101");
+    let first = variant("first", 1, false, "100");
+    for (runs, kept) in [
+        ([later.clone(), retried.clone()], "retried"),
+        ([retried, later.clone()], "retried"),
+        ([higher.clone(), later.clone()], "later"),
+        ([later, higher.clone()], "later"),
+        ([first.clone(), higher.clone()], "higher"),
+        ([higher, first], "higher"),
+    ] {
+        // Handed together, and one appended to a file holding the other.
+        let together = pack_append(None, &runs, &commits).unwrap().history;
+        let held = pack_append(None, &runs[..1], &commits).unwrap().history;
+        let appended = pack_append(Some(&held), &runs[1..], &commits)
+            .unwrap()
+            .history;
+        for file in [together, appended] {
+            let read = file.runs();
+            assert_eq!(read.len(), 1);
+            assert_eq!(read[0].run.head_sha, sha);
+            assert!(
+                read[0].run.run_url.ends_with(kept),
+                "{}",
+                read[0].run.run_url
+            );
+        }
+    }
+}
+
+#[test]
+fn a_limit_below_the_newest_run_alone_gives_the_smallest_file_whole_and_says_so() {
+    let generated = stage_history();
+    let packed = within(&generated, 1);
+    let file = reread(&packed.history);
+    assert_eq!(file, packed.history);
+    // The newest run alone, whole; every older run, link and carried history counted.
+    assert_eq!(file.len(), 1);
+    let newest = generated.runs.last().unwrap();
+    assert_eq!(file.run(0).unwrap(), as_kept(newest));
+    let dropped = file.dropped().unwrap();
+    assert_eq!(dropped.runs as usize, generated.runs.len() - 1);
+    assert_eq!(dropped.budgets as usize, 4);
+    for said in [
+        "the earlier history of 2 budgets that are not worse",
+        "the earlier history of 2 budgets that are still worse",
+    ] {
+        assert!(
+            packed.notes.iter().any(|note| note.ends_with(said)),
+            "{:?}",
+            packed.notes
+        );
+    }
+    for id in ["calm-a", "calm-b", "open-small", "open-large"] {
+        assert!(emptied(&file, id), "{id}");
+    }
+    // Read alone, it judges the newest run.
+    let history = analyse(
+        &generated.base,
+        &from_file(&file),
+        None,
+        &AnalysisSettings::default(),
+    );
+    assert!(history.rejected.is_empty(), "{:?}", history.rejected);
+    assert_eq!(history.commits.len(), 1);
+}
+
+/// `file` written, changed by `spoil`, and read: refused by the reader, and named with its
+/// reason when a folder holds it.
+fn assert_refused(file: &HistoryPack, spoil: impl Fn(&mut serde_json::Value), what: &str) {
+    let mut written = serde_json::to_value(file).unwrap();
+    spoil(&mut written);
+    assert!(
+        serde_json::from_value::<HistoryPack>(written.clone()).is_err(),
+        "{what} was read"
+    );
+    let mut saved = SavedRuns::new();
+    saved.read(PACK_FILE, &serde_json::to_vec(&written).unwrap());
+    let base = onebudgetspec_core::history::Base::new(UNIT, "main", Vec::new());
+    let history = analyse(&base, &saved, None, &AnalysisSettings::default());
+    assert_eq!(history.rejected.len(), 1, "{what}");
+    assert_eq!(history.rejected[0].name, PACK_FILE);
+    assert!(
+        history.rejected[0]
+            .reason
+            .starts_with("invalid compact history: "),
+        "{what}: {}",
+        history.rejected[0].reason
+    );
+}
+
+/// The first carried item for which `pick` gives something, and that.
+fn carried_where<T>(
+    written: &serde_json::Value,
+    pick: impl Fn(&serde_json::Value) -> Option<T>,
+) -> (usize, T) {
+    written["carried"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .enumerate()
+        .find_map(|(index, item)| pick(item).map(|found| (index, found)))
+        .unwrap()
+}
+
+#[test]
+fn a_compact_file_with_a_malformed_carried_history_is_refused_whole() {
+    let (_, file) = every_member();
+    let written = serde_json::to_value(&file).unwrap();
+    // A step whose move names commits, and an item with two steps and one with a change
+    // of measurement.
+    let (moved, step) = carried_where(&written, |item| {
+        item["steps"].as_array().unwrap().iter().position(|step| {
+            step.get(10)
+                .is_some_and(|into| into[1].as_array().is_some_and(|c| !c.is_empty()))
+        })
+    });
+    let (stepped, ()) = carried_where(&written, |item| {
+        (item["steps"].as_array().unwrap().len() >= 2).then_some(())
+    });
+    let (remeasured, ()) = carried_where(&written, |item| {
+        (!item["remeasured"].as_array().unwrap().is_empty()).then_some(())
+    });
+    let other = written["carried"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["budget"].clone())
+        .find(|budget| *budget != written["carried"][remeasured]["budget"])
+        .unwrap();
+    assert_refused(
+        &file,
+        |w| w["carried"][stepped]["steps"][0][8] = (-1.0).into(),
+        "a negative limit",
+    );
+    assert_refused(
+        &file,
+        |w| w["carried"][stepped]["steps"][0][5] = (-1.0).into(),
+        "a negative deviation",
+    );
+    assert_refused(
+        &file,
+        |w| {
+            let steps = w["carried"][stepped]["steps"].as_array_mut().unwrap();
+            steps.swap(0, 1);
+        },
+        "steps out of order",
+    );
+    assert_refused(
+        &file,
+        |w| {
+            let into = &mut w["carried"][moved]["steps"][step][10];
+            let first = into[1][0].clone();
+            into[0] = 2.into();
+            into[1] = serde_json::json!([first, first]);
+        },
+        "a commit suspected twice",
+    );
+    assert_refused(
+        &file,
+        |w| {
+            let into = &mut w["carried"][moved]["steps"][step][10];
+            into[0] = 0.into();
+        },
+        "fewer suspected than named",
+    );
+    assert_refused(
+        &file,
+        |w| {
+            let into = w["carried"][moved]["steps"][step][10]
+                .as_array_mut()
+                .unwrap();
+            into.resize(7, serde_json::Value::Null);
+            into[5] = serde_json::Value::Null;
+            into[6] = 1.5.into();
+        },
+        "a claimed shift with no gap",
+    );
+    assert_refused(
+        &file,
+        |w| w["carried"][remeasured]["remeasured"][0][0] = other.clone(),
+        "a change of measurement from another budget",
+    );
+    assert_refused(
+        &file,
+        |w| w["budgets"][0]["threshold"] = (-5.0).into(),
+        "a listed budget with a negative limit",
+    );
+}
+
+#[test]
+fn a_folder_reads_its_newest_compact_file_of_this_branch_and_the_runs_it_does_not_hold() {
+    let generated = stage_history();
+    let runs = generated.runs.len();
+    let [older, newest] = files_at(&generated, 25, &[runs - 10, runs])
+        .try_into()
+        .unwrap();
+    let alone = analyse(
+        &generated.base,
+        &from_file(&newest),
+        None,
+        &AnalysisSettings::default(),
+    );
+    assert!(!alone.budgets.is_empty());
+    // Another branch's file is not this branch's history.
+    let mut elsewhere = serde_json::to_value(&newest).unwrap();
+    elsewhere["base_ref"] = "release".into();
+    let elsewhere = serde_json::to_vec(&elsewhere).unwrap();
+    let mut other = SavedRuns::new();
+    other.read("release.json", &elsewhere);
+    let none = analyse(&generated.base, &other, None, &AnalysisSettings::default());
+    assert!(
+        none.commits.is_empty() && none.rejected.is_empty(),
+        "{none:?}"
+    );
+    // Beside the older file, every run and the other branch's file, the newest file reads
+    // as it does alone.
+    let mut folder = SavedRuns::new();
+    folder.read("older.json", &serde_json::to_vec(&older).unwrap());
+    folder.read("release.json", &elsewhere);
+    for run in &generated.runs {
+        folder.add(run.run.head_sha.clone(), run.clone());
+    }
+    folder.read(PACK_FILE, &serde_json::to_vec(&newest).unwrap());
+    let read = analyse(&generated.base, &folder, None, &AnalysisSettings::default());
+    assert!(read.rejected.is_empty(), "{:?}", read.rejected);
+    assert_eq!(read.commits, alone.commits);
+    assert_eq!(read.budgets.len(), alone.budgets.len());
+    for (one, other) in read.budgets.iter().zip(&alone.budgets) {
+        assert_same_judgement(one, other);
+    }
+}

@@ -836,7 +836,8 @@ impl Decoding<'_> {
 ///
 /// # Errors
 /// A run that is not valid, states another repository or base branch, or whose commit
-/// `commits` does not list; nothing is packed.
+/// `commits` does not list, or no run and no file before, which would leave a file of no
+/// repository; nothing is packed.
 pub fn pack_append(
     previous: Option<&HistoryPack>,
     runs: &[MeasuredRun],
@@ -855,6 +856,9 @@ pub fn pack_append_within(
     commits: &[Commit],
     limit: usize,
 ) -> Result<Packed, PackError> {
+    if previous.is_none() && runs.is_empty() {
+        return Err(refused("there is no run to pack and no file before it"));
+    }
     let mut model = Model::new(previous, commits);
     for run in runs {
         model.add(run)?;
