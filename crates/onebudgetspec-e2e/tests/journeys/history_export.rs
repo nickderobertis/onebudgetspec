@@ -1,0 +1,579 @@
+//! `history export` writes the history as static files any reader can fetch with plain GET
+//! requests, each equal to the query's own answer: `index.json` (a `history-index`),
+//! `budgets/<key>.json`, `shifts.json`, and `changes/<key>.json` for each change it is told
+//! to hold. From the files alone a reader answers a one day, a 7 day and a 60 day window as
+//! `history list` does, and reads a budget removed, renamed or moved by its old file and id.
+
+use std::collections::BTreeMap;
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+
+use chrono::{DateTime, Duration, Utc};
+use onebudgetspec_core::history::RUN_FILE;
+use onebudgetspec_core::testing::{BudgetScenario, Event, Generated, Scenario};
+use onebudgetspec_e2e::history::{CacheKind, Host, RESULTS, Setup, save_history, saved_at};
+use serde_json::{Value, json};
+
+use crate::common::{Run, run_in, validate};
+
+const MANY: &str = "example.test/owner/many";
+/// The pull request whose result drops a budget worse on the base.
+const DROPPING: &str = "7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a";
+/// A pull request with no result yet.
+const WAITING: &str = "9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b";
+
+/// 60 budgets over 60 commits: every fifth worse from commit 45, every seventh fixed, every
+/// eleventh accepted, one removed, one renamed and one moved.
+fn many() -> Generated {
+    let mut scenario = Scenario::new(97, 60);
+    scenario.repository = MANY.into();
+    scenario.budgets = (0..60)
+        .map(|index| {
+            let mut budget = BudgetScenario::new(format!("budget-{index:02}"), 100.0, 2.0);
+            budget.file = format!("area-{}/budgets.yaml", index % 4);
+            if index % 5 == 0 {
+                budget.events.push(Event::Shift { at: 45, by: 10.0 });
+            } else if index % 7 == 0 {
+                budget.events.push(Event::Shift { at: 25, by: 10.0 });
+                budget.events.push(Event::Fix { at: 50 });
+            } else if index % 11 == 0 {
+                budget.threshold = 110.0;
+                budget.events.push(Event::Shift { at: 25, by: 10.0 });
+                budget.events.push(Event::Limit {
+                    at: 52,
+                    threshold: 500.0,
+                });
+            }
+            match index {
+                1 => budget.events.push(Event::Remove { at: 40 }),
+                2 => budget.events.push(Event::Rename {
+                    at: 40,
+                    id: "budget-renamed".into(),
+                }),
+                3 => budget.events.push(Event::Move {
+                    at: 40,
+                    file: "area-moved/budgets.yaml".into(),
+                }),
+                _ => {}
+            }
+            budget
+        })
+        .collect();
+    scenario.generate()
+}
+
+fn setup(history: &Generated) -> (Host, Setup) {
+    let host = Host::new();
+    host.set_commits(&history.base.commits);
+    save_history(&host, history, 59);
+    // A pull request's result, not on the base, that no longer declares budget-00, worse.
+    let mut dropping = history.runs.last().expect("a run").clone();
+    dropping.run.head_sha = DROPPING.into();
+    dropping.run.run_id = "dropping".into();
+    dropping
+        .run
+        .catalog
+        .retain(|budget| budget.id != "budget-00");
+    dropping
+        .run
+        .results
+        .results
+        .retain(|result| result.id != "budget-00");
+    dropping
+        .run
+        .unavailable
+        .retain(|budget| budget.id != "budget-00");
+    host.save(
+        RESULTS,
+        "results-dropping",
+        "feature/dropping",
+        DROPPING,
+        saved_at(history, 59) + Duration::hours(1),
+        &[(RUN_FILE, serde_json::to_vec(&dropping).expect("JSON"))],
+    );
+    let setup = Setup::new(&host, CacheKind::Host, &format!("  - repository: {MANY}\n"));
+    (host, setup)
+}
+
+fn ask(setup: &Setup, args: &[&str]) -> Run {
+    let environment = setup.environment();
+    let mut environment: Vec<(&str, &str)> = environment
+        .iter()
+        .map(|(name, value)| (name.as_str(), value.as_str()))
+        .collect();
+    let xdg = setup.path().join("xdg");
+    std::fs::create_dir_all(&xdg).expect("a directory");
+    let xdg = xdg.to_string_lossy().into_owned();
+    environment.push(("XDG_CONFIG_HOME", &xdg));
+    environment.push(("APPDATA", &xdg));
+    let run = run_in(setup.path(), args, &environment);
+    assert_eq!(run.status, 0, "{args:?}: {}", run.stderr);
+    run
+}
+
+fn json(setup: &Setup, args: &[&str]) -> Value {
+    let mut all = args.to_vec();
+    all.push("--json");
+    ask(setup, &all).json()
+}
+
+/// A server answering each GET of a path with the file of that path under `root`, until
+/// the test ends.
+fn serve(root: PathBuf) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("a port");
+    let address = listener.local_addr().expect("an address");
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            answer(stream, &root);
+        }
+    });
+    format!("{address}")
+}
+
+fn answer(mut stream: TcpStream, root: &Path) {
+    let mut request = Vec::new();
+    let mut byte = [0];
+    while !request.ends_with(b"\r\n\r\n") && stream.read(&mut byte).is_ok_and(|read| read == 1) {
+        request.push(byte[0]);
+    }
+    let request = String::from_utf8_lossy(&request);
+    let path = request
+        .split_whitespace()
+        .nth(1)
+        .unwrap_or("/")
+        .trim_start_matches('/');
+    let reply = match std::fs::read(root.join(path)) {
+        Ok(body) => [
+            format!(
+                "HTTP/1.0 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
+                body.len()
+            )
+            .into_bytes(),
+            body,
+        ]
+        .concat(),
+        Err(_) => b"HTTP/1.0 404 Not Found\r\nContent-Length: 0\r\n\r\n".to_vec(),
+    };
+    let _ = stream.write_all(&reply);
+}
+
+/// A plain GET of `path` from `address`: its body, as JSON.
+fn get(address: &str, path: &str) -> Value {
+    let mut stream = TcpStream::connect(address).expect("connected");
+    write!(stream, "GET /{path} HTTP/1.0\r\nHost: {address}\r\n\r\n").expect("asked");
+    let mut response = Vec::new();
+    stream.read_to_end(&mut response).expect("answered");
+    let text = String::from_utf8(response).expect("UTF-8");
+    let (head, body) = text.split_once("\r\n\r\n").expect("a head and a body");
+    assert!(head.starts_with("HTTP/1.0 200"), "{path}: {head}");
+    serde_json::from_str(body).expect("JSON")
+}
+
+fn steady(value: Value) -> Value {
+    onebudgetspec_e2e::history::steady(value, false)
+}
+
+/// The row a reader of the files alone gives a budget over `since`..`until`, as `history
+/// list` gives it: its state, its change's size and start, its latest value and its time.
+fn read_row(row: &Value, budget: &Value, since: DateTime<Utc>, until: DateTime<Utc>) -> Value {
+    let inside = |at: &Value| {
+        let at: DateTime<Utc> = at.as_str().expect("a time").parse().expect("a time");
+        since <= at && at <= until
+    };
+    let time = |at: &Value| {
+        at.as_str()
+            .expect("a time")
+            .parse::<DateTime<Utc>>()
+            .expect("a time")
+    };
+    let points: Vec<&Value> = budget["points"]
+        .as_array()
+        .expect("points")
+        .iter()
+        .collect();
+    let newest_stretch = budget["stretches"].as_array().expect("stretches").len() - 1;
+    let newest: Vec<&&Value> = points
+        .iter()
+        .filter(|point| point["stretch"] == json!(newest_stretch))
+        .collect();
+    let shown = newest
+        .iter()
+        .rev()
+        .find(|point| inside(&point["measured_at"]))
+        .or_else(|| {
+            newest
+                .iter()
+                .rev()
+                .find(|point| time(&point["measured_at"]) <= until)
+        })
+        .or_else(|| newest.last());
+    let from = time(&budget["stretches"][newest_stretch]["from"]);
+    let regressions: Vec<&Value> = budget["regressions"]
+        .as_array()
+        .expect("regressions")
+        .iter()
+        .filter(|regression| time(&regression["opened_at"]) >= from)
+        .collect();
+    let last = regressions.last();
+    let open = last.filter(|regression| regression["state"] == "open");
+    let closed = last.filter(|regression| {
+        (regression["state"] == "fixed" || regression["state"] == "accepted")
+            && inside(&regression["closed_at"])
+    });
+    let found = row["changes"]
+        .as_array()
+        .expect("changes")
+        .iter()
+        .filter(|change| inside(&change["began_at"]))
+        .max_by(|left, right| {
+            left["noise_ratio"]
+                .as_f64()
+                .expect("a ratio")
+                .total_cmp(&right["noise_ratio"].as_f64().expect("a ratio"))
+        });
+    let change = match (open, found) {
+        (Some(open), _) => {
+            json!({"noise_ratio": open["noise_ratio"], "began_at": open["opened_at"]})
+        }
+        (None, Some(found)) => {
+            json!({"noise_ratio": found["noise_ratio"], "began_at": found["began_at"]})
+        }
+        (None, None) => Value::Null,
+    };
+    let worse = |amount: f64| {
+        if row["direction"] == "min" {
+            -amount
+        } else {
+            amount
+        }
+    };
+    let state = match row["state"].as_str().expect("a state") {
+        settled @ ("learning" | "unmeasured") => settled.to_owned(),
+        _ if open.is_some() => "worse".into(),
+        _ if closed.is_some() => closed.expect("closed")["state"]
+            .as_str()
+            .expect("a state")
+            .into(),
+        _ if found
+            .is_some_and(|found| worse(found["amount"].as_f64().expect("an amount")) < 0.0) =>
+        {
+            "better".into()
+        }
+        _ => "normal".into(),
+    };
+    json!({
+        "id": row["id"], "file": row["file"], "state": state, "change": change,
+        "current": shown.map(|point| point["value"].clone()),
+        "measured_at": shown.map(|point| point["measured_at"].clone()),
+    })
+}
+
+/// What `history list` itself says of a row, as `read_row` reads it.
+fn said(row: &Value) -> Value {
+    let change = &row["change"];
+    json!({
+        "id": row["id"], "file": row["file"], "state": row["state"],
+        "change": if change.is_object() {
+            json!({"noise_ratio": change["noise_ratio"], "began_at": change["began_at"]})
+        } else { Value::Null },
+        "current": row.get("current").cloned(),
+        "measured_at": row.get("measured_at").cloned(),
+    })
+}
+
+/// An export of `many` told to hold three changes, served over HTTP.
+struct Exported {
+    history: Generated,
+    _host: Host,
+    setup: Setup,
+    address: String,
+    index: Value,
+    fetched: Value,
+}
+
+impl Exported {
+    fn new() -> Self {
+        let history = many();
+        let (host, setup) = setup(&history);
+        let out = setup.path().join("export");
+        let out_text = out.to_string_lossy().into_owned();
+        let with_head = format!("{MANY}:pull/7:{DROPPING}");
+        let without_head = format!("{MANY}:pull/8");
+        let waiting = format!("{MANY}:pull/9:{WAITING}");
+        let index = json(
+            &setup,
+            &[
+                "history",
+                "export",
+                "--out",
+                &out_text,
+                "--change",
+                &with_head,
+                "--change",
+                &without_head,
+                "--change",
+                &waiting,
+            ],
+        );
+        let address = serve(out.clone());
+        let fetched = get(&address, "index.json");
+        validate("history-index", &fetched);
+        assert_eq!(steady(fetched.clone()), steady(index.clone()));
+        let _ = [
+            "--since",
+            index["window"]["since"].as_str().expect("a time"),
+            "--until",
+            index["window"]["until"].as_str().expect("a time"),
+        ];
+
+        Self {
+            history,
+            _host: host,
+            setup,
+            address,
+            index,
+            fetched,
+        }
+    }
+
+    /// The whole analysed history, as the queries take it.
+    fn window(&self) -> [&str; 4] {
+        [
+            "--since",
+            self.index["window"]["since"].as_str().expect("a time"),
+            "--until",
+            self.index["window"]["until"].as_str().expect("a time"),
+        ]
+    }
+
+    /// Every budget's file, by its key.
+    fn budgets(&self) -> BTreeMap<String, Value> {
+        self.fetched["rows"]
+            .as_array()
+            .expect("rows")
+            .iter()
+            .map(|row| {
+                let key = row["key"].as_str().expect("a key");
+                (
+                    key.to_owned(),
+                    get(&self.address, &format!("budgets/{key}.json")),
+                )
+            })
+            .collect()
+    }
+}
+
+/// Every row, budget and shift read with plain GETs is the query's own answer, and every
+/// change of a row carries its time and state.
+#[test]
+fn every_row_budget_and_shift_fetched_is_the_query_s_answer() {
+    let exported = Exported::new();
+    let (setup, address, fetched) = (&exported.setup, &exported.address, &exported.fetched);
+    let window = exported.window();
+    // Every row is the list's over the whole analysed history, and each budget's file the
+    // budget's own answer; every change of a row with its time and state.
+    let list = json(
+        setup,
+        &[&["history", "list", "--limit", "1000"][..], &window].concat(),
+    );
+    let rows = fetched["rows"].as_array().expect("rows");
+    assert!(rows.len() > 50);
+    let stripped: Vec<Value> = rows
+        .iter()
+        .map(|row| {
+            let mut row = row.clone();
+            let object = row.as_object_mut().expect("a row");
+            assert!(object.remove("key").is_some() && object.remove("changes").is_some());
+            row
+        })
+        .collect();
+    assert_eq!(json!(stripped), list["rows"]);
+    for row in rows {
+        let key = row["key"].as_str().expect("a key");
+        let budget = get(address, &format!("budgets/{key}.json"));
+        validate("history-budget", &budget);
+        let asked = json(
+            setup,
+            &[
+                &[
+                    "history",
+                    "budget",
+                    row["id"].as_str().expect("an id"),
+                    "--unit",
+                    MANY,
+                    "--file",
+                ][..],
+                &[row["file"].as_str().expect("a file")],
+                &window,
+            ]
+            .concat(),
+        );
+        assert_eq!(budget, asked, "{key}");
+        for change in row["changes"].as_array().expect("changes") {
+            assert!(
+                change["began_at"].is_string() && change["state"].is_string(),
+                "{change}"
+            );
+        }
+    }
+    let shifts = get(address, "shifts.json");
+    validate("history-shifts", &shifts);
+    assert_eq!(
+        shifts,
+        json(setup, &[&["history", "shifts"][..], &window].concat())
+    );
+}
+
+/// From the files alone a reader answers a one day, a 7 day and a 60 day window as
+/// `history list` does.
+#[test]
+fn the_files_answer_any_window_inside_the_history_as_the_list_does() {
+    let exported = Exported::new();
+    let (history, setup) = (&exported.history, &exported.setup);
+    let rows = exported.fetched["rows"].as_array().expect("rows");
+    let budgets = exported.budgets();
+    // A one day, a 7 day and a 60 day window, answered from the files alone.
+    let end: DateTime<Utc> = history.commit(59).committed_at + Duration::hours(2);
+    for days in [1, 7, 60] {
+        let since = end - Duration::days(days);
+        let (since_text, until_text) = (since.to_rfc3339(), end.to_rfc3339());
+        let listed = json(
+            setup,
+            &[
+                "history",
+                "list",
+                "--limit",
+                "1000",
+                "--since",
+                &since_text,
+                "--until",
+                &until_text,
+            ],
+        );
+        let expected: BTreeMap<String, Value> = listed["rows"]
+            .as_array()
+            .expect("rows")
+            .iter()
+            .map(|row| (format!("{} {}", row["file"], row["id"]), said(row)))
+            .collect();
+        let read: BTreeMap<String, Value> = rows
+            .iter()
+            .map(|row| {
+                let budget = &budgets[row["key"].as_str().expect("a key")];
+                (
+                    format!("{} {}", row["file"], row["id"]),
+                    read_row(row, budget, since, end),
+                )
+            })
+            .collect();
+        assert_eq!(read, expected, "{days} days");
+    }
+}
+
+/// A budget removed, renamed or moved is read from the export by its old file and id.
+#[test]
+fn a_budget_removed_renamed_or_moved_is_read_by_its_old_file_and_id() {
+    let exported = Exported::new();
+    let (setup, address, fetched) = (&exported.setup, &exported.address, &exported.fetched);
+    let window = exported.window();
+    // A budget removed, renamed or moved is read by its old file and id.
+    let removed = fetched["removed"].as_array().expect("removed");
+    let old: Vec<(String, String)> = removed
+        .iter()
+        .map(|removed| {
+            (
+                removed["file"].as_str().expect("a file").to_owned(),
+                removed["id"].as_str().expect("an id").to_owned(),
+            )
+        })
+        .collect();
+    for (file, id) in [
+        ("area-1/budgets.yaml", "budget-01"),
+        ("area-2/budgets.yaml", "budget-02"),
+        ("area-3/budgets.yaml", "budget-03"),
+    ] {
+        assert!(
+            old.contains(&(file.to_owned(), id.to_owned())),
+            "{file} {id}: {old:?}"
+        );
+    }
+    for removed in removed {
+        let budget = get(
+            address,
+            &format!("budgets/{}.json", removed["key"].as_str().expect("a key")),
+        );
+        assert!(budget["row"]["removed"].is_object(), "{budget}");
+        let asked = json(
+            setup,
+            &[
+                &[
+                    "history",
+                    "budget",
+                    removed["id"].as_str().expect("an id"),
+                    "--unit",
+                    MANY,
+                    "--file",
+                ][..],
+                &[removed["file"].as_str().expect("a file")],
+                &window,
+            ]
+            .concat(),
+        );
+        assert_eq!(budget, asked);
+    }
+}
+
+/// Each change the export was told to hold is the change's own answer with every row; one
+/// with no result yet is written pending; without the option there is none.
+#[test]
+fn each_change_it_holds_is_the_change_s_own_answer_with_every_row() {
+    let exported = Exported::new();
+    let (setup, address, fetched) = (&exported.setup, &exported.address, &exported.fetched);
+    // Each change it was told to hold is the change's own answer with every row.
+    let exported = fetched["exported_changes"].as_array().expect("changes");
+    assert_eq!(exported.len(), 3);
+    for (entry, (reference, head)) in exported.iter().zip([
+        ("pull/7", Some(DROPPING)),
+        ("pull/8", None),
+        ("pull/9", Some(WAITING)),
+    ]) {
+        assert_eq!(entry["ref"], reference);
+        assert_eq!(entry["head"].as_str(), head);
+        let file = get(
+            address,
+            &format!("changes/{}.json", entry["key"].as_str().expect("a key")),
+        );
+        validate("history-change", &file);
+        let mut args = vec![
+            "history", "change", reference, "--unit", MANY, "--limit", "1000",
+        ];
+        if let Some(head) = head {
+            args.extend(["--head", head]);
+        }
+        assert_eq!(file, json(setup, &args), "{reference}");
+        match reference {
+            "pull/7" => {
+                assert_eq!(file["state"], "measured");
+                assert!(
+                    file["rows"].as_array().map(Vec::len) > Some(50),
+                    "rows past the first 50"
+                );
+                assert_eq!(file["removed"][0]["id"], "budget-00", "{}", file["removed"]);
+            }
+            _ => assert_eq!(file["state"], "pending", "{file}"),
+        }
+    }
+
+    // Without the option there is no such file, and the list is empty.
+    let plain = setup.path().join("plain");
+    let plain_text = plain.to_string_lossy().into_owned();
+    let index = json(setup, &["history", "export", "--out", &plain_text]);
+    assert_eq!(index["exported_changes"], json!([]));
+    assert_eq!(
+        std::fs::read_dir(plain.join("changes"))
+            .expect("a folder")
+            .count(),
+        0
+    );
+}
