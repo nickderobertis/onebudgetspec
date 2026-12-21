@@ -135,8 +135,35 @@ fn arguments(question: &Value, out: &Path) -> Vec<String> {
             flag("change", parts.join(":"));
         }
     }
+    for set in sets(question) {
+        flag("set", set);
+    }
     args.push("--json".into());
     args
+}
+
+/// Each `--set` a question gives, as `PATH=VALUE` with its value written as JSON.
+fn sets(question: &Value) -> Vec<String> {
+    question["set"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .map(|(path, value)| format!("{path}={value}"))
+        .collect()
+}
+
+/// Write the user file a question gives, else remove any; where the fixture reads it.
+fn user_file(fixture: &FixtureReader, question: &Value) {
+    let path = fixture.path().join("xdg").join("onebudgetspec").join("config.yaml");
+    match question["user_file"].as_str() {
+        Some(text) => {
+            fs::create_dir_all(path.parent().expect("a directory")).expect("made");
+            fs::write(&path, text).expect("written");
+        }
+        None => {
+            let _ = fs::remove_file(&path);
+        }
+    }
 }
 
 fn state(name: &str) -> BudgetState {
@@ -164,6 +191,7 @@ fn exported(out: &Path) -> Value {
 fn library(fixture: &FixtureReader, question: &Value, out: &Path) -> Value {
     let mut sources = Sources::new(fixture.path());
     sources.environment = fixture.environment();
+    sources.sets = sets(question);
     let configuration = config::resolve(&sources).expect("the settings resolve");
     let store = Store::open(
         configuration.history(),
@@ -299,6 +327,7 @@ fn the_binary_answers_every_shared_question_as_the_library_does() {
         let name = question["name"].as_str().expect("a name").to_owned();
         let verb = question["verb"].as_str().expect("a verb");
         let out = fixture.path().join(format!("export-{name}"));
+        user_file(&fixture, &question);
         let run = ask(&fixture, &arguments(&question, &out));
         run.expect_status(0);
         let printed = run.json();

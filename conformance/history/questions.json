@@ -1,5 +1,5 @@
 {
-  "//": "Questions every layer asks of the fixture host in ./host, through the stand-in provider crates/onebudgetspec-e2e/tests/fixtures/history/provider.mjs, with a fresh host cache and no user file. Each answer, with every observed_at and refreshed_at removed (and an export's window, which ends when it was written), is the one in answers.json; the journey history.rs writes that file again with ONEBUDGETSPEC_WRITE_FIXTURES=1. An export's answer is its files by path, and a config question's the analysis `config show --unit` gives.",
+  "//": "Questions every layer asks of the fixture host in ./host, through the stand-in provider crates/onebudgetspec-e2e/tests/fixtures/history/provider.mjs, with a fresh host cache and no user file. Each answer, with every observed_at and refreshed_at removed (and an export's window, which ends when it was written), is the one in answers.json; the journey history.rs writes that file again with ONEBUDGETSPEC_WRITE_FIXTURES=1. An export's answer is its files by path, and a config question's the analysis `config show --unit` gives. A question's `set` is given as `--set PATH=VALUE`, its value as JSON, and its `user_file` is written as the user file (`<XDG_CONFIG_HOME>/onebudgetspec/config.yaml`) while it is asked, and none is there otherwise.",
   "repositories": ["example.test/owner/widgets", "example.test/owner/gadgets"],
   "questions": [
     {"name": "list", "verb": "list", "since": "2026-01-01T00:00:00Z", "until": "2026-01-04T00:00:00Z"},
@@ -35,6 +35,11 @@
     {"name": "change-pending", "verb": "change", "unit": "example.test/owner/widgets", "reference": "pull/8", "head": "8888888888888888888888888888888888888888"},
     {"name": "config-widgets", "verb": "config", "unit": "example.test/owner/widgets"},
     {"name": "config-gadgets", "verb": "config", "unit": "example.test/owner/gadgets"},
+    {"name": "config-gadgets-user", "verb": "config", "unit": "example.test/owner/gadgets", "user_file": "analysis:\n  min_noise_ratio: 4.5\n"},
+    {"name": "config-widgets-user", "verb": "config", "unit": "example.test/owner/widgets", "user_file": "analysis:\n  min_noise_ratio: 4.5\n"},
+    {"name": "config-flag", "verb": "config", "unit": "example.test/owner/widgets", "set": {"analysis.min_noise_ratio": 5.5}},
+    {"name": "list-user", "verb": "list", "user_file": "analysis:\n  min_noise_ratio: 4.5\n  confidence: 0.99\n", "since": "2026-01-01T00:00:00Z", "until": "2026-01-04T00:00:00Z"},
+    {"name": "list-flag", "verb": "list", "set": {"analysis.min_noise_ratio": 5.5}, "since": "2026-01-01T00:00:00Z", "until": "2026-01-04T00:00:00Z"},
     {"name": "export", "verb": "export", "changes": [["example.test/owner/widgets", "pull/7", "7777777777777777777777777777777777777777"], ["example.test/owner/widgets", "pull/8"]]}
   ]
 }
