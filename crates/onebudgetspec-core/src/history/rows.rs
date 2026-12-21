@@ -6,6 +6,7 @@ use std::cmp::Ordering;
 
 use chrono::{DateTime, Duration, Utc};
 
+use super::carried::EarlierLeftOut;
 use super::regressions::Level;
 use super::{
     Baseline, BudgetHistory, Change, ChangeKind, History, Point, Regression, RegressionState,
@@ -555,7 +556,7 @@ fn state_of(
             Some("no result in the analysed history".to_owned()),
         )
     } else if let Baseline::Learning { reason } = &newest.baseline {
-        let reason = if budget.history_left_out {
+        let reason = if matches!(budget.left_out, Some(EarlierLeftOut::Whole(_))) {
             HISTORY_LEFT_OUT.to_owned()
         } else {
             reason.clone()

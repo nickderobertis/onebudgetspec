@@ -41,6 +41,28 @@ impl LeftOut {
     }
 }
 
+/// What a budget's compact history no longer holds of it.
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EarlierLeftOut {
+    /// Some older steps, limit changes or changes of what is measured, counted; the rest
+    /// of its earlier history is held.
+    Partly(LeftOut),
+    /// Its whole earlier history, left out for size, so that it goes on from the runs held
+    /// one by one alone; with the count of what went.
+    Whole(LeftOut),
+}
+
+impl EarlierLeftOut {
+    /// How many of each it no longer holds.
+    #[must_use]
+    pub fn counts(&self) -> LeftOut {
+        match *self {
+            Self::Partly(counts) | Self::Whole(counts) => counts,
+        }
+    }
+}
+
 /// One budget's carried history.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct CarriedBudget {
@@ -52,13 +74,22 @@ pub(super) struct CarriedBudget {
 }
 
 impl CarriedBudget {
-    /// Whether its earlier history was left out for size: nothing is held, yet steps were.
-    pub(super) fn emptied(&self) -> bool {
-        self.left_out.steps > 0
+    /// What it no longer holds, when it counts anything: all of it where nothing is held,
+    /// yet steps were.
+    pub(super) fn earlier_left_out(&self) -> Option<EarlierLeftOut> {
+        if self.left_out.is_empty() {
+            return None;
+        }
+        let emptied = self.left_out.steps > 0
             && self
                 .stretches
                 .iter()
-                .all(|stretch| stretch.steps.is_empty() && stretch.limits.is_empty())
+                .all(|stretch| stretch.steps.is_empty() && stretch.limits.is_empty());
+        Some(if emptied {
+            EarlierLeftOut::Whole(self.left_out)
+        } else {
+            EarlierLeftOut::Partly(self.left_out)
+        })
     }
 }
 

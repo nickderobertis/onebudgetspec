@@ -135,9 +135,10 @@ mod regressions;
 mod rows;
 mod steps;
 
+pub use carried::EarlierLeftOut;
 pub use pack::{
     CarriedCounts, Dropped, HistoryPack, LeftOut, NEWEST_LIMITS, NEWEST_STEPS, PACK_FILE,
-    PACK_LIMIT_BYTES, PACK_RUNS, PackError, Packed, pack_append, pack_append_within,
+    PACK_LIMIT_BYTES, PACK_RUNS, PackError, Packed, pack_append, pack_append_shrinking_toward,
 };
 
 pub use regressions::{
@@ -491,10 +492,7 @@ pub struct BudgetHistory {
     /// loosening in its opening commit can be seen.
     pub limit_known_from: Option<Commit>,
     /// What its compact history no longer holds of it, when it counts anything.
-    pub left_out: Option<LeftOut>,
-    /// Whether its whole earlier history was left out for size, so that it goes on from the
-    /// runs held one by one alone.
-    pub history_left_out: bool,
+    pub left_out: Option<EarlierLeftOut>,
 }
 
 impl BudgetHistory {
@@ -926,10 +924,7 @@ impl Judging<'_> {
             limit_known_from,
             stretches,
             current,
-            left_out: carried
-                .map(|carried| carried.left_out)
-                .filter(|left_out| !left_out.is_empty()),
-            history_left_out: carried.is_some_and(CarriedBudget::emptied),
+            left_out: carried.and_then(CarriedBudget::earlier_left_out),
         }
     }
 }
@@ -1730,21 +1725,16 @@ struct Finishing<'c> {
 
 /// The declarations a stretch's first and newest runs state.
 fn declarations(
-    gathering: Option<&Gathering>,
-    prefix: Option<&CarriedStretch>,
+    source: &Source<'_>,
 ) -> ((ListedBudget, BudgetExtras), (ListedBudget, BudgetExtras)) {
-    match (gathering, prefix) {
-        (Some(gathering), _) => (
-            prefix.map_or_else(|| gathering.first.clone(), CarriedStretch::first_declared),
-            (gathering.budget.clone(), gathering.extras.clone()),
-        ),
-        (None, Some(prefix)) => (
+    match source {
+        Source::Carried(prefix) => (
             prefix.first_declared(),
             (prefix.budget.clone(), prefix.extras.clone()),
         ),
-        (None, None) => (
-            (empty_budget(), BudgetExtras::default()),
-            (empty_budget(), BudgetExtras::default()),
+        Source::Held(gathering, prefix) => (
+            prefix.map_or_else(|| gathering.first.clone(), CarriedStretch::first_declared),
+            (gathering.budget.clone(), gathering.extras.clone()),
         ),
     }
 }
@@ -1753,11 +1743,11 @@ impl<'c> Finishing<'c> {
     /// The stretch's points, marks and distinct measurements, and its record before any
     /// step is found.
     fn begin(ctx: &Context<'_>, source: Source<'c>) -> (Worked, Self) {
+        let (first, last) = declarations(&source);
         let (gathering, prefix) = match source {
             Source::Carried(carried) => (None, Some(carried)),
             Source::Held(gathering, prefix) => (Some(*gathering), prefix),
         };
-        let (first, last) = declarations(gathering.as_ref(), prefix);
         let commit_related = last.1.commit_related;
         let carried_steps: &[CarriedStep] = prefix.map_or(&[], |prefix| &prefix.steps);
         // A carried stretch that runs on into held runs begins its newest carried step again.
@@ -2144,22 +2134,6 @@ fn distinct_of(points: &[Point], replayed: &[bool]) -> Vec<Distinct> {
             Reading::Absent { .. } => None,
         })
         .collect()
-}
-
-/// A declaration with nothing in it, for a stretch with no source, which never occurs.
-fn empty_budget() -> ListedBudget {
-    ListedBudget {
-        id: String::new(),
-        file: String::new(),
-        description: None,
-        labels: Vec::new(),
-        measure: crate::Measure::Reported,
-        command: Vec::new(),
-        unit: String::new(),
-        direction: crate::Direction::Max,
-        threshold: 0.0,
-        timeout_seconds: None,
-    }
 }
 
 /// How a stretch's changes are dated and who is suspected of them.
