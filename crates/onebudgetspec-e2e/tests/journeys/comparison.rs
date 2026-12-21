@@ -1151,6 +1151,9 @@ fn a_regression_that_opened_more_than_200_runs_ago_is_stated_whole_by_both() {
                 markdown.contains(&named),
                 "{source}, {whose}: {named}\n{markdown}"
             );
+            let text = alone.report("text", &[], &[]).stdout.clone();
+            let plain = format!("    {}", named.replacen("**", "", 1));
+            assert!(text.contains(&plain), "{source}, {whose}: {plain}\n{text}");
         }
     }
 }
