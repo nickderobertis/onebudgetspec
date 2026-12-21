@@ -364,7 +364,7 @@ fn recording_refuses_an_unknown_budget_and_a_non_finite_sample() {
 
 /// Today's `Budget` and `BudgetsFile`, deserialized directly rather than through `load`,
 /// read a budget carrying `commit_related` and `link` as the budget without them, and still
-/// refuse any other unknown member and an addition of the wrong shape.
+/// refuse any other unknown member, an addition of the wrong shape and a link `load` refuses.
 #[test]
 fn today_s_budget_and_budgets_file_read_the_additions_and_leave_them_out() {
     let plain = json!({
@@ -399,12 +399,27 @@ fn today_s_budget_and_budgets_file_read_the_additions_and_leave_them_out() {
             "link",
             json!({"url": "https://dash.example.test/p95", "label": "D", "extra": 1}),
         ),
+        (
+            "link",
+            json!({"url": "ftp://dash.example.test/p95", "label": "D"}),
+        ),
+        (
+            "link",
+            json!({"url": "https://dash.example.test/p95", "label": "a".repeat(41)}),
+        ),
     ] {
         let mut refused = plain.clone();
         refused[key] = value;
         let error = serde_json::from_value::<Budget>(refused.clone()).unwrap_err();
         if key == "owner" {
             assert!(error.to_string().contains("owner"), "{error}");
+        }
+        if refused[key]["url"]
+            .as_str()
+            .is_some_and(|url| url.starts_with("ftp"))
+        {
+            assert!(error.to_string().contains("budget \"p95\""), "{error}");
+            assert!(error.to_string().contains("scheme ftp"), "{error}");
         }
         assert!(serde_json::from_value::<BudgetsFile>(file(&refused)).is_err());
     }

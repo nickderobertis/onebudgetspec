@@ -613,8 +613,16 @@ impl<'de> Deserialize<'de> for ListedBudget {
 }
 
 impl<'de> Deserialize<'de> for Budget {
+    /// Today's budget, leaving its additions out; a link is still held to `Link::new`, so a
+    /// budget read directly refuses the address `load` would.
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        BudgetWire::deserialize(deserializer).map(|wire| wire.split().0)
+        let (budget, _, link) = BudgetWire::deserialize(deserializer)?.split();
+        if let Some(StatedLink { url, label }) = link {
+            Link::new(url, label).map_err(|error| {
+                serde::de::Error::custom(format!("budget \"{}\": link: {error}", budget.id))
+            })?;
+        }
+        Ok(budget)
     }
 }
 
