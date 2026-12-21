@@ -6,7 +6,6 @@
 use std::collections::BTreeMap;
 
 use chrono::{DateTime, Utc};
-use onebudgetspec_core::Host;
 use onebudgetspec_core::history::{
     AnalysisSettings, BudgetHistory, BudgetState, Commit, HistoryPack, PACK_FILE, Regression,
     RegressionState, SavedRuns, Window, analyse, pack_append, pack_append_within, row,
@@ -15,6 +14,7 @@ use onebudgetspec_core::measured::MeasuredRun;
 use onebudgetspec_core::testing::{
     BudgetScenario, Event, Generated, ReplayTimes, Replays, Scenario, analyse_every_run,
 };
+use onebudgetspec_core::{Direction, Host};
 
 const UNIT: &str = "owner/repo";
 
@@ -1098,32 +1098,47 @@ fn before(events: &[Event], before: usize) -> usize {
 
 #[test]
 fn thirty_loosenings_that_never_hold_an_open_regression_leave_it_open_until_one_does() {
+    // Of a budget whose larger values are worse, and of one whose smaller are, each figure
+    // and limit mirrored about 100.
+    for direction in [Direction::Max, Direction::Min] {
+        let at = |value: f64| match direction {
+            Direction::Max => value,
+            Direction::Min => 200.0 - value,
+        };
+        assert_loosenings(direction, &at);
+    }
+}
+
+fn assert_loosenings(direction: Direction, at: &dyn Fn(f64) -> f64) {
     let defaults = AnalysisSettings::default();
     // 30 loosenings after it opened, the loosest the first, none holding its level, then one
     // that does.
-    let mut loosened = shaped("loosened", 340, |at| if at < 40 { 100.0 } else { 130.0 });
-    loosened.threshold = 120.0;
+    let mut loosened = shaped("loosened", 340, |commit| {
+        at(if commit < 40 { 100.0 } else { 130.0 })
+    });
+    loosened.direction = direction;
+    loosened.threshold = at(120.0);
     loosened.events.push(Event::Limit {
         at: 50,
-        threshold: 128.0,
+        threshold: at(128.0),
     });
     for turn in 0..29 {
         loosened.events.push(Event::Limit {
             at: 53 + 6 * turn,
-            threshold: 110.0,
+            threshold: at(110.0),
         });
         loosened.events.push(Event::Limit {
             at: 56 + 6 * turn,
-            threshold: 111.0 + 0.1 * real(turn),
+            threshold: at(111.0 + 0.1 * real(turn)),
         });
     }
     loosened.events.push(Event::Limit {
         at: 320,
-        threshold: 110.0,
+        threshold: at(110.0),
     });
     loosened.events.push(Event::Limit {
         at: 325,
-        threshold: 140.0,
+        threshold: at(140.0),
     });
     let mut scenario = Scenario::new(61, 340);
     scenario.budgets.push(loosened.clone());
@@ -1136,7 +1151,7 @@ fn thirty_loosenings_that_never_hold_an_open_regression_leave_it_open_until_one_
         .copied()
         .cloned()
         .unwrap();
-    assert!(open.is_open(), "{open:?}");
+    assert!(open.is_open(), "{direction:?} {open:?}");
     assert_eq!(judged(&open).suspects, vec![sha(&generated, 40)]);
     assert!(
         files[0]
@@ -1152,9 +1167,9 @@ fn thirty_loosenings_that_never_hold_an_open_regression_leave_it_open_until_one_
         .copied()
         .cloned()
         .unwrap();
-    assert_eq!(taken.state, RegressionState::Accepted);
+    assert_eq!(taken.state, RegressionState::Accepted, "{direction:?}");
     assert_eq!(judged(&taken).closed_by, vec![sha(&generated, 325)]);
-    assert_eq!(judged(&taken).limit, Some((110.0, 140.0)));
+    assert_eq!(judged(&taken).limit, Some((at(110.0), at(140.0))));
     assert_eq!(taken.opened_at, open.opened_at);
 }
 
@@ -1764,6 +1779,95 @@ fn a_compact_file_with_a_malformed_carried_history_is_refused_whole() {
         |w| w["budgets"][0]["threshold"] = (-5.0).into(),
         "a listed budget with a negative limit",
     );
+    let earlier = written["earlier"].as_array().unwrap().len();
+    let (spanned, span_step) = carried_where(&written, |item| {
+        item["steps"].as_array().unwrap().iter().position(|step| {
+            step.get(10)
+                .is_some_and(|into| into.get(3).is_some_and(|span| !span.is_null()))
+        })
+    });
+    let spoils: Vec<(&str, Box<dyn Fn(&mut serde_json::Value)>)> = vec![
+        (
+            "another schema version",
+            Box::new(|w| w["schema_version"] = 2.into()),
+        ),
+        ("no repository", Box::new(|w| w["repository"] = " ".into())),
+        (
+            "runs out of order",
+            Box::new(|w| w["runs"].as_array_mut().unwrap().swap(0, 1)),
+        ),
+        (
+            "a commit listed twice",
+            Box::new(|w| w["commits"][1] = w["commits"][0].clone()),
+        ),
+        (
+            "a result of no budget",
+            Box::new(|w| w["runs"][0]["results"][0][0] = 99_999.into()),
+        ),
+        (
+            "a result of a negative length",
+            Box::new(|w| w["runs"][0]["results"][0][3] = (-1).into()),
+        ),
+        (
+            "a result naming no reason",
+            Box::new(|w| {
+                let result = w["runs"][0]["results"][0].as_array_mut().unwrap();
+                result[1] = serde_json::Value::Null;
+                result.resize(5, serde_json::Value::Null);
+                result[4] = serde_json::json!({"error": 99_999});
+            }),
+        ),
+        (
+            "a result with both a value and a reason",
+            Box::new(|w| {
+                let result = w["runs"][0]["results"][0].as_array_mut().unwrap();
+                result[1] = 1.5.into();
+                result.resize(5, serde_json::Value::Null);
+                result[4] = serde_json::json!({"error": 0});
+            }),
+        ),
+        (
+            "a carried history of no budget",
+            Box::new(|w| w["carried"][0]["budget"] = 99_999.into()),
+        ),
+        (
+            "a budget carried twice",
+            Box::new(|w| {
+                let first = w["carried"][0].clone();
+                w["carried"].as_array_mut().unwrap().push(first);
+            }),
+        ),
+        (
+            "a change of measurement at no commit",
+            Box::new(move |w| w["carried"][remeasured]["remeasured"][0][2] = earlier.into()),
+        ),
+        (
+            "a change of measurement that changes nothing measured",
+            Box::new(move |w| {
+                let change = &mut w["carried"][remeasured]["remeasured"][0];
+                change[1] = change[0].clone();
+            }),
+        ),
+        (
+            "a step of no measurement",
+            Box::new(move |w| w["carried"][stepped]["steps"][0][6] = 0.into()),
+        ),
+        (
+            "a step whose line has a negative deviation",
+            Box::new(move |w| {
+                w["carried"][stepped]["steps"][0][7] = serde_json::json!([1.0, -1.0]);
+            }),
+        ),
+        (
+            "a gradual move ending past the held commits",
+            Box::new(move |w| {
+                w["carried"][spanned]["steps"][span_step][10][3][1] = 1_000_000.into();
+            }),
+        ),
+    ];
+    for (what, spoil) in spoils {
+        assert_refused(&file, spoil, what);
+    }
 }
 
 #[test]

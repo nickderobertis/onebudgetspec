@@ -481,6 +481,15 @@ fn validate(wire: &PackWire) -> Result<(), String> {
     if wire.runs.len() > PACK_RUNS {
         return Err(format!("at most {PACK_RUNS} runs"));
     }
+    let mut shas = HashSet::with_capacity(wire.earlier.len() + wire.commits.len());
+    if !wire
+        .earlier
+        .iter()
+        .chain(&wire.commits)
+        .all(|commit| shas.insert(commit.sha.as_str()))
+    {
+        return Err("a commit is listed twice".into());
+    }
     let catalog_sizes: Vec<usize> = wire.catalogs.iter().map(Vec::len).collect();
     if wire
         .catalogs
@@ -503,6 +512,7 @@ fn validate(wire: &PackWire) -> Result<(), String> {
             let extra = result.extra.as_ref();
             if result.budget >= size
                 || result.value.is_some_and(|value| !value.is_finite())
+                || (result.value.is_some() && extra.is_some_and(|extra| extra.error.is_some()))
                 || result.length < 0
                 || extra.is_some_and(|extra| {
                     extra.error.is_some_and(|error| error >= wire.reasons.len())
@@ -545,10 +555,16 @@ fn validate_carried(wire: &PackWire) -> Result<(), String> {
     comparison::validate_declarations(&declared)
         .map_err(|reason| format!("a listed budget is not valid: {reason}"))?;
     let earlier = wire.earlier.len();
+    let mut items = HashSet::with_capacity(wire.carried.len());
     for item in &wire.carried {
         let own = declared
             .get(item.budget)
             .map(|budget| (&budget.file, &budget.id));
+        if !own.is_some_and(|own| items.insert(own)) {
+            return Err(
+                "a carried history is of a budget not listed, or of one already carried".into(),
+            );
+        }
         let of_own = |entry: usize| {
             declared
                 .get(entry)
@@ -557,7 +573,7 @@ fn validate_carried(wire: &PackWire) -> Result<(), String> {
         let remeasured_ok = item.remeasured.iter().all(|change| {
             of_own(change.from)
                 && of_own(change.to)
-                && change.from != change.to
+                && !super::same_measurement(&declared[change.from], &declared[change.to])
                 && change.commit < earlier
                 && suspects_ok(&change.suspects, earlier)
         }) && item
@@ -574,8 +590,7 @@ fn validate_carried(wire: &PackWire) -> Result<(), String> {
                 .all(|pair| pair[0].last < pair[1].first);
         let limits_ok = item.limits.iter().all(|limit| limit_ok(limit, earlier))
             && item.limits.windows(2).all(|pair| pair[0].at <= pair[1].at);
-        if own.is_none()
-            || !steps_ok
+        if !steps_ok
             || !limits_ok
             || !item
                 .loosest
@@ -616,6 +631,8 @@ fn limit_ok(limit: &LimitWire, earlier: usize) -> bool {
 /// Whether `step` names commits of `earlier` in order, and the move into it, whose span may
 /// end among the `held` commits after them, names them too.
 fn step_ok(step: &StepWire, earlier: usize, held: usize) -> bool {
+    // Its times of measurement, `from` and `to`, are not held to an order: a run of an older
+    // commit may be measured after a newer one's, and its commits give a step its order.
     step.first <= step.last
         && step.last < earlier
         && step.mean.is_finite()
