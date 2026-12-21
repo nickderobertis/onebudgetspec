@@ -1,10 +1,11 @@
 //! Which saved results a history compares: only those that measure the same thing, of the
 //! right commits, sound, and finite in every statistic they give.
 
+use chrono::Duration;
 use onebudgetspec_core::comparison::UnavailableBudget;
 use onebudgetspec_core::history::{
-    AnalysisSettings, Baseline, BudgetHistory, ChangeKind, History, LARGEST_RATIO, Reading,
-    SavedRuns, Standing, Stretch, analyse,
+    AnalysisSettings, Baseline, BudgetHistory, BudgetState, ChangeKind, History, LARGEST_RATIO,
+    Reading, Regression, RegressionState, SavedRuns, Standing, Stretch, Window, analyse, overview,
 };
 use onebudgetspec_core::measured::MeasuredRun;
 use onebudgetspec_core::testing::{BudgetScenario, Event, Generated, Invalid, Scenario};
@@ -44,17 +45,30 @@ fn set_value(result: &mut CheckResult, value: f64) {
     result.error = None;
 }
 
-/// The parts of a stretch that come of its own measurements: everything but where it began.
+/// Each point as its measurements give it: its commit, reading and step, without the limit
+/// its catalog states.
+type Measured<'a> = Vec<(
+    &'a onebudgetspec_core::history::Commit,
+    &'a Reading,
+    Option<usize>,
+)>;
+
+/// The parts of a stretch that come of its own measurements: everything but where it began
+/// and the limit each point's catalog states.
 fn measured(
     stretch: &Stretch,
 ) -> (
-    &[onebudgetspec_core::history::Point],
+    Measured<'_>,
     &[onebudgetspec_core::history::Step],
     &[onebudgetspec_core::history::Found],
     &Baseline,
 ) {
     (
-        &stretch.points,
+        stretch
+            .points
+            .iter()
+            .map(|point| (&point.commit, &point.reading, point.step))
+            .collect(),
         &stretch.steps,
         &stretch.changes,
         &stretch.baseline,
@@ -1250,4 +1264,114 @@ fn settings_outside_what_the_analysis_keys_accept_give_no_baseline_and_say_which
         }
     }
     assert_eq!(settings().problem(), None);
+}
+
+/// A budget at 100 with noise 5 and limit 120, worse by 6 times noise from commit 60, then
+/// `events`, over `commits` commits.
+fn regressed(commits: usize, events: Vec<Event>) -> Generated {
+    let mut scenario = Scenario::new(53, commits);
+    let mut budget = BudgetScenario::new("regressed", 100.0, 5.0);
+    budget.threshold = 120.0;
+    budget.events = vec![Event::Shift { at: 60, by: 6.0 }];
+    budget.events.extend(events);
+    scenario.budgets.push(budget);
+    scenario.generate()
+}
+
+fn newest_regression(history: &History) -> Option<&Regression> {
+    one(history).newest().unwrap().regressions.last()
+}
+
+#[test]
+fn a_regression_open_across_a_limit_or_timeout_change_stays_open_until_a_loosening_accepts_it() {
+    for change in [
+        Event::Limit {
+            at: 100,
+            threshold: 125.0,
+        },
+        Event::Timeout {
+            at: 100,
+            seconds: Some(30),
+        },
+    ] {
+        let history = analysed(&regressed(200, vec![change.clone()]));
+        assert_eq!(one(&history).stretches.len(), 1, "{change:?}");
+        let regression = newest_regression(&history).unwrap();
+        assert_eq!(regression.state, RegressionState::Open, "{change:?}");
+
+        // Loosened enough later, it is accepted.
+        let generated = regressed(
+            200,
+            vec![
+                change.clone(),
+                Event::Limit {
+                    at: 150,
+                    threshold: 140.0,
+                },
+            ],
+        );
+        let history = analysed(&generated);
+        let regression = newest_regression(&history).unwrap();
+        assert_eq!(regression.state, RegressionState::Accepted, "{change:?}");
+        let limit = regression.limit.unwrap();
+        // From the limit in force then: the limit-only change's, else the first.
+        let before = if matches!(change, Event::Limit { .. }) {
+            125.0
+        } else {
+            120.0
+        };
+        assert_eq!((limit.from, limit.to), (before, 140.0), "{change:?}");
+        let closed_by = regression.closed_by.as_ref().unwrap();
+        assert_eq!(closed_by.commits, vec![generated.commit(150).clone()]);
+    }
+}
+
+#[test]
+fn a_change_of_unit_with_figures_1000_times_larger_loosens_nothing_and_learns() {
+    let to_ms = |commits: usize| {
+        regressed(
+            commits,
+            vec![
+                Event::Unit {
+                    at: 197,
+                    unit: "ms".into(),
+                    factor: 1000.0,
+                },
+                Event::Limit {
+                    at: 197,
+                    threshold: 120_000.0,
+                },
+            ],
+        )
+    };
+    let generated = to_ms(200);
+    let history = analysed(&generated);
+    let budget = one(&history);
+    let [before, after] = &budget.stretches[..] else {
+        panic!("{:?}", budget.stretches);
+    };
+    // The limit a thousand times larger is in another stretch: nothing was loosened.
+    let closed = before.regressions.last().unwrap();
+    assert_eq!(closed.state, RegressionState::MeasuredDifferently);
+    assert!(closed.limit.is_none());
+    assert!(after.regressions.is_empty() && after.changes.is_empty());
+    let window = Window::ending(generated.base.commits[0].committed_at + Duration::hours(1));
+    let shown = overview(&history, "owner/repo", &window);
+    let row = &shown.rows[0];
+    assert_eq!(row.state, BudgetState::Learning, "{row:?}");
+    assert_eq!(row.measure_unit, "ms");
+    assert!(
+        row.noise_ratio().is_none() && row.change.is_none(),
+        "{row:?}"
+    );
+    assert_eq!(shown.totals.worse, 0);
+
+    // Once the new stretch has its own measurements, it is judged on its own.
+    let generated = to_ms(215);
+    let history = analysed(&generated);
+    let window = Window::ending(generated.base.commits[0].committed_at + Duration::hours(1));
+    let row = &overview(&history, "owner/repo", &window).rows[0];
+    assert_eq!(row.state, BudgetState::Normal, "{row:?}");
+    let baseline = row.baseline.as_ref().unwrap();
+    assert!((baseline.mean - 130_000.0).abs() < 10_000.0, "{baseline:?}");
 }

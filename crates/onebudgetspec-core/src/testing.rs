@@ -3,9 +3,10 @@
 //!
 //! A [`Scenario`] names a repository, its commits and its budgets; each [`BudgetScenario`] says
 //! how its figure behaves (its level, its noise, and [`Event`]s such as shifts, gradual
-//! moves, fixes, limit and timeout changes, changes of what is measured, removals and
-//! renames) and how it is saved (replays, failures, samples, links). [`Scenario::generate`]
-//! gives the same [`Generated`] history for the same scenario on every machine.
+//! moves, fixes, limit and timeout changes, changes of what is measured, removals, renames
+//! and moves to another file), whether commits cause it, and how it is saved (replays,
+//! failures, samples, links). [`Scenario::generate`] gives the same [`Generated`] history for
+//! the same scenario on every machine.
 //!
 //! Every figure is drawn from its budget's own random stream whatever the events, so two
 //! scenarios that differ only in a limit or a timeout give the same values.
@@ -30,7 +31,7 @@ use chrono::{DateTime, Duration, Utc};
 
 use crate::comparison::BudgetRun;
 use crate::history::{Base, Commit, SavedRuns};
-use crate::measured::{Extras, Link, MeasuredRun};
+use crate::measured::{BudgetExtras, Extras, Link, MeasuredRun};
 use crate::{CheckReport, CheckResult, Direction, Host, ListedBudget, Measure, Verdict, judge};
 
 /// `SplitMix64`: small, seeded, and the same on every machine.
@@ -166,6 +167,13 @@ pub enum Event {
         /// The new id.
         id: String,
     },
+    /// It moves to the budgets file `file`.
+    Move {
+        /// The first commit with it in the new file.
+        at: usize,
+        /// The new budgets file.
+        file: String,
+    },
 }
 
 /// How a replayed measurement is saved.
@@ -235,6 +243,8 @@ pub struct BudgetScenario {
     pub samples: usize,
     /// Whether each measurement links to a trace of its own.
     pub link: bool,
+    /// Whether commits cause its figure; `false` declares `commit_related: false`.
+    pub commit_related: bool,
 }
 
 impl BudgetScenario {
@@ -261,6 +271,7 @@ impl BudgetScenario {
             failures: 0.0,
             samples: 0,
             link: false,
+            commit_related: true,
         }
     }
 
@@ -306,6 +317,7 @@ impl BudgetScenario {
                     budget.command.clone_from(command);
                 }
                 Event::Rename { at: from, id } if *from <= at => budget.id.clone_from(id),
+                Event::Move { at: from, file } if *from <= at => budget.file.clone_from(file),
                 _ => {}
             }
         }
@@ -356,7 +368,8 @@ impl BudgetScenario {
             | Event::Measure { at, .. }
             | Event::Command { at, .. }
             | Event::Remove { at }
-            | Event::Rename { at, .. } => *at,
+            | Event::Rename { at, .. }
+            | Event::Move { at, .. } => *at,
             Event::Gradual { from, .. } => *from,
         })
     }
@@ -491,7 +504,7 @@ impl Scenario {
         commit: &Commit,
         draws: &Draws,
         last: &mut Option<Saved>,
-    ) -> Option<(ListedBudget, CheckResult, Extras)> {
+    ) -> Option<Taken> {
         let (declared, factor) = budget.declared(at)?;
         let started = commit.committed_at
             + Duration::minutes(10)
@@ -544,22 +557,21 @@ impl Scenario {
             }
             *last = Some(saved);
         }
-        Some((declared, result, extras))
+        let budget_extras = BudgetExtras {
+            commit_related: budget.commit_related,
+            ..BudgetExtras::default()
+        };
+        Some((declared, result, extras, budget_extras))
     }
 
     /// Saved as attempt 2 and completed half an hour after its commit, so that an earlier
     /// attempt or a later completion of the same commit can be made beside it.
-    fn run(
-        &self,
-        at: usize,
-        commit: &Commit,
-        taken: Vec<(ListedBudget, CheckResult, Extras)>,
-    ) -> MeasuredRun {
+    fn run(&self, at: usize, commit: &Commit, taken: Vec<Taken>) -> MeasuredRun {
         let mut catalog = Vec::with_capacity(taken.len());
         let mut results = Vec::with_capacity(taken.len());
         let mut extras = Vec::with_capacity(taken.len());
-        for (budget, result, extra) in taken {
-            extras.push((budget.file.clone(), budget.id.clone(), extra));
+        for (budget, result, extra, budget_extras) in taken {
+            extras.push((budget.file.clone(), budget.id.clone(), extra, budget_extras));
             catalog.push(budget);
             results.push(result);
         }
@@ -585,12 +597,16 @@ impl Scenario {
             enforcement_exclude_labels: Vec::new(),
             result_notes: Vec::new(),
         });
-        for (file, id, extra) in extras {
+        for (file, id, extra, budget_extras) in extras {
             run.set_extras(&file, &id, extra);
+            run.set_budget_extras(&file, &id, budget_extras);
         }
         run
     }
 }
+
+/// One budget's declaration, result, result extras and budget extras at one commit.
+type Taken = (ListedBudget, CheckResult, Extras, BudgetExtras);
 
 /// One budget's draws at one commit.
 struct Draws {

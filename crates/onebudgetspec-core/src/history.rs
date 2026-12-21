@@ -47,6 +47,55 @@
 //! - A *substantial change* is, in a history, a lasting shift whose size over the whole of
 //!   both steps is at least `min_noise_ratio` times the earlier step's noise, or a gradual
 //!   move; for one new result, a result outside the expected range.
+//! - A budget is *commit related* unless its budgets file says `commit_related: false`, for a
+//!   figure commits do not cause, such as free cache space. One that is not has its points
+//!   in the order they were measured, names no suspect, commit list or step commit, and one
+//!   new result of it is never called worse or better. A change of its limit or of what it
+//!   measures still names its commits, since that is a change to the budgets file.
+//! - A change *begins* at the commit time of its first commit, or at the time of measurement
+//!   for a budget that is not commit related ([`Found::begins`]).
+//!
+//! # An open regression
+//!
+//! The one definition of worse in a history, which [`open_regression`] gives: the state, the
+//! totals, the rank and every badge come from it.
+//!
+//! - The *normal level* starts as a stretch's first step and moves only to a step better
+//!   than it by at least `min_noise_ratio` times its noise, or to the level of an accepted
+//!   regression. A worsening too small to count never moves it, so several add up.
+//! - A [`Regression`] *opens* at the step where the baseline is worse than the normal level
+//!   by at least `min_noise_ratio` times the normal level's noise, or at a gradual move for
+//!   the worse. Its suspects are that step's. Where that step alone is too small to count,
+//!   it is `gradual`, and its span starts at the first worsening step after the normal level.
+//!   Further worsening steps belong to it. Its *size* is from the normal level to the newest
+//!   baseline, or its largest gradual move's own size where that is larger.
+//! - It closes as [`fixed`](RegressionState::Fixed) at a later step worse than the normal
+//!   level by less than `min_noise_ratio` times noise, or by less than half of that for one
+//!   that opened at a gradual move smaller than `min_noise_ratio`. A fix is a step like any
+//!   other, so it needs the same measurements; a partial fix leaves it open.
+//! - It closes as [`accepted`](RegressionState::Accepted) when the limit is loosened (higher
+//!   under `max`, lower under `min`) in the commit that opened it or later, with the baseline
+//!   then within the new limit; that level becomes the normal level. A loosening is dated to
+//!   the first measured run that states the new limit and names the commits since the run
+//!   before. Limits are compared inside a stretch only. Where a regression opened at its
+//!   stretch's first run, no earlier limit is recorded: nothing in its opening commit counts
+//!   as a loosening, and [`BudgetHistory::limit_known_from`] names that run's commit.
+//! - It closes as [`measured_differently`](RegressionState::MeasuredDifferently) when its
+//!   stretch ends, naming the commits that changed what is measured
+//!   ([`Remeasured`]); a later undoing does not reopen it. Otherwise it stays open however
+//!   old it is.
+//!
+//! # What a row shows
+//!
+//! [`overview`] gives a [`BudgetRow`] for each budget the newest base run declares, ranked,
+//! with [`Totals`]; [`row`] answers for any budget by file and id, a removed one naming
+//! where in [`Removed`]. Each counts budgets, never commits, over one [`Window`], by default
+//! the last [`WINDOW_DAYS`] days, which limits what is shown and counted and never what is
+//! analysed. A row shows its open regression's change, else the largest substantial change
+//! that began inside the window, the newest on a tie; its state is the first of
+//! [`BudgetState::ALL`] that holds. [`rank`] orders rows by that change's `noise_ratio`,
+//! each under its own repository's settings, largest first, then those with none; ties by
+//! unit, then id, then file.
 //!
 //! # Finding a shift
 //!
@@ -80,7 +129,17 @@
 //! saved reason is kept. Where finite values give a mean, deviation or difference past the
 //! largest finite number, no baseline or change is given and the reason says so.
 
+mod regressions;
+mod rows;
 mod steps;
+
+pub use regressions::{
+    Level, LimitChange, MeasuredAs, Regression, RegressionState, Remeasure, Remeasured, Removed,
+};
+pub use rows::{
+    BudgetRow, BudgetState, Overview, SampleRange, TREND_POINTS, Totals, TrendPoint, Unconfirmed,
+    WINDOW_DAYS, Window, compare_rows, open_regression, overview, rank, row, totals,
+};
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -90,7 +149,7 @@ use serde_json::value::RawValue;
 
 use crate::comparison::UnavailableBudget;
 use crate::comparison::{self, BudgetRun};
-use crate::measured::MeasuredRun;
+use crate::measured::{BudgetExtras, Link, MeasuredRun};
 use crate::{CheckResult, ListedBudget};
 
 /// Default smallest shift, in multiples of noise.
@@ -352,6 +411,8 @@ pub struct History {
     pub budgets: Vec<BudgetHistory>,
     /// The saved runs left out because they did not parse or were not valid.
     pub rejected: Vec<Rejected>,
+    /// The settings it was analysed under, its repository's own.
+    pub settings: AnalysisSettings,
 }
 
 impl History {
@@ -377,6 +438,13 @@ pub struct BudgetHistory {
     /// How the current result stands against the newest stretch, when one was handed over
     /// and catalogs this budget.
     pub current: Option<Current>,
+    /// Where the newest base run no longer declares it: the first commit that does not.
+    /// Such a budget leaves every row, count and rank, and answers only by file and id.
+    pub removed: Option<Removed>,
+    /// The commit its limit is known from, where its newest stretch holds a regression that
+    /// opened at its first run, so that no limit before the opening is recorded and no
+    /// loosening in its opening commit can be seen.
+    pub limit_known_from: Option<Commit>,
 }
 
 impl BudgetHistory {
@@ -384,6 +452,12 @@ impl BudgetHistory {
     #[must_use]
     pub fn newest(&self) -> Option<&Stretch> {
         self.stretches.last()
+    }
+
+    /// Whether the newest base run declares it, so that it has a row.
+    #[must_use]
+    pub fn declared(&self) -> bool {
+        !self.stretches.is_empty() && self.removed.is_none()
     }
 }
 
@@ -404,6 +478,20 @@ pub struct Stretch {
     pub changes: Vec<Found>,
     /// Whether it has a baseline yet.
     pub baseline: Baseline,
+    /// The time of its first point: its commit's, or for a budget that is not commit
+    /// related, its measurement's.
+    pub from: DateTime<Utc>,
+    /// The time of its last point, as `from`.
+    pub to: DateTime<Utc>,
+    /// Whether commits cause its figure, as its newest run's budget says: when not, its
+    /// points are in the order they were measured and it names no suspect.
+    pub commit_related: bool,
+    /// The budget's own link, as its newest run states it.
+    pub link: Option<Link>,
+    /// The change of what is measured that began it; `None` for the oldest held.
+    pub remeasured: Option<Remeasured>,
+    /// Its regressions, oldest first, each followed to its end.
+    pub regressions: Vec<Regression>,
 }
 
 impl Stretch {
@@ -438,6 +526,35 @@ pub struct Point {
     pub commit: Commit,
     /// What its run says of the budget.
     pub reading: Reading,
+    /// The budget's limit, as its run's catalog states it.
+    pub limit: f64,
+    /// The index in [`Stretch::steps`] of the step its value belongs to; `None` without a
+    /// value or a baseline.
+    pub step: Option<usize>,
+    /// Its result's own link.
+    pub link: Option<Link>,
+    /// The range of its result's samples, when it states any.
+    pub samples: Option<SampleRange>,
+}
+
+impl Point {
+    /// Its time: its value's, else its commit's.
+    #[must_use]
+    pub fn at(&self) -> DateTime<Utc> {
+        match self.reading {
+            Reading::Value { at, .. } => at,
+            Reading::Absent { .. } => self.commit.committed_at,
+        }
+    }
+
+    /// Its value, when it has one.
+    #[must_use]
+    pub fn value(&self) -> Option<f64> {
+        match self.reading {
+            Reading::Value { value, .. } => Some(value),
+            Reading::Absent { .. } => None,
+        }
+    }
 }
 
 /// What one run says of a budget.
@@ -558,7 +675,10 @@ pub struct Span {
 pub struct Found {
     /// The change.
     pub change: Change,
-    /// The commits suspected of it.
+    /// When it began: the commit time of its first commit, or, for a budget that is not
+    /// commit related, the time of its first measurement at the new level.
+    pub begins: DateTime<Utc>,
+    /// The commits suspected of it; none for a budget that is not commit related.
     pub suspects: Suspects,
     /// The index in [`Stretch::steps`] of the step it leads into.
     pub step: usize,
@@ -621,6 +741,10 @@ pub fn analyse(
                 .push(Read {
                     position: *position,
                     budget,
+                    extras: run
+                        .budget_extras(&budget.file, &budget.id)
+                        .cloned()
+                        .unwrap_or_default(),
                     taken: index.taken(budget),
                 });
         }
@@ -635,10 +759,12 @@ pub fn analyse(
                 .or_default();
         }
     }
+    let newest = window.last();
     let budgets = readings
         .into_iter()
         .map(|((file, id), reads)| {
-            let stretches = stretches(base, reads, settings);
+            let last = reads.last().map(|read| read.position);
+            let (stretches, limit_known_from) = stretches(base, reads, settings);
             let current = match (&current, &current_error) {
                 (_, Some(reason)) => Some(Current {
                     reading: Reading::Absent {
@@ -654,11 +780,15 @@ pub fn analyse(
                     .iter()
                     .find(|b| b.file == file && b.id == id)
                     .map(|budget| {
+                        let commit_related = run
+                            .budget_extras(file, id)
+                            .is_none_or(|extras| extras.commit_related);
                         judge_current(
                             &run.run,
                             index.taken(budget),
                             budget,
                             stretches.last(),
+                            commit_related,
                             settings,
                         )
                     }),
@@ -667,6 +797,8 @@ pub fn analyse(
             BudgetHistory {
                 file: file.to_owned(),
                 id: id.to_owned(),
+                removed: last.and_then(|last| removed(base, &window, newest, last, file, id)),
+                limit_known_from,
                 stretches,
                 current,
             }
@@ -680,7 +812,36 @@ pub fn analyse(
             .collect(),
         budgets,
         rejected,
+        settings: *settings,
     }
+}
+
+/// Where the newest base run, `newest`, no longer declares budget `id` of `file`, last
+/// declared at base position `last`: the first analysed run after it, and the commits since.
+fn removed(
+    base: &Base,
+    window: &[(usize, &MeasuredRun)],
+    newest: Option<&(usize, &MeasuredRun)>,
+    last: usize,
+    file: &str,
+    id: &str,
+) -> Option<Removed> {
+    let (_, run) = newest?;
+    if run
+        .run
+        .catalog
+        .iter()
+        .any(|budget| budget.file == file && budget.id == id)
+    {
+        return None;
+    }
+    // Positions count from the newest commit, so the first run after `last` is the first
+    // with a smaller position.
+    let (first, _) = window.iter().find(|(position, _)| *position < last)?;
+    Some(Removed {
+        at: base.commits[*first].committed_at,
+        commits: between(base, Some(last), *first),
+    })
 }
 
 /// The runs a history analyses, by base position (newest first) and oldest first, and
@@ -759,6 +920,8 @@ struct Taken {
     measured_at: Option<DateTime<Utc>>,
     started_at: Option<DateTime<Utc>>,
     ended_at: Option<DateTime<Utc>>,
+    link: Option<Link>,
+    samples: Option<SampleRange>,
 }
 
 /// One run's results and unavailable budgets by budget, so each is found once.
@@ -791,14 +954,20 @@ impl<'a> Index<'a> {
     fn taken(&self, budget: &ListedBudget) -> Taken {
         let key = (budget.file.as_str(), budget.id.as_str());
         let result = self.results.get(&key).copied();
+        let extras = self.run.extras(&budget.file, &budget.id);
         Taken {
             reading: comparison::reading_of(self.unavailable.get(&key).copied(), result),
-            measured_at: self
-                .run
-                .extras(&budget.file, &budget.id)
-                .and_then(|extras| extras.measured_at),
+            measured_at: extras.and_then(|extras| extras.measured_at),
             started_at: result.map(|r| r.started_at),
             ended_at: result.map(|r| r.ended_at),
+            link: extras.and_then(|extras| extras.link.clone()),
+            samples: extras.and_then(|extras| {
+                extras.sample_range().map(|(low, high)| SampleRange {
+                    count: u32::try_from(extras.samples.len()).unwrap_or(u32::MAX),
+                    low,
+                    high,
+                })
+            }),
         }
     }
 }
@@ -807,6 +976,7 @@ impl<'a> Index<'a> {
 struct Read<'a> {
     position: usize,
     budget: &'a ListedBudget,
+    extras: BudgetExtras,
     taken: Taken,
 }
 
@@ -830,14 +1000,22 @@ fn between(base: &Base, older: Option<usize>, newer: usize) -> Suspects {
     }
 }
 
-/// A stretch being gathered: its points with what tells their replays.
+/// A stretch being gathered: its points with what tells their replays, and the budget's
+/// extras as its newest run states them.
 struct Gathering {
     budget: ListedBudget,
+    extras: BudgetExtras,
     began: Option<Suspects>,
-    points: Vec<(usize, Taken)>,
+    points: Vec<(usize, Taken, f64)>,
 }
 
-fn stretches(base: &Base, reads: Vec<Read<'_>>, settings: &AnalysisSettings) -> Vec<Stretch> {
+/// A budget's stretches, and the commit its limit is known from where its newest stretch
+/// holds a regression that opened at its first point.
+fn stretches(
+    base: &Base,
+    reads: Vec<Read<'_>>,
+    settings: &AnalysisSettings,
+) -> (Vec<Stretch>, Option<Commit>) {
     let mut gathered: Vec<Gathering> = Vec::new();
     let mut previous: Option<usize> = None;
     for read in reads {
@@ -847,20 +1025,41 @@ fn stretches(base: &Base, reads: Vec<Read<'_>>, settings: &AnalysisSettings) -> 
         if !continues {
             gathered.push(Gathering {
                 budget: read.budget.clone(),
+                extras: read.extras.clone(),
                 began: previous.map(|older| between(base, Some(older), read.position)),
                 points: Vec::new(),
             });
         }
         if let Some(stretch) = gathered.last_mut() {
             stretch.budget.clone_from(read.budget);
-            stretch.points.push((read.position, read.taken));
+            stretch.extras = read.extras;
+            stretch
+                .points
+                .push((read.position, read.taken, read.budget.threshold));
         }
         previous = Some(read.position);
     }
-    gathered
+    let mut limit_unseen = false;
+    let mut finished: Vec<Stretch> = gathered
         .into_iter()
-        .map(|stretch| finish(base, stretch, settings))
-        .collect()
+        .map(|stretch| {
+            let (stretch, unseen) = finish(base, stretch, settings);
+            limit_unseen = unseen;
+            stretch
+        })
+        .collect();
+    for newer in 1..finished.len() {
+        let (older, rest) = finished.split_at_mut(newer);
+        if let (Some(before), Some(after)) = (older.last_mut(), rest.first_mut()) {
+            regressions::remeasure(before, after);
+        }
+    }
+    let known_from = finished
+        .last()
+        .filter(|_| limit_unseen)
+        .and_then(|stretch| stretch.points.first())
+        .map(|point| point.commit.clone());
+    (finished, known_from)
 }
 
 /// One distinct measurement: its value, time and the index of its point.
@@ -870,26 +1069,34 @@ struct Distinct {
     point: usize,
 }
 
-fn finish(base: &Base, stretch: Gathering, settings: &AnalysisSettings) -> Stretch {
-    let mut points = Vec::with_capacity(stretch.points.len());
-    let mut distinct: Vec<Distinct> = Vec::new();
+/// A stretch's points in commit order, each with its base position, whether it replays the
+/// one before, and the change of limit from the point before it.
+struct Gathered {
+    points: Vec<Point>,
+    positions: Vec<usize>,
+    replayed: Vec<bool>,
+    limits: Vec<Option<regressions::LimitStep>>,
+}
+
+fn gather(base: &Base, stretch: &Gathering) -> Gathered {
+    let mut gathered = Gathered {
+        points: Vec::with_capacity(stretch.points.len()),
+        positions: Vec::with_capacity(stretch.points.len()),
+        replayed: Vec::with_capacity(stretch.points.len()),
+        limits: Vec::with_capacity(stretch.points.len()),
+    };
     let mut before_this: Option<&Taken> = None;
-    for (index, (position, taken)) in stretch.points.iter().enumerate() {
+    let mut before: Option<(usize, f64)> = None;
+    for (position, taken, limit) in &stretch.points {
         let commit = base.commits[*position].clone();
+        let mut replayed = false;
         let reading = match &taken.reading {
             Ok(value) => {
-                let replayed = before_this.is_some_and(|before| replays(before, taken));
+                replayed = before_this.is_some_and(|before| replays(before, taken));
                 let at = taken
                     .measured_at
                     .or(taken.ended_at)
                     .unwrap_or(commit.committed_at);
-                if !replayed {
-                    distinct.push(Distinct {
-                        value: *value,
-                        at,
-                        point: index,
-                    });
-                }
                 before_this = Some(taken);
                 Reading::Value {
                     value: *value,
@@ -901,8 +1108,92 @@ fn finish(base: &Base, stretch: Gathering, settings: &AnalysisSettings) -> Stret
                 reason: reason.clone(),
             },
         };
-        points.push(Point { commit, reading });
+        // Limits are compared inside a stretch only, each with the run before.
+        gathered.limits.push(
+            before
+                .filter(|(_, from)| from.total_cmp(limit).is_ne())
+                .map(|(older, from)| regressions::LimitStep {
+                    from,
+                    to: *limit,
+                    commits: between(base, Some(older), *position),
+                }),
+        );
+        before = Some((*position, *limit));
+        gathered.points.push(Point {
+            commit,
+            reading,
+            limit: *limit,
+            step: None,
+            link: taken.link.clone(),
+            samples: taken.samples,
+        });
+        gathered.positions.push(*position);
+        gathered.replayed.push(replayed);
     }
+    gathered
+}
+
+impl Gathered {
+    /// The points in the order they were measured, for a budget that is not commit related.
+    fn by_time(self) -> Self {
+        let mut order: Vec<usize> = (0..self.points.len()).collect();
+        order.sort_by_key(|index| self.points[*index].at());
+        let Self {
+            points,
+            positions,
+            replayed,
+            limits,
+        } = self;
+        let mut points: Vec<Option<Point>> = points.into_iter().map(Some).collect();
+        let mut limits: Vec<Option<regressions::LimitStep>> = limits;
+        let mut sorted = Self {
+            points: Vec::with_capacity(order.len()),
+            positions: Vec::with_capacity(order.len()),
+            replayed: Vec::with_capacity(order.len()),
+            limits: Vec::with_capacity(order.len()),
+        };
+        for index in order {
+            if let Some(point) = points[index].take() {
+                sorted.points.push(point);
+                sorted.positions.push(positions[index]);
+                sorted.replayed.push(replayed[index]);
+                sorted.limits.push(limits[index].take());
+            }
+        }
+        sorted
+    }
+}
+
+/// The stretch, and whether a regression of it opened at its first point.
+fn finish(base: &Base, stretch: Gathering, settings: &AnalysisSettings) -> (Stretch, bool) {
+    let commit_related = stretch.extras.commit_related;
+    let mut gathered = gather(base, &stretch);
+    if !commit_related {
+        gathered = gathered.by_time();
+    }
+    let Gathered {
+        points,
+        positions,
+        replayed,
+        limits,
+    } = gathered;
+    let distinct: Vec<Distinct> = points
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| !replayed[*index])
+        .filter_map(|(index, point)| match point.reading {
+            Reading::Value { value, at, .. } => Some(Distinct {
+                value,
+                at,
+                point: index,
+            }),
+            Reading::Absent { .. } => None,
+        })
+        .collect();
+    let (from, to) = (
+        points.first().map(Point::at).unwrap_or_default(),
+        points.last().map(Point::at).unwrap_or_default(),
+    );
     let mut finished = Stretch {
         budget: stretch.budget,
         began: stretch.began,
@@ -910,10 +1201,16 @@ fn finish(base: &Base, stretch: Gathering, settings: &AnalysisSettings) -> Stret
         steps: Vec::new(),
         changes: Vec::new(),
         baseline: Baseline::Steady,
+        from,
+        to,
+        commit_related,
+        link: stretch.extras.link,
+        remeasured: None,
+        regressions: Vec::new(),
     };
     if let Some(reason) = settings.problem() {
         finished.baseline = Baseline::Learning { reason };
-        return finished;
+        return (finished, false);
     }
     let least = settings.min_measurements as usize;
     if distinct.len() < least {
@@ -923,102 +1220,231 @@ fn finish(base: &Base, stretch: Gathering, settings: &AnalysisSettings) -> Stret
                 distinct.len()
             ),
         };
-        return finished;
+        return (finished, false);
     }
     let values: Vec<f64> = distinct.iter().map(|d| d.value).collect();
-    let segments = match steps::segment(&values, settings) {
-        Ok(segments) => segments,
+    match steps::segment(&values, settings) {
+        Ok(segments) => {
+            let found = Placing {
+                base,
+                distinct: &distinct,
+                positions: &positions,
+                replayed: &replayed,
+                limits: &limits,
+                segments: &segments,
+                settings,
+            };
+            let limit_unseen = found.place(&mut finished);
+            (finished, limit_unseen)
+        }
         Err(reason) => {
             finished.baseline = Baseline::Learning { reason };
-            return finished;
+            (finished, false)
         }
-    };
-    let positions: Vec<usize> = stretch
-        .points
-        .iter()
-        .map(|(position, _)| *position)
-        .collect();
-    let commit_of = |index: usize| finished.points[distinct[index].point].commit.clone();
-    finished.steps = segments
-        .steps
-        .iter()
-        .map(|segment| Step {
-            first: Some(commit_of(segment.from)),
-            last: Some(commit_of(segment.to - 1)),
-            from: distinct[segment.from].at,
-            to: distinct[segment.to - 1].at,
-            mean: segment.level.mean,
-            low: segment.level.low,
-            high: segment.level.high,
-            sd: segment.level.sd,
-            noise: segment.level.noise,
-            measurements: u32::try_from(segment.to - segment.from).unwrap_or(u32::MAX),
-        })
-        .collect();
-    finished.changes = segments
-        .moves
-        .iter()
-        .map(|found| {
-            suspected(
-                base,
-                &finished,
-                &distinct,
-                &positions,
-                &segments.steps,
-                found,
-            )
-        })
-        .collect();
-    finished
+    }
+}
+
+/// A stretch's steps as the segmenter found them, with what places them among its points.
+struct Placing<'a> {
+    base: &'a Base,
+    distinct: &'a [Distinct],
+    positions: &'a [usize],
+    replayed: &'a [bool],
+    limits: &'a [Option<regressions::LimitStep>],
+    segments: &'a steps::Segments,
+    settings: &'a AnalysisSettings,
+}
+
+impl Placing<'_> {
+    /// Give `finished` its steps, each point its step, its changes and its regressions; and
+    /// say whether a regression opened at its first point, where no earlier limit is known.
+    fn place(&self, finished: &mut Stretch) -> bool {
+        let Self {
+            base,
+            distinct,
+            positions,
+            replayed,
+            limits,
+            segments,
+            settings,
+        } = *self;
+        let commit_related = finished.commit_related;
+        let commit_of = |index: usize| finished.points[distinct[index].point].commit.clone();
+        finished.steps = segments
+            .steps
+            .iter()
+            .map(|segment| Step {
+                first: Some(commit_of(segment.from)),
+                last: Some(commit_of(segment.to - 1)),
+                from: distinct[segment.from].at,
+                to: distinct[segment.to - 1].at,
+                mean: segment.level.mean,
+                low: segment.level.low,
+                high: segment.level.high,
+                sd: segment.level.sd,
+                noise: segment.level.noise,
+                measurements: u32::try_from(segment.to - segment.from).unwrap_or(u32::MAX),
+            })
+            .collect();
+        // Each point's step: a distinct measurement's own, and a replay's the one it replays.
+        let mut step = None;
+        let mut next = 0;
+        for (index, point) in finished.points.iter_mut().enumerate() {
+            if point.value().is_none() {
+                continue;
+            }
+            if !replayed[index] {
+                step = segments
+                    .steps
+                    .iter()
+                    .position(|segment| (segment.from..segment.to).contains(&next));
+                next += 1;
+            }
+            point.step = step;
+        }
+        let timing = Timing {
+            base,
+            positions,
+            commit_related,
+        };
+        finished.changes = segments
+            .moves
+            .iter()
+            .map(|found| suspected(&timing, finished, distinct, &segments.steps, found))
+            .collect();
+        let first_points: Vec<usize> = segments
+            .steps
+            .iter()
+            .map(|segment| distinct[segment.from].point)
+            .collect();
+        let boundaries: Vec<(DateTime<Utc>, Suspects)> = (0..finished.steps.len())
+            .map(|step| {
+                finished
+                    .changes
+                    .iter()
+                    .find(|found| found.step == step)
+                    .map_or_else(
+                        || timing.boundary(finished, first_points[step]),
+                        |found| (found.begins, found.suspects.clone()),
+                    )
+            })
+            .collect();
+        let followed = regressions::follow(&regressions::Timeline {
+            steps: &finished.steps,
+            changes: &finished.changes,
+            points: &finished.points,
+            first_points: &first_points,
+            boundaries: &boundaries,
+            limits,
+            direction: finished.budget.direction,
+            commit_related,
+            settings,
+        });
+        finished.regressions = followed.regressions;
+        if !commit_related {
+            // Its figure is not caused by commits, so nothing of it names one.
+            for step in &mut finished.steps {
+                step.first = None;
+                step.last = None;
+            }
+            for found in &mut finished.changes {
+                found.suspects = Suspects {
+                    commits: Vec::new(),
+                    total: 0,
+                    span: None,
+                };
+            }
+        }
+        followed.limit_unseen
+    }
+}
+
+/// How a stretch's changes are dated and who is suspected of them.
+struct Timing<'a> {
+    base: &'a Base,
+    positions: &'a [usize],
+    commit_related: bool,
+}
+
+impl Timing<'_> {
+    /// When a move into the step whose first distinct measurement is at `point` began, and
+    /// the commits suspected of it: those since the point before it holding a value. A
+    /// budget that is not commit related begins at the measurement.
+    fn boundary(&self, stretch: &Stretch, point: usize) -> (DateTime<Utc>, Suspects) {
+        // The point before it holding a value bounds the range: what lies between was not
+        // measured, and a replay before it was the old level's.
+        let older = (0..point)
+            .rev()
+            .find(|at| matches!(stretch.points[*at].reading, Reading::Value { .. }))
+            .map(|at| self.positions[at]);
+        let suspects = between(self.base, older, self.positions[point]);
+        let at = stretch.points[point].at();
+        (self.begins(older, self.positions[point], at), suspects)
+    }
+
+    /// The commit time of the first commit after base position `older` up to `newer`, or
+    /// `at` for a budget that is not commit related.
+    fn begins(&self, older: Option<usize>, newer: usize, at: DateTime<Utc>) -> DateTime<Utc> {
+        if !self.commit_related {
+            return at;
+        }
+        let first = older.map_or(newer, |older| older.saturating_sub(1).max(newer));
+        self.base.commits[first].committed_at
+    }
 }
 
 /// A substantial move as a change, with the commits suspected of it.
 fn suspected(
-    base: &Base,
+    timing: &Timing<'_>,
     stretch: &Stretch,
     distinct: &[Distinct],
-    positions: &[usize],
     segments: &[steps::Segment],
     found: &steps::Move,
 ) -> Found {
     let commit_of = |index: usize| stretch.points[distinct[index].point].commit.clone();
-    let (change, suspects, step) = match *found {
+    let (change, begins, suspects, step) = match *found {
         steps::Move::Gradual {
             step,
             first,
             last,
             size,
-        } => (
-            change(size, ChangeKind::Gradual, distinct[first].at, false),
-            Suspects {
-                commits: Vec::new(),
-                total: 0,
-                span: Some(Span {
-                    first: commit_of(first),
-                    last: commit_of(last),
-                }),
-            },
-            step,
-        ),
+        } => {
+            let at = distinct[first].at;
+            let first_commit = commit_of(first);
+            let begins = if timing.commit_related {
+                first_commit.committed_at
+            } else {
+                at
+            };
+            (
+                change(size, ChangeKind::Gradual, at, false),
+                begins,
+                Suspects {
+                    commits: Vec::new(),
+                    total: 0,
+                    span: Some(Span {
+                        first: first_commit,
+                        last: commit_of(last),
+                    }),
+                },
+                step,
+            )
+        }
         steps::Move::Shift { step, size } => {
             let first = segments[step].from;
-            let point = distinct[first].point;
-            // The point before it holding a value bounds the range: what lies between was
-            // not measured, and a replay before it was the old level's.
-            let older = (0..point)
-                .rev()
-                .find(|at| matches!(stretch.points[*at].reading, Reading::Value { .. }))
-                .map(|at| positions[at]);
+            let (begins, suspects) = timing.boundary(stretch, distinct[first].point);
             let from_zero = stretch.steps[step - 1].noise == Noise::Zero;
             (
                 change(size, ChangeKind::Shift, distinct[first].at, from_zero),
-                between(base, older, positions[point]),
+                begins,
+                suspects,
                 step,
             )
         }
     };
     Found {
         change,
+        begins,
         suspects,
         step,
     }
@@ -1040,6 +1466,7 @@ fn judge_current(
     taken: Taken,
     budget: &ListedBudget,
     newest: Option<&Stretch>,
+    commit_related: bool,
     settings: &AnalysisSettings,
 ) -> Current {
     let unjudged = |reading: Reading, reason: &str| Current {
@@ -1100,7 +1527,9 @@ fn judge_current(
         reading,
         standing: Standing::Judged {
             position,
-            change: outside.then(|| Change {
+            // One new result of a figure commits do not cause is never called worse or
+            // better: only its lasting changes are.
+            change: (outside && commit_related).then(|| Change {
                 amount,
                 percent: steps::percent(amount, step.mean),
                 noise_ratio: position.abs(),

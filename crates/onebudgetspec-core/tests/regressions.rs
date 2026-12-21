@@ -1,0 +1,891 @@
+//! A regression followed to its end, and the one row, state, rank and count each budget
+//! gets from it over a window, through `history::analyse`, `overview` and `row` over
+//! generated saved histories.
+
+use chrono::{DateTime, Duration, Utc};
+use onebudgetspec_core::history::{
+    AnalysisSettings, BudgetHistory, BudgetRow, BudgetState, ChangeKind, Commit, History, Noise,
+    Point, Regression, RegressionState, Remeasure, SavedRuns, Standing, Window, analyse,
+    open_regression, overview, rank, row,
+};
+use onebudgetspec_core::testing::{BudgetScenario, Event, Generated, Scenario};
+use onebudgetspec_core::{CheckResult, Direction, judge};
+
+const UNIT: &str = "owner/repo";
+
+fn analysed(generated: &Generated) -> History {
+    analyse(
+        &generated.base,
+        &generated.saved(),
+        None,
+        &AnalysisSettings::default(),
+    )
+}
+
+/// One budget, `budget`, over `commits` commits.
+fn one(seed: u64, commits: usize, budget: BudgetScenario) -> Generated {
+    let mut scenario = Scenario::new(seed, commits);
+    scenario.budgets.push(budget);
+    scenario.generate()
+}
+
+/// A budget at 100 with noise 5, its limit 120, and `events`.
+fn budget(id: &str, events: Vec<Event>) -> BudgetScenario {
+    let mut budget = BudgetScenario::new(id, 100.0, 5.0);
+    budget.threshold = 120.0;
+    budget.events = events;
+    budget
+}
+
+fn only(history: &History) -> &BudgetHistory {
+    assert_eq!(history.budgets.len(), 1, "{:?}", history.budgets);
+    &history.budgets[0]
+}
+
+fn regressions(history: &History) -> &[Regression] {
+    &only(history).newest().unwrap().regressions
+}
+
+fn shas(commits: &[Commit]) -> Vec<&str> {
+    commits.iter().map(|commit| commit.sha.as_str()).collect()
+}
+
+/// Whether `commit` is among the commits a regression's `suspects` or `closed_by` names.
+fn names(suspects: Option<&onebudgetspec_core::history::Suspects>, commit: &Commit) -> bool {
+    suspects.is_some_and(|suspects| shas(&suspects.commits).contains(&commit.sha.as_str()))
+}
+
+/// The time of the newest commit of `generated`.
+fn newest_time(generated: &Generated) -> DateTime<Utc> {
+    generated.base.commits[0].committed_at
+}
+
+/// The default window, ending an hour after the newest commit was measured.
+fn week(generated: &Generated) -> Window {
+    Window::ending(newest_time(generated) + Duration::hours(1))
+}
+
+#[test]
+fn a_full_fix_closes_it_as_fixed() {
+    let generated = one(
+        3,
+        200,
+        budget(
+            "fixed",
+            vec![Event::Shift { at: 60, by: 6.0 }, Event::Fix { at: 140 }],
+        ),
+    );
+    let history = analysed(&generated);
+    let [regression] = regressions(&history) else {
+        panic!("{:?}", regressions(&history));
+    };
+    assert_eq!(regression.state, RegressionState::Fixed);
+    assert!(!regression.gradual);
+    assert!(names(regression.suspects.as_ref(), generated.commit(60)));
+    assert!(names(regression.closed_by.as_ref(), generated.commit(140)));
+    assert_eq!(
+        regression.closed_at,
+        Some(generated.commit(140).committed_at)
+    );
+    assert!(
+        (regression.normal.mean - 100.0).abs() < 3.0,
+        "{regression:?}"
+    );
+    assert!((regression.amount - 30.0).abs() < 6.0, "{regression:?}");
+    assert!(open_regression(only(&history)).is_none());
+
+    // Fixed inside the window; outside it the row is normal, and no count asks for it.
+    let shown = row(&history, UNIT, "budgets.yaml", "fixed", &week(&generated)).unwrap();
+    assert_eq!(shown.state, BudgetState::Fixed);
+    assert_eq!(shown.regression.as_ref(), Some(regression));
+    let later = Window::ending(newest_time(&generated) + Duration::days(30));
+    let shown = row(&history, UNIT, "budgets.yaml", "fixed", &later).unwrap();
+    assert_eq!(shown.state, BudgetState::Normal);
+    assert_eq!(overview(&history, UNIT, &later).totals.worse, 0);
+}
+
+#[test]
+fn a_partial_fix_leaves_it_open_though_its_latest_shift_improved() {
+    let generated = one(
+        5,
+        200,
+        budget(
+            "partial",
+            vec![
+                Event::Shift { at: 60, by: 9.0 },
+                Event::Shift { at: 140, by: -4.0 },
+            ],
+        ),
+    );
+    let history = analysed(&generated);
+    let stretch = only(&history).newest().unwrap();
+    let latest = stretch.changes.last().unwrap();
+    assert!(latest.change.amount < 0.0, "{latest:?}");
+    let [regression] = regressions(&history) else {
+        panic!("{:?}", regressions(&history));
+    };
+    assert_eq!(regression.state, RegressionState::Open);
+    assert!(names(regression.suspects.as_ref(), generated.commit(60)));
+    // Its size is now from the normal level to the current baseline: about 5 times noise.
+    assert!((regression.amount - 25.0).abs() < 6.0, "{regression:?}");
+    let shown = row(&history, UNIT, "budgets.yaml", "partial", &week(&generated)).unwrap();
+    assert_eq!(shown.state, BudgetState::Worse);
+}
+
+#[test]
+fn two_worsening_steps_and_a_fix_of_only_the_second_stay_one_regression_from_before_the_first() {
+    let generated = one(
+        7,
+        220,
+        budget(
+            "twice",
+            vec![
+                Event::Shift { at: 50, by: 6.0 },
+                Event::Shift { at: 100, by: 6.0 },
+                Event::Shift { at: 160, by: -6.0 },
+            ],
+        ),
+    );
+    let history = analysed(&generated);
+    let stretch = only(&history).newest().unwrap();
+    assert_eq!(stretch.steps.len(), 4, "{:?}", stretch.steps);
+    let [regression] = regressions(&history) else {
+        panic!("{:?}", regressions(&history));
+    };
+    assert_eq!(regression.state, RegressionState::Open);
+    assert!(names(regression.suspects.as_ref(), generated.commit(50)));
+    // Held against the level before the first step.
+    assert!(
+        (regression.normal.mean - 100.0).abs() < 3.0,
+        "{regression:?}"
+    );
+    assert!((regression.amount - 30.0).abs() < 6.0, "{regression:?}");
+}
+
+#[test]
+fn a_fix_with_fewer_measurements_than_a_shift_needs_leaves_it_open_until_the_next_arrive() {
+    let events = vec![Event::Shift { at: 60, by: 6.0 }, Event::Fix { at: 198 }];
+    let early = one(11, 200, budget("waiting", events.clone()));
+    let history = analysed(&early);
+    let [regression] = regressions(&history) else {
+        panic!("{:?}", regressions(&history));
+    };
+    assert_eq!(regression.state, RegressionState::Open);
+
+    // The same history with the measurements after the fix that a shift needs.
+    let later = one(11, 206, budget("waiting", events));
+    let history = analysed(&later);
+    let [regression] = regressions(&history) else {
+        panic!("{:?}", regressions(&history));
+    };
+    assert_eq!(regression.state, RegressionState::Fixed);
+    assert!(names(regression.closed_by.as_ref(), later.commit(198)));
+}
+
+#[test]
+fn several_worsening_steps_each_too_small_alone_open_one_once_together_they_pass() {
+    let generated = one(
+        13,
+        200,
+        budget(
+            "creeping",
+            vec![
+                Event::Shift { at: 40, by: 2.0 },
+                Event::Shift { at: 80, by: 2.0 },
+                Event::Shift { at: 120, by: 2.0 },
+                Event::Shift { at: 160, by: 2.0 },
+            ],
+        ),
+    );
+    let history = analysed(&generated);
+    let stretch = only(&history).newest().unwrap();
+    // No single step counts as a change of the worse.
+    assert!(
+        stretch
+            .changes
+            .iter()
+            .all(|found| found.change.kind != ChangeKind::Shift
+                || found.change.noise_ratio < 3.0
+                || found.change.amount < 0.0),
+        "{:?}",
+        stretch.changes
+    );
+    let [regression] = regressions(&history) else {
+        panic!("{:?}", regressions(&history));
+    };
+    assert_eq!(regression.state, RegressionState::Open);
+    assert!(regression.gradual, "{regression:?}");
+    assert!(regression.noise_ratio >= 3.0, "{regression:?}");
+    let span = regression.suspects.as_ref().unwrap().span.as_ref().unwrap();
+    assert!(
+        span.first.committed_at < generated.commit(120).committed_at,
+        "{span:?}"
+    );
+    let shown = row(
+        &history,
+        UNIT,
+        "budgets.yaml",
+        "creeping",
+        &week(&generated),
+    )
+    .unwrap();
+    assert_eq!(shown.state, BudgetState::Worse);
+    assert_eq!(shown.change.as_ref().unwrap().kind, ChangeKind::Gradual);
+}
+
+/// A budget at 100, limit 120, worse by 6 times noise from commit 60, and `events`.
+fn limited(events: Vec<Event>) -> (Generated, History) {
+    let mut all = vec![Event::Shift { at: 60, by: 6.0 }];
+    all.extend(events);
+    let generated = one(17, 200, budget("limited", all));
+    let history = analysed(&generated);
+    (generated, history)
+}
+
+#[test]
+fn a_loosened_limit_with_the_baseline_within_it_accepts_the_regression() {
+    for at in [60, 90] {
+        let (generated, history) = limited(vec![Event::Limit {
+            at,
+            threshold: 145.0,
+        }]);
+        let [regression] = regressions(&history) else {
+            panic!("{at}: {:?}", regressions(&history));
+        };
+        assert_eq!(regression.state, RegressionState::Accepted, "{at}");
+        assert!(
+            names(regression.closed_by.as_ref(), generated.commit(at)),
+            "{at}"
+        );
+        let limit = regression.limit.unwrap();
+        assert_eq!((limit.from, limit.to), (120.0, 145.0), "{at}");
+        assert!(only(&history).limit_known_from.is_none());
+    }
+}
+
+#[test]
+fn a_limit_loosened_too_little_tightened_or_loosened_before_it_opened_leaves_it_open() {
+    for (what, at, threshold) in [
+        ("still over", 90, 125.0),
+        ("tightened", 90, 110.0),
+        ("before it opened", 30, 145.0),
+    ] {
+        let (_, history) = limited(vec![Event::Limit { at, threshold }]);
+        let [regression] = regressions(&history) else {
+            panic!("{what}: {:?}", regressions(&history));
+        };
+        assert_eq!(regression.state, RegressionState::Open, "{what}");
+        assert!(regression.limit.is_none(), "{what}");
+    }
+}
+
+#[test]
+fn worse_again_after_being_accepted_opens_a_new_one_from_the_accepted_level() {
+    let (generated, history) = limited(vec![
+        Event::Limit {
+            at: 90,
+            threshold: 145.0,
+        },
+        Event::Shift { at: 130, by: 6.0 },
+    ]);
+    let [accepted, again] = regressions(&history) else {
+        panic!("{:?}", regressions(&history));
+    };
+    assert_eq!(accepted.state, RegressionState::Accepted);
+    assert_eq!(again.state, RegressionState::Open);
+    assert!(names(again.suspects.as_ref(), generated.commit(130)));
+    assert!((again.normal.mean - 130.0).abs() < 3.0, "{again:?}");
+    assert!((again.amount - 30.0).abs() < 6.0, "{again:?}");
+}
+
+#[test]
+fn history_with_no_earlier_limit_recorded_leaves_it_open_and_says_where_the_limit_is_known_from() {
+    // The figure creeps up from commit 20 and its limit is loosened at 30, but only the runs
+    // from 40 on are handed over: nothing records the limit before.
+    let mut creeping = budget(
+        "unknown-limit",
+        vec![
+            Event::Gradual {
+                from: 20,
+                commits: 180,
+                by: 12.0,
+            },
+            Event::Limit {
+                at: 30,
+                threshold: 400.0,
+            },
+        ],
+    );
+    creeping.threshold = 120.0;
+    let generated = one(19, 200, creeping);
+    let mut saved = SavedRuns::new();
+    for (run, at) in generated.runs.iter().zip(&generated.measured) {
+        if *at >= 40 {
+            saved.add(format!("run {at}"), run.clone());
+        }
+    }
+    let history = analyse(&generated.base, &saved, None, &AnalysisSettings::default());
+    let budget = only(&history);
+    let regression = open_regression(budget).expect("an open regression");
+    assert!(regression.gradual, "{regression:?}");
+    assert!(regression.limit.is_none());
+    assert_eq!(budget.limit_known_from.as_ref(), Some(generated.commit(40)));
+}
+
+#[test]
+fn a_regression_open_when_what_is_measured_changes_closes_as_measured_differently() {
+    for (what, change) in [
+        (
+            Remeasure::Unit,
+            Event::Unit {
+                at: 130,
+                unit: "ms".into(),
+                factor: 1000.0,
+            },
+        ),
+        (
+            Remeasure::Command,
+            Event::Command {
+                at: 130,
+                command: vec!["node".into(), "measure-v2.js".into()],
+            },
+        ),
+    ] {
+        let generated = one(
+            23,
+            200,
+            budget("remeasured", vec![Event::Shift { at: 60, by: 6.0 }, change]),
+        );
+        let history = analysed(&generated);
+        let budget = only(&history);
+        let [before, after] = &budget.stretches[..] else {
+            panic!("{what:?}: {:?}", budget.stretches);
+        };
+        let [regression] = &before.regressions[..] else {
+            panic!("{what:?}: {:?}", before.regressions);
+        };
+        assert_eq!(regression.state, RegressionState::MeasuredDifferently);
+        assert!(names(regression.suspects.as_ref(), generated.commit(60)));
+        assert!((regression.amount - 30.0).abs() < 6.0, "{regression:?}");
+        assert!(names(regression.closed_by.as_ref(), generated.commit(130)));
+        // Both stretches, each with its own unit and points.
+        assert_eq!(before.points.len(), 130);
+        assert_eq!(after.points.len(), 70);
+        let remeasured = after.remeasured.as_ref().unwrap();
+        assert_eq!(remeasured.changed, vec![what]);
+        assert_eq!(remeasured.from.measure_unit, "s");
+        assert_eq!(remeasured.regression.as_ref(), Some(regression));
+        if what == Remeasure::Unit {
+            assert_eq!(after.budget.unit, "ms");
+        }
+        assert!(after.regressions.is_empty(), "{:?}", after.regressions);
+        // No longer counted as worse; the row holds the change and the regression it closed.
+        let shown = overview(&history, UNIT, &week(&generated));
+        assert_eq!(shown.totals.worse, 0);
+        assert_eq!(shown.rows[0].remeasured.as_ref(), Some(remeasured));
+    }
+
+    // A limit-only and a timeout-only change in its place leave it open.
+    for change in [
+        Event::Limit {
+            at: 130,
+            threshold: 125.0,
+        },
+        Event::Timeout {
+            at: 130,
+            seconds: Some(30),
+        },
+    ] {
+        let generated = one(
+            23,
+            200,
+            budget(
+                "remeasured",
+                vec![Event::Shift { at: 60, by: 6.0 }, change.clone()],
+            ),
+        );
+        let history = analysed(&generated);
+        assert_eq!(only(&history).stretches.len(), 1, "{change:?}");
+        let [regression] = regressions(&history) else {
+            panic!("{change:?}: {:?}", regressions(&history));
+        };
+        assert_eq!(regression.state, RegressionState::Open, "{change:?}");
+    }
+}
+
+/// Make the result of budget `id` in the run of commit `at` missing.
+fn drop_result(generated: &mut Generated, at: usize, id: &str) {
+    let index = generated.measured.iter().position(|m| *m == at).unwrap();
+    generated.runs[index]
+        .run
+        .results
+        .results
+        .retain(|result| result.id != id);
+}
+
+#[test]
+fn rows_cover_what_the_newest_base_run_declares() {
+    let mut scenario = Scenario::new(29, 200);
+    let worse = |id: &str, more: Vec<Event>| {
+        let mut events = vec![Event::Shift { at: 60, by: 6.0 }];
+        events.extend(more);
+        budget(id, events)
+    };
+    scenario.budgets.push(worse("unmeasured-now", Vec::new()));
+    scenario
+        .budgets
+        .push(worse("removed", vec![Event::Remove { at: 196 }]));
+    scenario.budgets.push(worse(
+        "renamed",
+        vec![Event::Rename {
+            at: 196,
+            id: "new-name".into(),
+        }],
+    ));
+    scenario.budgets.push(worse(
+        "moved",
+        vec![Event::Move {
+            at: 196,
+            file: "web/budgets.yaml".into(),
+        }],
+    ));
+    let mut generated = scenario.generate();
+    drop_result(&mut generated, 199, "unmeasured-now");
+    let history = analysed(&generated);
+    let window = week(&generated);
+    let shown = overview(&history, UNIT, &window);
+    let ids: Vec<(&str, &str)> = shown
+        .rows
+        .iter()
+        .map(|row| (row.file.as_str(), row.id.as_str()))
+        .collect();
+    // The worse one first, then the learning ones, by id.
+    assert_eq!(
+        ids,
+        vec![
+            ("budgets.yaml", "unmeasured-now"),
+            ("web/budgets.yaml", "moved"),
+            ("budgets.yaml", "new-name"),
+        ]
+    );
+    let kept = &shown.rows[0];
+    assert_eq!(kept.state, BudgetState::Worse);
+    assert_eq!(
+        kept.measured_at,
+        Some(
+            generated
+                .run_at(198)
+                .map(|run| run.run.results.results[0].ended_at)
+                .unwrap()
+        )
+    );
+    assert_eq!(shown.totals.budgets, 3);
+    assert_eq!(shown.totals.worse, 1);
+    assert_eq!(shown.totals.learning, 2);
+    for row in &shown.rows[1..] {
+        assert_eq!(row.state, BudgetState::Learning, "{row:?}");
+        assert!(row.change.is_none() && row.regression.is_none(), "{row:?}");
+    }
+    assert_eq!(shown.rows[1].path, vec!["web".to_owned()]);
+
+    // The old file and id still answer, naming the commit that removed each, its state as
+    // it stood before.
+    for (file, id) in [
+        ("budgets.yaml", "removed"),
+        ("budgets.yaml", "renamed"),
+        ("budgets.yaml", "moved"),
+    ] {
+        let gone = row(&history, UNIT, file, id, &window).unwrap();
+        assert_eq!(gone.state, BudgetState::Worse, "{id}");
+        let removed = gone.removed.as_ref().unwrap();
+        assert_eq!(removed.at, generated.commit(196).committed_at, "{id}");
+        assert_eq!(
+            shas(&removed.commits.commits),
+            vec![generated.commit(196).sha.as_str()]
+        );
+        assert!(!history.budget(file, id).unwrap().declared());
+    }
+}
+
+/// A budget worse from commit 20, one better by 10 times noise at 50 and by 6 at 185, and
+/// one steady, over 200 hourly commits.
+fn windows() -> Generated {
+    let mut scenario = Scenario::new(31, 200);
+    scenario.budgets.push(budget(
+        "old-regression",
+        vec![Event::Shift { at: 20, by: 6.0 }],
+    ));
+    scenario.budgets.push(budget(
+        "improving",
+        vec![
+            Event::Shift { at: 50, by: -10.0 },
+            Event::Shift { at: 185, by: -6.0 },
+        ],
+    ));
+    scenario.budgets.push(budget("steady", Vec::new()));
+    scenario.generate()
+}
+
+fn states(rows: &[BudgetRow]) -> Vec<(String, BudgetState)> {
+    let mut states: Vec<(String, BudgetState)> =
+        rows.iter().map(|row| (row.id.clone(), row.state)).collect();
+    states.sort();
+    states
+}
+
+#[test]
+fn the_states_of_the_rows_add_up_to_the_totals_and_the_window_changes_no_judgement() {
+    let generated = windows();
+    let history = analysed(&generated);
+    let end = newest_time(&generated) + Duration::hours(1);
+    for days in [1, 7, 60] {
+        let shown = overview(&history, UNIT, &Window::days(end, days));
+        let totals = shown.totals;
+        assert_eq!(totals.budgets as usize, shown.rows.len(), "{days}");
+        for state in BudgetState::ALL {
+            let listed = shown.rows.iter().filter(|row| row.state == state).count();
+            assert_eq!(totals.of(state) as usize, listed, "{days} {state:?}");
+        }
+        let sum: u32 = BudgetState::ALL.iter().map(|state| totals.of(*state)).sum();
+        assert_eq!(sum, totals.budgets, "{days}");
+        // An open regression older than the window is counted.
+        assert_eq!(totals.worse, 1, "{days}");
+        assert_eq!(
+            states(&shown.rows),
+            vec![
+                ("improving".into(), BudgetState::Better),
+                ("old-regression".into(), BudgetState::Worse),
+                ("steady".into(), BudgetState::Normal),
+            ],
+            "{days}"
+        );
+    }
+    // No open regression: the largest change inside the window.
+    let improving = |days| {
+        row(
+            &history,
+            UNIT,
+            "budgets.yaml",
+            "improving",
+            &Window::days(end, days),
+        )
+        .unwrap()
+        .change
+        .unwrap()
+    };
+    let (recent, largest) = (improving(1), improving(60));
+    assert!((recent.amount + 30.0).abs() < 8.0, "{recent:?}");
+    assert!((largest.amount + 50.0).abs() < 8.0, "{largest:?}");
+
+    // A window with no result inside shows the latest, with its time.
+    let empty = Window::new(end + Duration::days(3), end + Duration::days(4));
+    let steady = row(&history, UNIT, "budgets.yaml", "steady", &empty).unwrap();
+    let last = only_budget(&history, "steady")
+        .newest()
+        .unwrap()
+        .points
+        .last()
+        .unwrap();
+    assert_eq!(steady.measured_at, Some(last.at()));
+    assert_eq!(steady.current, last.value());
+    assert!(steady.trend.is_empty());
+    assert_eq!(overview(&history, UNIT, &empty).totals.worse, 1);
+}
+
+fn only_budget<'a>(history: &'a History, id: &str) -> &'a BudgetHistory {
+    history.budget("budgets.yaml", id).unwrap()
+}
+
+#[test]
+fn rows_of_repositories_with_other_settings_rank_by_their_own_noise_ratio() {
+    let mut first = Scenario::new(37, 200);
+    first
+        .budgets
+        .push(budget("seven", vec![Event::Shift { at: 100, by: 7.0 }]));
+    first.budgets.push(budget("steady", Vec::new()));
+    // Its noise is under the floor, so its shift is measured by the floor.
+    let mut floor = BudgetScenario::new("at-floor", 100.0, 0.01);
+    floor.events.push(Event::Shift { at: 100, by: 500.0 });
+    first.budgets.push(floor);
+    let first = first.generate();
+    let mut second = Scenario::new(41, 200);
+    second.repository = "owner/other".into();
+    second
+        .budgets
+        .push(budget("nine", vec![Event::Shift { at: 100, by: 9.0 }]));
+    let second = second.generate();
+    let mut strict = AnalysisSettings::default();
+    // These settings are this repository's own, beside the other's defaults.
+    strict.min_noise_ratio = 4.0;
+    strict.noise_floor_percent = 2.0;
+    let first_history = analysed(&first);
+    let second_history = analyse(&second.base, &second.saved(), None, &strict);
+    let window = Window::ending(newest_time(&first) + Duration::days(10));
+    let alone = overview(&second_history, "owner/other", &window);
+    let mut rows = overview(&first_history, UNIT, &window).rows;
+    rows.extend(alone.rows.clone());
+    rank(&mut rows);
+    let order: Vec<&str> = rows.iter().map(|row| row.id.as_str()).collect();
+    assert_eq!(order, vec!["nine", "seven", "at-floor", "steady"]);
+    // Each keeps the ratio its own settings gave.
+    assert_eq!(rows[0].noise_ratio(), alone.rows[0].noise_ratio());
+    let floored = &rows[2];
+    assert_eq!(floored.baseline.as_ref().unwrap().noise, Noise::Floor);
+    assert!(
+        (floored.noise_ratio().unwrap() - 5.0).abs() < 0.5,
+        "{floored:?}"
+    );
+    assert!(rows[3].noise_ratio().is_none());
+}
+
+#[test]
+fn a_budget_commits_do_not_cause_has_its_shifts_by_time_and_names_only_its_limit_change() {
+    let mut free = budget(
+        "free-cache",
+        vec![
+            Event::Shift { at: 60, by: 6.0 },
+            Event::Limit {
+                at: 120,
+                threshold: 145.0,
+            },
+        ],
+    );
+    free.commit_related = false;
+    let mut generated = one(43, 200, free);
+    // Commit 150's figure was taken before commit 149's: it is read in that order.
+    let early = generated.commit(149).committed_at - Duration::minutes(1);
+    let index = generated.measured.iter().position(|at| *at == 150).unwrap();
+    let mut extras = generated.runs[index]
+        .extras("budgets.yaml", "free-cache")
+        .cloned()
+        .unwrap_or_default();
+    extras.measured_at = Some(early);
+    generated.runs[index].set_extras("budgets.yaml", "free-cache", extras);
+    let mut current = generated.runs.pop().unwrap();
+    generated.measured.pop();
+    set_value(&mut current.run.results.results[0], 10_000.0);
+    let history = analyse(
+        &generated.base,
+        &generated.saved(),
+        Some(&current),
+        &AnalysisSettings::default(),
+    );
+    let budget = only(&history);
+    let stretch = budget.newest().unwrap();
+    assert!(!stretch.commit_related);
+    let times: Vec<DateTime<Utc>> = stretch.points.iter().map(Point::at).collect();
+    let mut sorted = times.clone();
+    sorted.sort();
+    assert_eq!(times, sorted);
+    assert_eq!(stretch.points[149].commit, *generated.commit(150));
+    assert!(
+        stretch
+            .steps
+            .iter()
+            .all(|step| step.first.is_none() && step.last.is_none())
+    );
+    assert!(
+        stretch
+            .changes
+            .iter()
+            .all(|found| found.suspects.commits.is_empty() && found.suspects.span.is_none())
+    );
+    // Its changes begin at the time of measurement.
+    let shift = &stretch.changes[0];
+    assert_eq!(shift.begins, shift.change.began_at);
+    let [regression] = &stretch.regressions[..] else {
+        panic!("{:?}", stretch.regressions);
+    };
+    assert_eq!(regression.state, RegressionState::Accepted);
+    assert!(regression.suspects.is_none());
+    assert!(names(regression.closed_by.as_ref(), generated.commit(120)));
+    let shown = row(
+        &history,
+        UNIT,
+        "budgets.yaml",
+        "free-cache",
+        &week(&generated),
+    )
+    .unwrap();
+    assert!(!shown.commit_related);
+    assert!(shown.suspects.is_none());
+    // One new result of it is never called worse, better or flagged.
+    let Standing::Judged { position, change } = &budget.current.as_ref().unwrap().standing else {
+        panic!("{:?}", budget.current);
+    };
+    assert!(*position > 100.0);
+    assert!(change.is_none());
+}
+
+/// Give `result` the value `value`, judged against its own limit.
+fn set_value(result: &mut CheckResult, value: f64) {
+    let (verdict, headroom, percent) = judge(result.direction, result.threshold, value);
+    result.actual = Some(value);
+    result.verdict = verdict;
+    result.headroom = Some(headroom);
+    result.headroom_percent = percent;
+    result.error = None;
+}
+
+#[test]
+fn figures_with_no_finite_statistics_learn_and_a_regression_past_any_percentage_is_worse() {
+    let mut scenario = Scenario::new(47, 40);
+    for id in ["unbounded", "tiny"] {
+        let mut budget = BudgetScenario::new(id, 1.0, 0.1);
+        budget.threshold = 1e300;
+        scenario.budgets.push(budget);
+    }
+    let mut generated = scenario.generate();
+    for (index, run) in generated.runs.iter_mut().enumerate() {
+        let results = &mut run.run.results.results;
+        set_value(
+            &mut results[0],
+            if index % 2 == 0 { -1.7e308 } else { 1.7e308 },
+        );
+        let tiny = 1e-300 * (1.0 + 0.01 * f64::from(u8::try_from(index % 3).unwrap()));
+        set_value(&mut results[1], if index < 20 { tiny } else { 1e10 });
+    }
+    let history = analysed(&generated);
+    let window = Window::ending(newest_time(&generated) + Duration::days(30));
+    let shown = overview(&history, UNIT, &window);
+    let unbounded = shown.rows.iter().find(|row| row.id == "unbounded").unwrap();
+    assert_eq!(unbounded.state, BudgetState::Learning);
+    assert!(
+        unbounded
+            .reason
+            .as_deref()
+            .is_some_and(|reason| reason.contains("exceeds the largest finite number")),
+        "{unbounded:?}"
+    );
+    assert!(unbounded.noise_ratio().is_none());
+    let tiny = shown.rows.iter().find(|row| row.id == "tiny").unwrap();
+    assert_eq!(tiny.state, BudgetState::Worse, "{tiny:?}");
+    let regression = tiny.regression.as_ref().unwrap();
+    assert!(regression.percent.is_none(), "{regression:?}");
+    assert!(regression.noise_ratio.is_finite());
+    // The worse one ranks first; the learning one after every row with a change.
+    assert_eq!(shown.rows[0].id, "tiny");
+    assert_eq!(shown.totals.worse, 1);
+    assert_eq!(shown.totals.learning, 1);
+}
+
+#[test]
+fn every_state_is_counted_once_and_a_lower_figure_is_worse_under_min() {
+    let mut scenario = Scenario::new(59, 200);
+    let mut lower = budget("lower-is-worse", vec![Event::Shift { at: 60, by: -6.0 }]);
+    lower.direction = Direction::Min;
+    lower.threshold = 80.0;
+    scenario.budgets.push(lower);
+    // Fixed past its normal level, which then moves to the better one.
+    scenario.budgets.push(budget(
+        "overshoot",
+        vec![
+            Event::Shift { at: 60, by: 6.0 },
+            Event::Shift { at: 180, by: -12.0 },
+        ],
+    ));
+    scenario.budgets.push(budget(
+        "accepted",
+        vec![
+            Event::Shift { at: 60, by: 6.0 },
+            Event::Limit {
+                at: 180,
+                threshold: 145.0,
+            },
+        ],
+    ));
+    scenario
+        .budgets
+        .push(budget("better", vec![Event::Shift { at: 180, by: -6.0 }]));
+    scenario.budgets.push(budget("normal", Vec::new()));
+    scenario.budgets.push(budget(
+        "learning",
+        vec![Event::Rename {
+            at: 197,
+            id: "learning-now".into(),
+        }],
+    ));
+    let mut failing = budget("never-measured", Vec::new());
+    failing.failures = 1.0;
+    scenario.budgets.push(failing);
+    let generated = scenario.generate();
+    let history = analysed(&generated);
+    let shown = overview(&history, UNIT, &week(&generated));
+    assert_eq!(
+        states(&shown.rows),
+        vec![
+            ("accepted".into(), BudgetState::Accepted),
+            ("better".into(), BudgetState::Better),
+            ("learning-now".into(), BudgetState::Learning),
+            ("lower-is-worse".into(), BudgetState::Worse),
+            ("never-measured".into(), BudgetState::Unmeasured),
+            ("normal".into(), BudgetState::Normal),
+            ("overshoot".into(), BudgetState::Fixed),
+        ]
+    );
+    for state in BudgetState::ALL {
+        assert_eq!(shown.totals.of(state), 1, "{state:?}");
+    }
+    assert_eq!(shown.totals.budgets, 7);
+    let lower = shown
+        .rows
+        .iter()
+        .find(|row| row.id == "lower-is-worse")
+        .unwrap();
+    assert!(lower.change.as_ref().unwrap().amount < 0.0);
+    // Positive means worse: under `min`, below the baseline.
+    let below = lower.baseline.as_ref().unwrap().mean - lower.current.unwrap();
+    assert_eq!(lower.position.unwrap() > 0.0, below > 0.0, "{lower:?}");
+    assert_eq!(lower.over_limit, Some(true));
+    assert_eq!(shown.totals.over_limit, 1);
+    let never = shown
+        .rows
+        .iter()
+        .find(|row| row.id == "never-measured")
+        .unwrap();
+    assert!(
+        never.current.is_none() && never.reason.is_some(),
+        "{never:?}"
+    );
+    // Its regression fixed, the overshoot's normal level moved to the better step: a fix is
+    // no new regression.
+    let overshoot = history.budget("budgets.yaml", "overshoot").unwrap();
+    assert_eq!(overshoot.newest().unwrap().regressions.len(), 1);
+}
+
+#[test]
+fn states_and_changes_are_named_as_documents_name_them() {
+    let names: Vec<&str> = BudgetState::ALL.iter().map(|state| state.name()).collect();
+    assert_eq!(
+        names,
+        [
+            "unmeasured",
+            "learning",
+            "worse",
+            "fixed",
+            "accepted",
+            "better",
+            "normal"
+        ]
+    );
+    let names: Vec<&str> = [
+        RegressionState::Open,
+        RegressionState::Fixed,
+        RegressionState::Accepted,
+        RegressionState::MeasuredDifferently,
+    ]
+    .iter()
+    .map(|state| state.name())
+    .collect();
+    assert_eq!(names, ["open", "fixed", "accepted", "measured_differently"]);
+    let names: Vec<&str> = [
+        Remeasure::Unit,
+        Remeasure::Direction,
+        Remeasure::Measure,
+        Remeasure::Command,
+    ]
+    .iter()
+    .map(|what| what.name())
+    .collect();
+    assert_eq!(names, ["unit", "direction", "measure", "command"]);
+}

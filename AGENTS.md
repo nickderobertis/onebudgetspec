@@ -74,11 +74,13 @@ regenerates them, and each generator's `--check` runs under its project's `lint`
   `check_subjects_with`), `list_report`, `schema_bundle`, `report`, `compare`, `render_markdown`,
   `render_text` and `merge_standing_report`, in process; beside them `check_measured`,
   `list_measured`, `record_measured` and `Report` (`measured`), `config::resolve`, and
-  `history::analyse` (steps, shifts, gradual moves and suspects over saved runs, no I/O),
+  `history::analyse` (steps, shifts, gradual moves, suspects and regressions followed to
+  their end over saved runs, no I/O) with `history::overview` and `row` (each budget's one
+  row and state over a window, ranked, with totals),
   whose tests build histories with the `testing` feature's seeded generator. Owes
   `crates/onebudgetspec-core/tests/` (`subjects.rs` for `check_subjects`, `render_text.rs` for
-  `render_text`, `measured.rs`, `config.rs`, and `history.rs` and `comparable_results.rs` for
-  `history`) and, through the binary, every journey and
+  `render_text`, `measured.rs`, `config.rs`, and `history.rs`, `comparable_results.rs` and
+  `regressions.rs` for `history`) and, through the binary, every journey and
   conformance case; `report` the `rust_report.rs` journey, `Report` `sample_reporting.rs`,
   `record_measured` `record.rs`.
 - **Python** — `onebudgetspec-sdk` (`pip install onebudgetspec-sdk`, requiring
