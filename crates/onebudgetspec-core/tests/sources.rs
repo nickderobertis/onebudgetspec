@@ -99,6 +99,54 @@ fn the_history_keys_resolve_from_a_project_file_a_variable_and_a_flag_and_defaul
 }
 
 #[test]
+fn a_variable_or_a_flag_replaces_the_whole_list_of_repositories_and_a_flag_the_cache() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(
+        dir.path().join("onebudgetspec.yaml"),
+        "repositories:\n  - repository: from/file-one\n  - repository: from/file-two\ncache: {from: host}\n",
+    )
+    .unwrap();
+    let environment = [(
+        "ONEBUDGETSPEC_REPOSITORIES",
+        "[{repository: from/environment, base_ref: trunk}]",
+    )];
+
+    // The variable replaces the file's two, none of them kept beside it.
+    let resolved = config::resolve(&sources(dir.path(), &environment, &[])).unwrap();
+    assert_eq!(
+        resolved.history().repositories,
+        [Unit::new("from/environment").on("trunk")]
+    );
+    assert_eq!(resolved.history().cache, CacheChoice::Host);
+
+    // A flag replaces both, and a flag names the cache in place of the file's.
+    let resolved = config::resolve(&sources(
+        dir.path(),
+        &environment,
+        &[
+            "repositories=[{repository: from/flag-one}, {repository: from/flag-two, measurements: {from: folder, path: runs}}]",
+            "cache={command: [flag-cache, --fast]}",
+        ],
+    ))
+    .unwrap();
+    assert_eq!(
+        resolved.history().repositories,
+        [
+            Unit::new("from/flag-one"),
+            Unit::new("from/flag-two").measured(Measurements::Folder {
+                path: "runs".into()
+            }),
+        ]
+    );
+    assert_eq!(
+        resolved.history().cache,
+        CacheChoice::Program {
+            command: Program::new(vec!["flag-cache".into(), "--fast".into()]).unwrap()
+        }
+    );
+}
+
+#[test]
 fn every_malformed_history_key_is_refused_naming_it_and_its_layer() {
     let dir = tempfile::tempdir().unwrap();
     for (set, reason) in [
