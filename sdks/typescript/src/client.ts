@@ -440,9 +440,6 @@ export async function check(options: CheckOptions = {}): Promise<CheckReport> {
   return report(checkReport, "check-report", await run(options.binary, args, options.cwd));
 }
 
-/** One figure as plain JSON data, its value and samples held finite and named if not. JSON
- * holds no infinity or NaN, so only this side can refuse one; every other rule is the
- * binary's, which names the figure too. */
 /** Why `value`, at `path`, would not reach the binary as written, or `undefined` when JSON
  * writes it exactly: only `null`, a boolean, a string, a finite number, and arrays and plain
  * objects of them do. `JSON.stringify` writes `NaN` as `null` and drops `undefined`, a
