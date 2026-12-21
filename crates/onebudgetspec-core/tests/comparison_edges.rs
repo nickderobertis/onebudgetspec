@@ -344,3 +344,26 @@ fn markdown_escapes_saved_paths_error_reasons_and_provenance() {
     assert!(!markdown.contains("<script>"));
     assert!(markdown.contains("head&lt;&gt;&amp;"));
 }
+
+/// A saved result whose figure and limit are near the largest double is held to the
+/// percentage they give: the one they give is accepted, and any other refused, rather than a
+/// tolerance as wide as the figures letting every percentage through.
+#[test]
+fn a_percentage_beside_the_largest_figures_is_held_to_them() {
+    let near = |percent: Option<f64>| {
+        let mut input = saved(5);
+        input.current.catalog[0].threshold = 1e308;
+        input.current.results.results[0].threshold = 1e308;
+        set_actual(&mut input.current, 1e308);
+        if percent.is_some() {
+            input.current.results.results[0].headroom_percent = percent;
+        }
+        input
+    };
+    let given = near(None);
+    assert_eq!(validate_run(&given.current), Ok(()));
+    assert!(compare_json(&encode(&given)).is_ok());
+    let contradicted = near(Some(50.0));
+    assert!(validate_run(&contradicted.current).is_err());
+    assert!(compare_json(&encode(&contradicted)).is_err());
+}

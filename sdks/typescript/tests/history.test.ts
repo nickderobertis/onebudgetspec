@@ -207,7 +207,6 @@ function text(question: Question, key: string): string | undefined {
   throw new Error(`question ${question.name}'s ${key} is not text`);
 }
 
-/** `key`'s text, which the question's verb needs it to state. */
 function required(question: Question, key: string): string {
   const value = text(question, key);
   if (value === undefined) throw new Error(`question ${question.name} states no ${key}`);

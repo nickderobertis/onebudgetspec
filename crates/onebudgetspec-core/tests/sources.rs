@@ -2350,3 +2350,70 @@ fn a_claim_stamp_with_an_empty_mark_is_nobody_s_and_its_holder_still_frees_the_k
     holder.release("k", &claim).unwrap();
     assert!(freed_soon(&other, "k"), "released, the key is free again");
 }
+
+/// A derived file whose readings decode but hold a sample that no run could have given, or
+/// whose encoding holds a number past 64 bits, is rebuilt from the entries held, asking
+/// nothing, and the damaged samples are never read back.
+#[test]
+fn a_derived_file_with_impossible_samples_or_an_overflowing_number_is_rebuilt() {
+    let mut scenario = Scenario::new(17, 6);
+    let mut budget = BudgetScenario::new("sampled", 5.0, 1.0);
+    budget.samples = 3;
+    scenario.budgets.push(budget);
+    let generated = scenario.generate();
+    let memory = Memory::default();
+    let store = Store::new(Serving::newest(&generated), memory.clone());
+    let unit = Unit::new("owner/repo");
+    let held = history::held(&store, &unit).unwrap();
+    let derived_key = "v1/derived/owner/repo/main";
+    let derived = memory.value(derived_key);
+    let spent = store.spent();
+
+    for (what, sample) in [
+        ("a sample that is not a number", f64::NAN),
+        ("a sample outside its range", f64::MAX),
+    ] {
+        memory.alter_derived(derived_key, |derived| {
+            let reads = derived["budgets"][0]["reads"].as_array_mut().unwrap();
+            let read = reads
+                .iter_mut()
+                .find(|read| read.get("sample_values").is_some())
+                .expect("a reading with samples");
+            read["sample_values"][0] = serde_json::json!(sample.to_bits());
+        });
+        assert_eq!(history::held(&store, &unit).unwrap(), held, "{what}");
+        assert_eq!(memory.value(derived_key), derived, "{what} rebuilt");
+    }
+
+    // The first reading's position, written again as ten bytes that give the same value
+    // but for a bit past 64, its budget's section and the header's length grown to hold
+    // them: a decoder dropping that bit would read the file as it was.
+    {
+        let mut values = memory.0.lock().unwrap();
+        let bytes = values.get_mut(derived_key).unwrap();
+        let length = usize::try_from(u64::from_le_bytes(bytes[..8].try_into().unwrap())).unwrap();
+        let mut header: serde_json::Value = serde_json::from_slice(&bytes[8..8 + length]).unwrap();
+        let readings = bytes[8 + length..].to_vec();
+        let first = readings.iter().position(|byte| byte & 0x80 == 0).unwrap() + 1;
+        assert_eq!(first, 1, "a position of one byte");
+        let mut overflowing = vec![readings[0] | 0x80];
+        overflowing.extend([0x80; 8]);
+        overflowing.push(0x02);
+        let grown = overflowing.len() - first;
+        let section = &mut header["budgets"][0]["encoded_bytes"];
+        *section = serde_json::json!(section.as_u64().unwrap() + grown as u64);
+        let header = serde_json::to_vec(&header).unwrap();
+        let mut damaged = (header.len() as u64).to_le_bytes().to_vec();
+        damaged.extend_from_slice(&header);
+        damaged.extend_from_slice(&overflowing);
+        damaged.extend_from_slice(&readings[first..]);
+        *bytes = damaged;
+    }
+    assert_eq!(history::held(&store, &unit).unwrap(), held);
+    assert_eq!(
+        memory.value(derived_key),
+        derived,
+        "an overflowing number rebuilt"
+    );
+    assert_eq!(store.spent().since(spent).requests(), 0, "asking nothing");
+}

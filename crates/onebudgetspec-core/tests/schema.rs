@@ -227,3 +227,49 @@ fn strip_additions(schema: &mut Value, found: &mut Vec<String>) {
         _ => {}
     }
 }
+
+/// A history document's copy of one of the history's own types, taking each of its members
+/// unchanged and adding only `added`: a member the original gains or changes fails here
+/// until the copy holds it too.
+fn holds_every_member_of(copy: &Value, original: &Value, added: &str, what: &str) {
+    let members = |schema: &Value| -> serde_json::Map<String, Value> {
+        let mut members = schema["properties"]
+            .as_object()
+            .expect("properties")
+            .clone();
+        for member in members.values_mut() {
+            if let Some(member) = member.as_object_mut() {
+                member.remove("description");
+            }
+        }
+        members
+    };
+    let mut copied = members(copy);
+    assert!(copied.remove(added).is_some(), "{what} adds no {added}");
+    assert_eq!(copied, members(original), "{what}'s members");
+    let mut required: Vec<Value> = copy["required"].as_array().expect("required").clone();
+    required.retain(|member| member != added);
+    assert_eq!(
+        &required,
+        original["required"].as_array().expect("required"),
+        "{what}"
+    );
+}
+
+#[test]
+fn a_budget_s_steps_and_an_index_s_changes_hold_every_member_of_a_step_and_a_change() {
+    use onebudgetspec_core::history::{BudgetStep, Change, IndexChange, Step};
+    let value = |schema| serde_json::to_value(schema).expect("JSON");
+    holds_every_member_of(
+        &value(schema_for!(BudgetStep)),
+        &value(schema_for!(Step)),
+        "stretch",
+        "BudgetStep",
+    );
+    holds_every_member_of(
+        &value(schema_for!(IndexChange)),
+        &value(schema_for!(Change)),
+        "state",
+        "IndexChange",
+    );
+}
