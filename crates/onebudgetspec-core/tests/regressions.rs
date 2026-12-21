@@ -889,3 +889,357 @@ fn states_and_changes_are_named_as_documents_name_them() {
     .collect();
     assert_eq!(names, ["unit", "direction", "measure", "command"]);
 }
+
+/// One budget `id` over `values.len()` hourly commits, each commit's figure the value given,
+/// its limit `threshold` under `direction`.
+fn exact(id: &str, values: &[f64], direction: Direction, threshold: f64) -> Generated {
+    let mut scenario = Scenario::new(61, values.len());
+    let mut budget = BudgetScenario::new(id, values[0], 0.0);
+    budget.direction = direction;
+    budget.threshold = threshold;
+    scenario.budgets.push(budget);
+    let mut generated = scenario.generate();
+    for (run, value) in generated.runs.iter_mut().zip(values) {
+        set_value(&mut run.run.results.results[0], *value);
+    }
+    generated
+}
+
+fn real(index: usize) -> f64 {
+    f64::from(u32::try_from(index).unwrap())
+}
+
+/// At 100 with noise held to the floor (1), creeping up by 2.4 over commits 60 to 89, held
+/// there, up to 106 at 130 and down to `last` at 160.
+fn small_creep(last: f64) -> Generated {
+    let values: Vec<f64> = (0..200)
+        .map(|at| {
+            let jitter = if at % 2 == 0 { 0.3 } else { -0.3 };
+            let level = match at {
+                0..60 => 100.0,
+                60..90 => 100.0 + 2.4 * real(at - 60) / 30.0,
+                90..130 => 102.4,
+                130..160 => 106.0,
+                _ => last,
+            };
+            level + jitter
+        })
+        .collect();
+    exact("small-creep", &values, Direction::Max, 1000.0)
+}
+
+#[test]
+fn one_opened_by_a_gradual_move_under_min_noise_ratio_is_fixed_only_within_half_of_it() {
+    // 1.8 times noise above normal: within min_noise_ratio, but not within half of it.
+    let history = analysed(&small_creep(101.8));
+    let stretch = only(&history).newest().unwrap();
+    let opening = &stretch.changes[0];
+    assert_eq!(opening.change.kind, ChangeKind::Gradual);
+    assert!(opening.change.noise_ratio < 3.0, "{opening:?}");
+    let [regression] = &stretch.regressions[..] else {
+        panic!("{:?}", stretch.regressions);
+    };
+    assert_eq!(regression.state, RegressionState::Open);
+    assert!(regression.gradual);
+    // Its size is the gradual move's own, larger than from the normal level to now.
+    let baseline = stretch.steps.last().unwrap().mean - regression.normal.mean;
+    assert!(baseline < opening.change.amount, "{stretch:?}");
+    // The very same figure, carried over.
+    assert_eq!(regression.amount.to_bits(), opening.change.amount.to_bits());
+    assert_eq!(regression.percent, opening.change.percent);
+
+    // Within half of it, it is fixed.
+    let generated = small_creep(101.2);
+    let history = analysed(&generated);
+    let [regression] = regressions(&history) else {
+        panic!("{:?}", regressions(&history));
+    };
+    assert_eq!(regression.state, RegressionState::Fixed);
+    assert!(names(regression.closed_by.as_ref(), generated.commit(160)));
+}
+
+#[test]
+fn under_min_a_lowered_limit_accepts_only_with_the_baseline_at_or_above_it() {
+    for (threshold, accepted) in [(65.0, true), (75.0, false), (90.0, false)] {
+        let mut lower = budget(
+            "lower",
+            vec![
+                Event::Shift { at: 60, by: -6.0 },
+                Event::Limit { at: 120, threshold },
+            ],
+        );
+        lower.direction = Direction::Min;
+        lower.threshold = 80.0;
+        let generated = one(67, 200, lower);
+        let history = analysed(&generated);
+        let [regression] = regressions(&history) else {
+            panic!("{threshold}: {:?}", regressions(&history));
+        };
+        if accepted {
+            assert_eq!(regression.state, RegressionState::Accepted, "{threshold}");
+            assert!(names(regression.closed_by.as_ref(), generated.commit(120)));
+        } else {
+            assert_eq!(regression.state, RegressionState::Open, "{threshold}");
+        }
+    }
+}
+
+#[test]
+fn a_change_of_what_is_measured_names_everything_it_changed() {
+    for (events, changed) in [
+        (
+            vec![Event::Direction {
+                at: 130,
+                direction: Direction::Min,
+            }],
+            vec![Remeasure::Direction],
+        ),
+        (
+            vec![Event::Measure {
+                at: 130,
+                measure: onebudgetspec_core::Measure::Elapsed,
+            }],
+            vec![Remeasure::Measure],
+        ),
+        (
+            vec![
+                Event::Unit {
+                    at: 130,
+                    unit: "ms".into(),
+                    factor: 1000.0,
+                },
+                Event::Command {
+                    at: 130,
+                    command: vec!["node".into(), "measure-v2.js".into()],
+                },
+            ],
+            vec![Remeasure::Unit, Remeasure::Command],
+        ),
+    ] {
+        let generated = one(71, 200, budget("changed", events));
+        let history = analysed(&generated);
+        let after = only(&history).newest().unwrap();
+        let remeasured = after.remeasured.as_ref().unwrap();
+        assert_eq!(remeasured.changed, changed);
+        assert_eq!(remeasured.from.measure_unit, "s");
+        assert_eq!(remeasured.from.direction, Direction::Max);
+        assert_eq!(remeasured.at, generated.commit(130).committed_at);
+        assert!(remeasured.regression.is_none());
+    }
+}
+
+#[test]
+fn rows_with_the_same_ratio_rank_by_unit_then_id_then_file() {
+    let mut scenario = Scenario::new(73, 60);
+    let mut moved = budget("steady", Vec::new());
+    moved.file = "web/budgets.yaml".into();
+    scenario.budgets.push(moved);
+    scenario.budgets.push(budget("steady", Vec::new()));
+    scenario.budgets.push(budget("another", Vec::new()));
+    let generated = scenario.generate();
+    let history = analysed(&generated);
+    let window = week(&generated);
+    let mut rows = overview(&history, "b-repo", &window).rows;
+    rows.extend(overview(&history, "a-repo", &window).rows);
+    rank(&mut rows);
+    let order: Vec<(&str, &str, &str)> = rows
+        .iter()
+        .map(|row| (row.unit.as_str(), row.id.as_str(), row.file.as_str()))
+        .collect();
+    assert_eq!(
+        order,
+        vec![
+            ("a-repo", "another", "budgets.yaml"),
+            ("a-repo", "steady", "budgets.yaml"),
+            ("a-repo", "steady", "web/budgets.yaml"),
+            ("b-repo", "another", "budgets.yaml"),
+            ("b-repo", "steady", "budgets.yaml"),
+            ("b-repo", "steady", "web/budgets.yaml"),
+        ]
+    );
+}
+
+#[test]
+fn a_row_shows_the_latest_result_its_window_holds_else_the_latest_before_else_the_latest() {
+    let generated = one(
+        79,
+        200,
+        budget("timed", vec![Event::Shift { at: 100, by: 8.0 }]),
+    );
+    let history = analysed(&generated);
+    let points = &only(&history).newest().unwrap().points;
+    let at = |commit: usize| points[commit].at();
+    let shown = |window: Window| row(&history, UNIT, "budgets.yaml", "timed", &window).unwrap();
+
+    // A window in the past shows the latest result inside it, and the step it belongs to.
+    let past = shown(Window::new(at(40), at(80)));
+    assert_eq!(past.measured_at, Some(at(80)));
+    assert_eq!(past.current, points[80].value());
+    // Between two results, the latest before its end.
+    let between = shown(Window::new(
+        at(80) + Duration::minutes(1),
+        at(81) - Duration::minutes(1),
+    ));
+    assert_eq!(between.measured_at, Some(at(80)));
+    assert!(between.trend.is_empty());
+    // The window never hides the regression open since commit 100.
+    assert_eq!(between.state, BudgetState::Worse);
+    assert_eq!(
+        between.change.unwrap().began_at,
+        generated.commit(100).committed_at
+    );
+    // Before every result, the latest of all.
+    let before = shown(Window::new(
+        at(0) - Duration::days(3),
+        at(0) - Duration::days(2),
+    ));
+    assert_eq!(before.measured_at, Some(at(199)));
+
+    // The newest step is the baseline and the one before it is given; one step has none.
+    let now = shown(week(&generated));
+    let stretch = only(&history).newest().unwrap();
+    assert_eq!(now.baseline.as_ref(), stretch.steps.last());
+    assert_eq!(now.previous.as_ref(), stretch.steps.first());
+    let steady = one(79, 200, budget("timed", Vec::new()));
+    let steady_history = analysed(&steady);
+    let steady_row = row(
+        &steady_history,
+        UNIT,
+        "budgets.yaml",
+        "timed",
+        &week(&steady),
+    )
+    .unwrap();
+    assert!(steady_row.baseline.is_some() && steady_row.previous.is_none());
+}
+
+#[test]
+fn a_row_carries_its_links_samples_and_a_trend_of_at_most_60_points_inside_its_window() {
+    let mut linked = budget("linked", vec![Event::Shift { at: 100, by: 8.0 }]);
+    linked.link = true;
+    linked.samples = 3;
+    let mut generated = one(83, 200, linked);
+    let dashboard =
+        onebudgetspec_core::measured::Link::new("https://example.test/dashboard", "dashboard")
+            .unwrap();
+    for run in &mut generated.runs {
+        let mut extras = onebudgetspec_core::measured::BudgetExtras::default();
+        extras.link = Some(dashboard.clone());
+        run.set_budget_extras("budgets.yaml", "linked", extras);
+    }
+    let history = analysed(&generated);
+    let stretch = only(&history).newest().unwrap();
+    let newest = stretch.points.last().unwrap();
+    let window = week(&generated);
+    let shown = row(&history, UNIT, "budgets.yaml", "linked", &window).unwrap();
+    assert_eq!(shown.link.as_ref(), Some(&dashboard));
+    assert_eq!(shown.result_link.as_ref(), newest.link.as_ref());
+    assert!(
+        shown
+            .result_link
+            .as_ref()
+            .unwrap()
+            .url()
+            .contains(&newest.commit.sha)
+    );
+    let samples = shown.samples.unwrap();
+    assert_eq!(samples.count, 3);
+    assert!(samples.low <= samples.high);
+    assert_eq!(Some(samples), newest.samples);
+
+    // 168 results inside the week, spread over 60 points, its first and newest kept.
+    let inside: Vec<_> = stretch
+        .points
+        .iter()
+        .filter(|point| window.contains(point.at()))
+        .collect();
+    assert!(inside.len() > 60);
+    assert_eq!(shown.trend.len(), 60);
+    assert_eq!(shown.trend[0].at, inside[0].at());
+    assert_eq!(shown.trend[59].at, newest.at());
+    for point in &shown.trend {
+        let held = stretch
+            .points
+            .iter()
+            .find(|held| held.at() == point.at)
+            .unwrap();
+        assert_eq!(Some(point.value), held.value());
+        assert_eq!(point.step, held.step);
+    }
+    assert!(shown.trend.windows(2).all(|pair| pair[0].at < pair[1].at));
+    assert_eq!(shown.trend[59].step, Some(1));
+    // A day holds fewer than 60: all of them.
+    let day = row(
+        &history,
+        UNIT,
+        "budgets.yaml",
+        "linked",
+        &Window::days(window.until, 1),
+    )
+    .unwrap();
+    assert_eq!(day.trend.len(), 24);
+}
+
+#[test]
+fn a_result_whose_difference_from_its_baseline_is_not_finite_has_no_position() {
+    // Two finite levels a finite distance apart, the newer the baseline; a window over the
+    // older one shows its result at commit 20, further from the baseline than the largest
+    // finite number.
+    let values: Vec<f64> = (0..80)
+        .map(|at| {
+            let jitter = if at % 2 == 0 { 1e305 } else { -1e305 };
+            match at {
+                20 => -0.95e308,
+                0..40 => -0.85e308 + jitter,
+                _ => 0.85e308 + jitter,
+            }
+        })
+        .collect();
+    let generated = exact("far", &values, Direction::Max, 1e300);
+    let history = analysed(&generated);
+    let at = only(&history).newest().unwrap().points[20].at();
+    let window = Window::new(at - Duration::minutes(1), at + Duration::minutes(1));
+    let shown = row(&history, UNIT, "budgets.yaml", "far", &window).unwrap();
+    assert_eq!(
+        shown.baseline.as_ref().map(|step| step.mean > 0.0),
+        Some(true),
+        "{shown:?}"
+    );
+    assert_eq!(shown.current, Some(-0.95e308));
+    assert!(shown.position.is_none(), "{shown:?}");
+    // The other results of the older level have a position.
+    let other = only(&history).newest().unwrap().points[21].at();
+    let window = Window::new(other - Duration::minutes(1), other + Duration::minutes(1));
+    let shown = row(&history, UNIT, "budgets.yaml", "far", &window).unwrap();
+    assert!(
+        shown.position.is_some_and(|position| position < 0.0),
+        "{shown:?}"
+    );
+}
+
+#[test]
+fn of_two_changes_of_equal_size_inside_the_window_the_newest_is_shown() {
+    // Under `min` each doubling is better; both are 100 times the floor of the level left.
+    let values: Vec<f64> = (0..120)
+        .map(|at| match at {
+            0..40 => 128.0,
+            40..80 => 256.0,
+            _ => 512.0,
+        })
+        .collect();
+    let generated = exact("doubling", &values, Direction::Min, 1.0);
+    let history = analysed(&generated);
+    let stretch = only(&history).newest().unwrap();
+    let [first, second] = &stretch.changes[..] else {
+        panic!("{:?}", stretch.changes);
+    };
+    assert_eq!(
+        first.change.noise_ratio.to_bits(),
+        second.change.noise_ratio.to_bits()
+    );
+    let window = Window::ending(newest_time(&generated) + Duration::hours(1));
+    let shown = row(&history, UNIT, "budgets.yaml", "doubling", &window).unwrap();
+    assert_eq!(shown.state, BudgetState::Better);
+    assert_eq!(shown.change.as_ref(), Some(&second.change));
+    assert!(names(shown.suspects.as_ref(), generated.commit(80)));
+}
