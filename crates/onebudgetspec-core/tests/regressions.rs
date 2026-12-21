@@ -55,7 +55,6 @@ fn names(suspects: Option<&onebudgetspec_core::history::Suspects>, commit: &Comm
     suspects.is_some_and(|suspects| shas(&suspects.commits).contains(&commit.sha.as_str()))
 }
 
-/// The time of the newest commit of `generated`.
 fn newest_time(generated: &Generated) -> DateTime<Utc> {
     generated.base.commits[0].committed_at
 }
@@ -1358,7 +1357,7 @@ fn a_stretch_spans_its_commits_times_or_for_a_budget_commits_do_not_cause_its_me
 }
 
 #[test]
-fn a_budget_only_the_current_run_holds_is_judged_and_has_no_row() {
+fn a_budget_only_the_current_run_holds_is_unjudged_and_has_no_row() {
     let mut scenario = Scenario::new(101, 120);
     scenario.budgets.push(budget("held", Vec::new()));
     scenario.budgets.push(budget("added", Vec::new()));
