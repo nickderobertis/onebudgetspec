@@ -61,7 +61,15 @@ export type {
   UnavailableBudget,
 } from "./generated/budget-run.ts";
 export type { ComparisonInput } from "./generated/comparison-input.ts";
-export type { ComparisonReport, ComparisonRow } from "./generated/comparison-report.ts";
+export type {
+  ComparisonAnalysis,
+  ComparisonReport,
+  ComparisonRow,
+  JudgedBudget,
+  Regression,
+  RemovedBudget,
+  Step,
+} from "./generated/comparison-report.ts";
 export type { DeliveryResult } from "./generated/delivery-result.ts";
 export type { HistoricalFlag, PublishRequest } from "./generated/publish-request.ts";
 export type { HistoryEntry, ReportHistory } from "./generated/report-history.ts";

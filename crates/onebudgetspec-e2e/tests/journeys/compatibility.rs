@@ -6,7 +6,8 @@
 //! built, taken apart and matched; real saved comparisons compared and rendered; a saved
 //! history validated; a check measured through 0.3.0's `report` and saved. Against this tree,
 //! a budgets file, a saved report and a saved run carrying every addition load into 0.3.0's
-//! types with the same values as the ones without, which 0.3.0 itself refuses.
+//! types with the same values as the ones without, which 0.3.0 itself refuses, and a saved
+//! comparison carrying its judgement compares through 0.3.0's calls as one without it.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -85,6 +86,28 @@ fn saved_comparisons_compare_and_render_the_same_against_both() {
         assert!(answer.starts_with("exit "), "{name}: {answer}");
         assert!(answer.contains("## Budget report"), "{name}: {answer}");
     }
+}
+
+#[test]
+fn a_saved_judgement_compares_through_0_3_0s_calls_as_an_input_without_one() {
+    let fixture = Fixture::new();
+    let judged: Value =
+        serde_json::from_slice(&fs::read(fixtures().join("history-comparison.json")).unwrap())
+            .unwrap();
+    let mut plain = judged.clone();
+    plain.as_object_mut().unwrap().remove("analysis");
+    let judged = fixture.write("judged.json", &judged.to_string());
+    let plain = fixture.write("plain.json", &plain.to_string());
+    // Its runs carry this release's additions too, which only this tree reads.
+    let (status, answer, stderr) = program("tree", &["compare", plain.to_str().unwrap()]);
+    assert_eq!(status, 0, "{stderr}");
+    assert!(answer.contains("## Budget report"), "{answer}");
+    let (status, from_judged, stderr) = program("tree", &["compare", judged.to_str().unwrap()]);
+    assert_eq!(status, 0, "{stderr}");
+    assert_eq!(from_judged, answer);
+    let (status, _, stderr) = program("released", &["compare", judged.to_str().unwrap()]);
+    assert_eq!(status, 1, "0.3.0 read a saved judgement");
+    assert!(stderr.contains("unknown field"), "{stderr}");
 }
 
 #[test]

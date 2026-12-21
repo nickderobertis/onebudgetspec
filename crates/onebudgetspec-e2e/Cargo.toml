@@ -16,6 +16,8 @@ tempfile.workspace = true
 
 [dev-dependencies]
 jsonschema.workspace = true
+# The comparison journeys build their base histories with the seeded generator.
+onebudgetspec-core = { workspace = true, features = ["testing"] }
 regex.workspace = true
 serde-saphyr.workspace = true
 

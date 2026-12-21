@@ -8,7 +8,7 @@ Real saved comparison inputs, read by `tests/journeys/report_layout.rs`.
 - `onepipeline-ui-686-flagged-error.json` is a copy of the second with two budgets added:
   `onepipeline-ui-budget-render-seconds`, a twin of the budget-report command's budget in the
   current run and every baseline run, whose current value is set 2.5 SD above its baseline
-  mean so that it is flagged, and `onepipeline-ui-docs-build-seconds`, an enforced budget
+  mean, which 0.2.0 flagged and the expected range of its ten base commits holds, and `onepipeline-ui-docs-build-seconds`, an enforced budget
   whose current result is an `error` and which no baseline run catalogs.
 
 Each was downloaded with `gh run download <run> -R nickderobertis/onepipeline-ui -n

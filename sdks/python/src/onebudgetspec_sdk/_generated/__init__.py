@@ -1,7 +1,7 @@
 """Models generated from `onebudgetspec schema`; see sdks/python/generate.py."""
 
 #: The version of the schema bundle these models were generated from.
-SCHEMA_BUNDLE_VERSION = 7
+SCHEMA_BUNDLE_VERSION = 8
 
 #: Every root the schema bundle carries, which the client requires of one.
 BUNDLE_ROOTS = (
@@ -13,6 +13,7 @@ BUNDLE_ROOTS = (
     "config-show",
     "delivery-result",
     "figures",
+    "history-change",
     "history-pack",
     "list-report",
     "publish-request",

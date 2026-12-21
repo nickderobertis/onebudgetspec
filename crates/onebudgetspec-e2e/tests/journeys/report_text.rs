@@ -2,8 +2,10 @@
 //! next lines name each failing enforced budget, with everything that does not fail the
 //! check under a heading saying so, decided exactly as the exit status is.
 
-use onebudgetspec_core::comparison::{ComparisonInput, ComparisonReport, compare_json};
-use onebudgetspec_core::{Verdict, judge, render_markdown};
+use onebudgetspec_core::comparison::{ComparisonInput, ComparisonReport};
+use onebudgetspec_core::config::Analysis;
+use onebudgetspec_core::measured::{compare_json, render_markdown};
+use onebudgetspec_core::{Verdict, judge};
 use serde_json::Value;
 
 use crate::common::{Fixture, Run};
@@ -95,24 +97,20 @@ fn the_observed_failure_reads_verdict_first_with_everything_informational_set_ap
             "    example-lint-seconds: measurement failed: cannot run hyperfine: No such file or directory (os error 2)"
         ]
     );
-    // The twenty flags: each its value against the base mean and SD, in its unit.
-    let flags = group(text, "  Moved against the base by at least one SD (20):");
-    assert_eq!(flags.len(), 20, "{text}");
-    for flag in &flags {
-        assert!(flag.contains(" against base mean "), "{flag}");
-        assert!(flag.contains(", SD "), "{flag}");
-        assert!(!flag.contains('!'), "{flag}");
-    }
+    // One SD from the 20-commit mean flagged twenty of these; the expected range of their
+    // history holds all but one. That one states the range it was judged against, its move
+    // from it, and the 20-commit figures labelled with the commits they cover.
+    let flags = group(text, "  Outside the expected range (1):");
     assert_eq!(
-        flags[0],
-        "    example-cache-misses: 1 misses against base mean 0.05 misses, SD 0.22 misses: \
-         +0.95 misses, +4.25 SD"
+        flags,
+        [
+            "    example-cache-misses: 1 misses; expected -0.73 to 0.83 misses, from 20 commits · \
+          +0.95 misses (+1900%), 4.2σ; vs last 20 commits: mean 0.05 misses, SD 0.22 misses, \
+          +4.25 SD, +1,900%"
+        ],
+        "{text}"
     );
-    assert!(
-        flags[1].starts_with("    example-step-01-seconds: 12.3 seconds against base mean"),
-        "{}",
-        flags[1]
-    );
+    assert!(!text.contains("Moved against the base"), "{text}");
     // Every group above sits after the heading saying none of it fails the check.
     let first_informational = lines
         .iter()
@@ -149,7 +147,7 @@ fn markdown_and_json_print_what_they_printed_and_text_exits_as_json_does() {
     let (failing, _) = report(&fixture, &input);
     failing.expect_status(1);
     let saved = std::fs::read(fixture.path().join("input.json")).unwrap();
-    let expected = compare_json(&saved).unwrap();
+    let expected = compare_json(&saved, &Analysis::default()).unwrap();
     let markdown = fixture.run(["report", "--input", "input.json", "--output", "markdown"]);
     assert_eq!(markdown.expect_status(1).stdout, render_markdown(&expected));
     let json = fixture.run(["report", "--input", "input.json", "--json"]);
@@ -157,6 +155,7 @@ fn markdown_and_json_print_what_they_printed_and_text_exits_as_json_does() {
     // figure may differ in its last bit: every row is compared by what decides the report.
     let printed: ComparisonReport = serde_json::from_str(&json.expect_status(1).stdout)
         .expect("--json prints a ComparisonReport");
+    let expected = &expected.report;
     let decided = |report: &ComparisonReport| {
         report
             .rows
@@ -172,7 +171,7 @@ fn markdown_and_json_print_what_they_printed_and_text_exits_as_json_does() {
             })
             .collect::<Vec<_>>()
     };
-    assert_eq!(decided(&printed), decided(&expected));
+    assert_eq!(decided(&printed), decided(expected));
     assert_eq!(printed.diagnostics, expected.diagnostics);
     assert_eq!(printed.current.head_sha, expected.current.head_sha);
 

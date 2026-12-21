@@ -328,11 +328,31 @@ text). Its first line says whether the check failed or passed, by the same rule 
 status: a budget carrying a label in the saved `enforcement_exclude_labels` is report-only
 and never fails it. The next lines name each enforced budget failing it, with its value
 against its limit or its measurement error. Under a heading saying none of them fails the
-check come the report-only failures, the budgets that moved against the base by at least
-one SD (each its current value against the base mean and SD, then the move in its unit and
-in SDs, and in percent only where the mean is further than one SD from zero), the budgets
-not measured this run, and the baseline notes of measured budgets, such as baseline samples
-missing. The run and the diagnostics close it.
+check come the report-only failures, the flagged budgets, the budgets not measured this run,
+and the baseline notes of measured budgets, such as baseline samples missing; then those a
+loosened limit accepted, those measured differently from the base or with no expected range,
+the regressions open on the base, and the results that state their own time or a link. The
+run, with when it measured, and the diagnostics close it.
+
+A row is *flagged* when its result is adverse and outside the expected range of its budget's
+newest baseline step, judged by the whole saved history and the [settings](#settings), as
+the history judges every new result: not one standard deviation from the last 20 commits.
+Each flag states the range it was judged against, in the budget's unit, and how many commits
+it came from, and its change from that step as its amount, its relative change (to one
+decimal under 1%) and its size in standard deviations, written with σ. The mean, percentage
+and deviation of the last commits beside it are labelled with how many commits they cover. A
+result its own change's loosened limit takes in, one measured differently from the base, and
+a budget whose figure commits do not cause (`commit_related: false`) are never flagged.
+Verdicts and the exit status never depend on a flag.
+
+A comparison input saved by `MeasuredInput::from_history` carries its judgement in
+`analysis`: the settings in force and, for each budget, the step it was judged against, the
+limits a loosening accepted it under, what it measures differently, and its regression,
+whole; and the budgets the change no longer declares while they were worse. A replay shows
+that judgement and never judges again: where the settings in force differ, the report says
+so and names the ones it was made with. An input saved without regression details, as every
+earlier release wrote, is judged where it is replayed from the runs it holds, and the report
+says once that those details were not saved.
 
 ```text
 Budget check failed: 1 of 3 enforced budgets fails it.
@@ -343,25 +363,27 @@ Budget check failed: 1 of 3 enforced budgets fails it.
 Report-only and informational; none of these fails the check:
   Report-only failures (1):
     example-lint-seconds: measurement failed: cannot run hyperfine: No such file or directory (os error 2)
-  Moved against the base by at least one SD (20):
-    example-cache-misses: 1 misses against base mean 0.05 misses, SD 0.22 misses: +0.95 misses, +4.25 SD
-    example-step-01-seconds: 12.3 seconds against base mean 11.1 seconds, SD 0.74 seconds: +1.18 seconds, +1.59 SD, +10.6%
-    ...
+  Outside the expected range (1):
+    example-cache-misses: 1 misses; expected -0.73 to 0.83 misses, from 20 commits · +0.95 misses (+1900%), 4.2σ; vs last 20 commits: mean 0.05 misses, SD 0.22 misses, +4.25 SD, +1,900%
   Baseline notes (2):
     example-coverage-percent: 84.2 percent, min 80 percent, 4.20 percent above; baseline note: coverage input coverage/lcov.info missing (2 of 20 baseline samples)
     ...
 
-Run: example/widgets head ccccccc, run run-200 attempt 1, https://ci.example.test/example/widgets/runs/200
+Run: example/widgets head ccccccc, run run-200 attempt 1, measured 2026-11-30 12:00 UTC, https://ci.example.test/example/widgets/runs/200
 Diagnostics:
   baseline: 20 base commits, 01bbbbb … 20bbbbb
+  Regression details were not saved with this comparison, so what it shows of them may be incomplete.
 ```
 
 `onebudgetspec report --input FILE --output markdown` renders a saved comparison for a
 narrow screen, as the pull-request comment. A summary line comes first: how many rows need attention, how many are
-within budget and how many were not measured, then the head and the run. Below it are
-three sections. *Needs attention* is open and holds every `over` row, every `error` on an
-enforced budget and every flagged row, with a Reason such as `Over limit`, `Error` or
-`Flagged +2.5 SD`. *Within budget* is collapsed. *Details* is collapsed too, and holds the
+within budget and how many were not measured, then the head, the run and when it measured.
+Below it are three sections. *Needs attention* is open and holds every `over` row, every
+`error` on an enforced budget and every flagged row, with a Reason such as `Over limit`,
+`Error` or `Outside expected range`; each row shows its own time and link where it has them,
+and each flagged one its expected range, move and σ. *Within budget* is collapsed. The
+regressions open on the base follow, as `worse since abc1234, by +2.1 s (+18%), 4.4σ`, with
+those a change of measurement or a removed budget ends. *Details* is collapsed too, and holds the
 rows that were not measured, why figures are missing, each row's note and every
 diagnostic. No row carries a pass or fail mark; the section it sits in says which. A
 standing comment adds a collapsed *Flags on earlier heads* section after Details.
@@ -619,9 +641,9 @@ from it.
 | --- | --- | --- | --- |
 | Package | `onebudgetspec-core` (crates.io) | `onebudgetspec-sdk` (PyPI), imported as `onebudgetspec_sdk` | `@onebudgetspec/sdk` (npm) |
 | Install | `cargo add onebudgetspec-core` | `pip install onebudgetspec-sdk`, which installs `onebudgetspec-cli` at the same version | `npm install @onebudgetspec/sdk`, which installs its optional dependency `@onebudgetspec/cli` at the same version |
-| Calls | `load(paths, recursive)`, then `.select(&Selection)` and `.check()` or `.list_report()`, or `.all().list_report()` to validate; `Subjects::from_json(bytes)`, then `check_subjects(&subjects, &Selection, recursive) -> SubjectsReport`; `.check_with(CommandOutput)` and `check_subjects_with(..., CommandOutput)` to capture commands' output as the CLI does, returning the tails kept beside the report (`.check()` and `check_subjects` stream it); `.check_measured(CommandOutput)` and `.list_measured()`, which keep what results and budgets carry beyond today's types (`onebudgetspec_core::measured`: `MeasuredReport`, `MeasuredList`, `MeasuredRun`), and `.record_measured(&[Figure])`; `config::resolve(&Sources)`; `compare`, `render_text` and `render_markdown` over saved comparisons; `schema_bundle()`; `report(value, detail)` and `Report` | `check(paths=None, ids=None, labels=None, exclude_labels=None, recursive=False, cwd=None) -> CheckReport`, `check_subjects(subjects, ids=None, labels=None, exclude_labels=None, recursive=False, over_only=False, cwd=None) -> SubjectsReport`, `validate(paths=None, recursive=False, cwd=None) -> ListReport`, `list_budgets(...)` with `check`'s arguments `-> ListReport`, `record(figures, paths=None, recursive=False, cwd=None, *, save_results=None) -> CheckReport`, `config_show(cwd=None) -> ConfigShow`, `schema() -> dict`, each also taking `config=` and `set=` (a mapping of dotted paths to values), and `check` `save_results=`; `report(value, detail=None, *, samples=None, measured_at=None, link=None) -> bool`, which runs no binary | `check({paths, ids, labels, excludeLabels, recursive, cwd})`, `checkSubjects({subjects, ids, labels, excludeLabels, recursive, overOnly, cwd})`, `validate({paths, recursive, cwd})`, `listBudgets({paths, ids, labels, excludeLabels, recursive, cwd})`, `record({figures, paths, recursive, cwd, saveResults})`, `configShow({cwd})`, `schema()`, each a promise of the generated type and each also taking `config` and `set`, and `check` `saveResults`; `report(value, detail, {samples, measuredAt, link})`, synchronous, which runs no binary |
+| Calls | `load(paths, recursive)`, then `.select(&Selection)` and `.check()` or `.list_report()`, or `.all().list_report()` to validate; `Subjects::from_json(bytes)`, then `check_subjects(&subjects, &Selection, recursive) -> SubjectsReport`; `.check_with(CommandOutput)` and `check_subjects_with(..., CommandOutput)` to capture commands' output as the CLI does, returning the tails kept beside the report (`.check()` and `check_subjects` stream it); `.check_measured(CommandOutput)` and `.list_measured()`, which keep what results and budgets carry beyond today's types (`onebudgetspec_core::measured`: `MeasuredReport`, `MeasuredList`, `MeasuredRun`), and `.record_measured(&[Figure])`; `config::resolve(&Sources)`; `compare`, `render_text` and `render_markdown` over saved comparisons, flagging one SD from the last 20 commits as 0.3.0 did, and `measured::compare`, `measured::render_markdown` and `measured::render_text`, which flag by the history's expected range as the command line does, over a `MeasuredInput` saved by `MeasuredInput::from_history`; `history::change`, one change's `history-change` document; `schema_bundle()`; `report(value, detail)` and `Report` | `check(paths=None, ids=None, labels=None, exclude_labels=None, recursive=False, cwd=None) -> CheckReport`, `check_subjects(subjects, ids=None, labels=None, exclude_labels=None, recursive=False, over_only=False, cwd=None) -> SubjectsReport`, `validate(paths=None, recursive=False, cwd=None) -> ListReport`, `list_budgets(...)` with `check`'s arguments `-> ListReport`, `record(figures, paths=None, recursive=False, cwd=None, *, save_results=None) -> CheckReport`, `config_show(cwd=None) -> ConfigShow`, `schema() -> dict`, each also taking `config=` and `set=` (a mapping of dotted paths to values), and `check` `save_results=`; `report(value, detail=None, *, samples=None, measured_at=None, link=None) -> bool`, which runs no binary | `check({paths, ids, labels, excludeLabels, recursive, cwd})`, `checkSubjects({subjects, ids, labels, excludeLabels, recursive, overOnly, cwd})`, `validate({paths, recursive, cwd})`, `listBudgets({paths, ids, labels, excludeLabels, recursive, cwd})`, `record({figures, paths, recursive, cwd, saveResults})`, `configShow({cwd})`, `schema()`, each a promise of the generated type and each also taking `config` and `set`, and `check` `saveResults`; `report(value, detail, {samples, measuredAt, link})`, synchronous, which runs no binary |
 | Binary | none: it measures in process | the `binary=` argument, then `ONEBUDGETSPEC_BIN`, then the `onebudgetspec` the `onebudgetspec-cli` wheel installed (`Scripts\onebudgetspec.exe` on Windows), then `onebudgetspec` on `PATH` (`onebudgetspec.exe` on Windows) | the `binary` option, then `ONEBUDGETSPEC_BIN`, then the launcher of the resolved `@onebudgetspec/cli` package |
-| Tests and journeys it owes | `crates/onebudgetspec-core/tests/api.rs`, `crates/onebudgetspec-core/tests/schema.rs`, `crates/onebudgetspec-core/tests/subjects.rs` (`check_subjects`), `crates/onebudgetspec-core/tests/render_text.rs` (`render_text`), `crates/onebudgetspec-core/tests/measured.rs` and `crates/onebudgetspec-core/tests/config.rs`, and every CLI journey and conformance case, which drive it through the binary; `crates/onebudgetspec-e2e/tests/journeys/rust_report.rs` (`report`), `sample_reporting.rs` (`Report`), `record.rs` (`record_measured`), `configuration.rs` (`config::resolve`) and `compatibility.rs` (a 0.3.0 program built against this tree) | `sdks/python/tests/test_conformance.py` (every conformance case through `check`, `list_budgets` and `validate`), `sdks/python/tests/test_binary.py` (resolution order and refusals), `sdks/python/tests/test_generate.py` (the model generator), `sdks/python/tests/test_report.py` (`report`), `sdks/python/tests/test_subjects.py` (`check_subjects`), `sdks/python/tests/test_record.py` (`record`), `sdks/python/tests/test_config.py` (`config_show`), and the packaging journey `crates/onebudgetspec-packaging-e2e/tests/packaging/sdk_python.rs` | `sdks/typescript/tests/conformance.test.ts`, `sdks/typescript/tests/binary.test.ts`, `sdks/typescript/tests/errors.test.ts`, `sdks/typescript/tests/generator.test.ts`, `sdks/typescript/tests/report.test.ts`, `sdks/typescript/tests/subjects.test.ts`, `sdks/typescript/tests/record.test.ts` and `sdks/typescript/tests/config.test.ts` (the same concerns), and the packaging journey `crates/onebudgetspec-packaging-e2e/tests/packaging/sdk_typescript.rs` |
+| Tests and journeys it owes | `crates/onebudgetspec-core/tests/api.rs`, `crates/onebudgetspec-core/tests/schema.rs`, `crates/onebudgetspec-core/tests/subjects.rs` (`check_subjects`), `crates/onebudgetspec-core/tests/render_text.rs` (`render_text`), `crates/onebudgetspec-core/tests/measured.rs`, `crates/onebudgetspec-core/tests/config.rs`, `crates/onebudgetspec-core/tests/history_change.rs` (`history::change`) and `crates/onebudgetspec-core/tests/measured_comparison.rs` (`measured::compare`), and every CLI journey and conformance case, which drive it through the binary; `crates/onebudgetspec-e2e/tests/journeys/rust_report.rs` (`report`), `sample_reporting.rs` (`Report`), `record.rs` (`record_measured`), `configuration.rs` (`config::resolve`), `comparison.rs` (`measured::compare`, `MeasuredInput::from_history` and `history::change`) and `compatibility.rs` (a 0.3.0 program built against this tree) | `sdks/python/tests/test_conformance.py` (every conformance case through `check`, `list_budgets` and `validate`), `sdks/python/tests/test_binary.py` (resolution order and refusals), `sdks/python/tests/test_generate.py` (the model generator), `sdks/python/tests/test_report.py` (`report`), `sdks/python/tests/test_subjects.py` (`check_subjects`), `sdks/python/tests/test_record.py` (`record`), `sdks/python/tests/test_config.py` (`config_show`), `sdks/python/tests/test_comparison.py` (`compare` and `render_markdown` over saved comparisons), and the packaging journey `crates/onebudgetspec-packaging-e2e/tests/packaging/sdk_python.rs` | `sdks/typescript/tests/conformance.test.ts`, `sdks/typescript/tests/binary.test.ts`, `sdks/typescript/tests/errors.test.ts`, `sdks/typescript/tests/generator.test.ts`, `sdks/typescript/tests/report.test.ts`, `sdks/typescript/tests/subjects.test.ts`, `sdks/typescript/tests/record.test.ts`, `sdks/typescript/tests/config.test.ts` and `sdks/typescript/tests/comparison.test.ts` (the same concerns), and the packaging journey `crates/onebudgetspec-packaging-e2e/tests/packaging/sdk_typescript.rs` |
 
 In Python and TypeScript, exit statuses `0`, `1` and `3` return the report, since the
 verdicts are in it; status `2` (an invalid invocation or budgets file) raises

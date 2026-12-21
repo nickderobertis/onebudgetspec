@@ -3,9 +3,13 @@ use crate::{CheckReport, Direction, ListedBudget, Verdict};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+mod judged;
 mod markdown;
 mod text;
+pub(crate) use judged::Judgements;
+pub(crate) use markdown::render as render_judged_markdown;
 pub use markdown::render_markdown;
+pub(crate) use text::render as render_judged_text;
 pub use text::render_text;
 
 // llmlint: ignore-block[invalid_states_unrepresentable] These are the fixed serde wire structs shared with installed consumers; changing String, Option or bool fields to domain newtypes or outcome enums would change that agreed Rust API and schema. validate_run/compare_json and validate_history validate saved observations at entry; validate_request and validated_report_history guard delivery inputs. Arithmetic and rendering preserve the ordinary report rather than replacing its types.
@@ -73,7 +77,9 @@ pub struct ResultNote {
 }
 
 /// The saved `ComparisonInput` wire contract.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+// Its `Deserialize` (below) reads an input carrying this release's additions and leaves them
+// out; `measured::MeasuredInput` keeps them.
+#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ComparisonInput {
     /// Always `1`.
@@ -127,7 +133,9 @@ pub struct ComparisonRow {
 }
 
 /// The saved `ComparisonReport` wire contract.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+// Its `Deserialize` (below) reads a report carrying this release's additions and leaves them
+// out; `measured::MeasuredComparison` keeps them.
+#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ComparisonReport {
     /// Always `1`.
@@ -139,6 +147,18 @@ pub struct ComparisonReport {
     pub rows: Vec<ComparisonRow>,
     /// Rejected baseline entries, saved provenance and delivery diagnostics.
     pub diagnostics: Vec<String>,
+}
+
+impl<'de> Deserialize<'de> for ComparisonInput {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        crate::measured::todays_input(deserializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for ComparisonReport {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        crate::measured::todays_report(deserializer)
+    }
 }
 
 /// The saved `RollingHistory` wire contract.
@@ -160,6 +180,12 @@ pub struct RollingHistory {
 // llmlint: ignore-end[invalid_states_unrepresentable]
 
 /// Compare saved observations without executing a measurement.
+///
+/// Its `flag` is 0.3.0's: an adverse move of at least one standard deviation from the mean
+/// of at most 20 base commits, or any adverse change of a constant one. The `report`
+/// command and both SDKs flag by the history's expected range instead, as
+/// [`crate::measured::compare`] does from this function's verdicts, order and figures; a
+/// Rust caller wanting the flag they show calls that.
 #[must_use]
 pub fn compare(input: &ComparisonInput) -> ComparisonReport {
     let mut report = ComparisonReport {
@@ -658,6 +684,9 @@ pub fn compare_json(bytes: &[u8]) -> Result<ComparisonReport, String> {
         schema_version: u32,
         current: BudgetRun,
         baseline: Vec<serde_json::Value>,
+        // The judgement this release saves beside it, which this comparison leaves out.
+        #[serde(default, rename = "analysis")]
+        _analysis: Option<serde::de::IgnoredAny>,
     }
     let saved: SavedInput = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
     if saved.schema_version != 1 {

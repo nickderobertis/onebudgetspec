@@ -46,12 +46,15 @@ reports, and `check --subjects`'s subjects document and answer (`subjects.rs`, t
 `CheckReport` unchanged, which `tests/schema.rs` reconciles), `record`'s `figures`,
 `config show`'s `config-show` and the compact saved history `history-pack`
 (`history/pack.rs`, results and carried steps as arrays whose schemas `tests/pack.rs` holds
-written files to); `onebudgetspec schema` emits them. 0.3.0's public structs and
+written files to) and one change's `history-change` (`history/change.rs`, its rows the
+history's `BudgetRow`s); `onebudgetspec schema` emits them. 0.3.0's public structs and
 enums are frozen (`compatibility.rs` builds a 0.3.0 program against this tree): what a
 result, budget or run adds lives in `measured.rs`'s `#[non_exhaustive]` types, whose one
 wire struct per document (`measured/wire.rs`) writes today's bytes when nothing is added and
 lets today's types read a document that carries additions; the `budgets-file`,
-`check-report`, `list-report` and `budget-run` roots are emitted from it, and
+`check-report`, `list-report` and `budget-run` roots are emitted from it, and the
+`comparison-input` and `comparison-report` roots from `measured/comparison.rs`'s, whose
+optional `analysis` is the saved judgement a replay writes back byte for byte, and
 `tests/schema.rs` holds each, less its optional additions, to today's type's schema. Never hand-write a copy: generate it or
 reconcile it with a test. A schema change bumps `SCHEMA_BUNDLE_VERSION` and re-records
 `schema.golden` in the same change. Other repositories build against this contract, so
@@ -76,6 +79,10 @@ regenerates them, and each generator's `--check` runs under its project's `lint`
   `check_subjects_with`), `list_report`, `schema_bundle`, `report`, `compare`, `render_markdown`,
   `render_text` and `merge_standing_report`, in process; beside them `check_measured`,
   `list_measured`, `record_measured` and `Report` (`measured`), `config::resolve`, and
+  `measured::compare`, `render_markdown` and `render_text` (the report's flag by the
+  history's expected range, over a `MeasuredInput` that `from_history` saves with its
+  judgement), `config::resolve_for_result`, `history::change` (one change's result judged
+  before it lands and followed after), and
   `history::analyse` (steps, shifts, gradual moves, suspects and regressions followed to
   their end over saved runs, no I/O) with `history::overview` and `row` (each budget's one
   row and state over a window, ranked, with totals) and `history::pack_append` (the compact
@@ -87,11 +94,12 @@ regenerates them, and each generator's `--check` runs under its project's `lint`
   refresh`, `--record` and `--when-load-below` in the CLI), whose tests build histories with the `testing` feature's seeded generator. Owes
   `crates/onebudgetspec-core/tests/` (`subjects.rs` for `check_subjects`, `render_text.rs` for
   `render_text`, `measured.rs`, `config.rs`, and `history.rs`, `comparable_results.rs` and
-  `regressions.rs` for `history`, `pack.rs` for `pack_append`, `sources.rs` for the history
-  keys, the provider and cache programs and `Held`) and
+  `regressions.rs` for `history`, `pack.rs` for `pack_append`, `history_change.rs` for `change`,
+  `measured_comparison.rs` for `measured::compare`, `sources.rs` for the history keys, the
+  provider and cache programs and `Held`) and
   `crates/onebudgetspec-history-scale` (5,000 budgets over 200 commits, release build, selected
   only by the compact history's sources, which its targets name as inputs) and, through the binary, every journey and
-  conformance case; `report` the `rust_report.rs` journey, `Report` `sample_reporting.rs`,
+  conformance case; `measured::compare` and `change` the `comparison.rs` journey, `report` the `rust_report.rs` journey, `Report` `sample_reporting.rs`,
   `record_measured` `record.rs`.
 - **Python** — `onebudgetspec-sdk` (`pip install onebudgetspec-sdk`, requiring
   `onebudgetspec-cli==` the workspace version): `check`, `check_subjects`, `record`,
@@ -131,9 +139,10 @@ A new conformance case must use only flags both SDK runners parse; each fails on
 - `crates/onebudgetspec-e2e/tests/journeys/command_environment.rs` — working directory, a relative program found from the file's directory, inherited environment, empty result file, no shell.
 - `crates/onebudgetspec-e2e/tests/journeys/compatibility.rs` — a program written against the published 0.3.0 and kept as written builds against it and this tree: every public struct by literal and taken apart, every enum matched, `Reporter` implemented; both builds answer the same over saved comparisons, a saved history and a check through `report`; documents carrying every addition load into 0.3.0's types with the same values.
 - `crates/onebudgetspec-e2e/tests/journeys/command_stderr.rs` — a failed or unreadable measurement's `error` keeps its exit status and bounded stderr tail, in JSON and text, captured or streamed; a failing condition's diagnostic line too; success unchanged; a long measurement prints a still-measuring line before it ends.
-- `crates/onebudgetspec-e2e/tests/journeys/saved_report.rs` — saved comparisons reproduce offline with all catalog rows, ordinary exits and real external reporter diagnostics; a row's result note is a Details bullet, never in a table, and a document without notes renders with no Notes block; standing history deduplicates and bounds reports; base runs of another timeout or measurement give the report 0.3.0 recorded.
-- `crates/onebudgetspec-e2e/tests/journeys/report_text.rs` — `report --output text`, the default, over the synthetic observed failed check: plain text, the verdict first, then each failing enforced budget, then report-only failures, flags against the base mean and SD and baseline notes under a heading saying they do not fail the check; an excluded label keeps an over budget report-only exactly as the exit status does; `--output markdown` and `--json` print what they printed.
-- `crates/onebudgetspec-e2e/tests/journeys/report_layout.rs` — over real saved inputs (onepipeline-ui #676, #686, and #686 with a flagged and an enforced `error` row), every row in exactly one of Needs attention (open), Within budget and Not measured (collapsed), each reason and diagnostic once inside Details, no row marked, and v0.2.0's verdicts, flags, statistics and exits.
+- `crates/onebudgetspec-e2e/tests/journeys/saved_report.rs` — saved comparisons reproduce offline with all catalog rows, ordinary exits and real external reporter diagnostics; a row's result note is a Details bullet, never in a table, and a document without notes renders with no Notes block; standing history deduplicates and bounds reports; base runs of another timeout or measurement give the figures and reasons 0.3.0 recorded, the expected range counting every base run of another timeout; an input saved by `from_history` replays with nothing but its own file, every regression as `history::change` gave it and every output as before saving; other settings, by a flag, a variable or a user file, change nothing in a replay, which then names the settings it was judged with; an input saved without regression details, by an earlier release or not, shows its saved flags and says so once in Markdown, text and diagnostics, and one saved with them does not.
+- `crates/onebudgetspec-e2e/tests/journeys/comparison.rs` — over base histories longer than 20 commits, the `report` command's flag is `history::change`'s state: an adverse result outside its step's expected range, whose range, commits, move and σ every flagged row states beside labelled 20-commit figures; a loosened limit that takes the result in accepts it, over it still worse; a change of measurement and a removed budget say what they end; after landing a row follows the base to worse, fixed, accepted, unconfirmed (replays not counted), measured differently or removed; only sound runs count; non-finite figures flag nothing; each value states its time and link; a regression older than 200 runs is stated whole from a compact file, a folder or every run; the committed `history-comparison` fixtures are what `from_history` and `change` give.
+- `crates/onebudgetspec-e2e/tests/journeys/report_text.rs` — `report --output text`, the default, over the synthetic observed failed check: plain text, the verdict first, then each failing enforced budget, then report-only failures, flags with their expected range beside the last commits' mean and SD, and baseline notes under a heading saying they do not fail the check; an excluded label keeps an over budget report-only exactly as the exit status does; `--output markdown` and `--json` print what they printed.
+- `crates/onebudgetspec-e2e/tests/journeys/report_layout.rs` — over real saved inputs (onepipeline-ui #676, #686, and #686 with a row 0.2.0 flagged and an enforced `error` row), every row in exactly one of Needs attention (open), Within budget and Not measured (collapsed), each reason and diagnostic once inside Details, no row marked, and v0.2.0's verdicts, statistics and exits, its flags now the expected range's.
 - `crates/onebudgetspec-e2e/tests/journeys/standing_report.rs` — across successive heads, earlier heads' flags sit in one collapsed section after Details, never the current head's; the section is absent with no earlier flag and no omission, holds only the capacity line when heads were left out; a v0.2.0 body is read and its hidden block round-trips byte-for-byte.
 - `crates/onebudgetspec-e2e/tests/journeys/subjects.rs` — `check --subjects` checks each subject from its own directory with its own environment, echoes each `context`, puts an unreadable or empty-selection subject under `unanswered` with its reason, keeps only over results under `--over-only`, opens its text and markdown with the verdict and every over budget by subject before a section per subject, exits 0, 1, 3 and 2 as `check` does, and answers as the library and a plain `check` do.
 - `crates/onebudgetspec-e2e/tests/journeys/sample_reporting.rs` — Rust's `Report` with samples, a measured time and a link, run by `check --save-results`, leaves a saved report and run holding them, the reported value the one judged; today's `report` saves 0.3.0's bytes; a non-http(s) link is refused from the budgets file, the reporter and a result file; a budget's own link and `commit_related` reach `list`.

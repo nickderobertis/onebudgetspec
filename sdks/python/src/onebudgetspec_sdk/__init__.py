@@ -30,7 +30,15 @@ from ._generated import SCHEMA_BUNDLE_VERSION
 from ._generated.budget_run import BudgetRun, ResultNote, SavedAnalysis, UnavailableBudget
 from ._generated.check_report import CheckReport, CheckResult, Direction, Host, Link, Verdict
 from ._generated.comparison_input import ComparisonInput
-from ._generated.comparison_report import ComparisonReport, ComparisonRow
+from ._generated.comparison_report import (
+    ComparisonAnalysis,
+    ComparisonReport,
+    ComparisonRow,
+    JudgedBudget,
+    Regression,
+    RemovedBudget,
+    Step,
+)
 from ._generated.config_show import Analysis, ConfigShow, CountSetting, Layer, Setting
 from ._generated.delivery_result import DeliveryResult
 from ._generated.figures import FigureDocument, Figures
@@ -57,6 +65,11 @@ __all__ = [
     "UnavailableBudget",
     "ResultNote",
     "ComparisonRow",
+    "ComparisonAnalysis",
+    "JudgedBudget",
+    "Regression",
+    "RemovedBudget",
+    "Step",
     "HistoricalFlag",
     "HistoryEntry",
     "ComparisonInput",

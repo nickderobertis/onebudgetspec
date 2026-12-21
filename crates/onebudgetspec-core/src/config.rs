@@ -245,7 +245,48 @@ impl<'de> Deserialize<'de> for Analysis {
     }
 }
 
+impl Default for Analysis {
+    /// Every default, as resolving with no layer stating anything gives.
+    fn default() -> Self {
+        let defaults = history::AnalysisSettings::default();
+        let number = |value| Setting {
+            value,
+            layer: Layer::Default,
+            name: None,
+        };
+        let count = |value| CountSetting {
+            value,
+            layer: Layer::Default,
+            name: None,
+        };
+        Self {
+            min_noise_ratio: number(defaults.min_noise_ratio),
+            confidence: number(defaults.confidence),
+            min_measurements: count(defaults.min_measurements),
+            min_measurements_after: count(defaults.min_measurements_after),
+            noise_floor_percent: number(defaults.noise_floor_percent),
+        }
+    }
+}
+
 impl Analysis {
+    /// Each key, its value, and the layer and name that stated it, one line apiece as
+    /// `config show` prints them, joined by `; `.
+    #[must_use]
+    pub fn describe(&self) -> String {
+        let configuration = Configuration {
+            schema_version: SCHEMA_VERSION,
+            analysis: self.clone(),
+            saved: SavedAnalysis::default(),
+            history: HistorySetup::default(),
+        };
+        configuration
+            .render_text()
+            .lines()
+            .collect::<Vec<_>>()
+            .join("; ")
+    }
+
     /// The values alone.
     #[must_use]
     pub fn values(&self) -> history::AnalysisSettings {
@@ -570,11 +611,36 @@ enum Stated {
 /// mapping; or naming the file `--config` or `ONEBUDGETSPEC_CONFIG` gives when it cannot be
 /// read.
 pub fn resolve(sources: &Sources) -> Result<Configuration, ConfigError> {
+    resolve_layers(sources, None)
+}
+
+/// Resolve every setting from `sources` with a saved result's `analysis` as the project
+/// layer, named `name`, as a change's result is read wherever its comparison is made or
+/// replayed: the flags, the variables and the user file stand as everywhere, and a file
+/// `--config` or `ONEBUDGETSPEC_CONFIG` names still replaces both files, so the result's
+/// `analysis` is then not read. A result stating no `analysis` states nothing at the
+/// project layer.
+///
+/// # Errors
+///
+/// As [`resolve`].
+pub fn resolve_for_result(
+    sources: &Sources,
+    result: Option<&SavedAnalysis>,
+    name: &str,
+) -> Result<Configuration, ConfigError> {
+    resolve_layers(sources, Some((result.cloned().unwrap_or_default(), name)))
+}
+
+fn resolve_layers(
+    sources: &Sources,
+    result: Option<(SavedAnalysis, &str)>,
+) -> Result<Configuration, ConfigError> {
     // Highest layer first, so the first to state a key wins.
     let mut stated = StatedKeys::default();
     stated_by_flags(sources, &mut stated)?;
     stated_by_environment(sources, &mut stated)?;
-    let saved = stated_by_files(sources, &mut stated)?;
+    let saved = stated_by_files(sources, &mut stated, result)?;
     let pick = |key: Key| stated.analysis.iter().find(|(stated, _, _)| *stated == key);
     let number = |key: Key, default: f64| match pick(key) {
         Some((_, Stated::Number(value), origin)) => setting(*value, origin),
@@ -668,12 +734,23 @@ fn stated_by_environment(sources: &Sources, stated: &mut StatedKeys) -> Result<(
 fn stated_by_files(
     sources: &Sources,
     stated: &mut StatedKeys,
+    result: Option<(SavedAnalysis, &str)>,
 ) -> Result<SavedAnalysis, ConfigError> {
     let named = sources
         .config_file
         .clone()
         .or_else(|| sources.variable(CONFIG_ENV).map(PathBuf::from));
+    let result = result.filter(|_| named.is_none());
+    if let Some((analysis, name)) = &result {
+        stated_by_result(analysis, name, stated);
+    }
     let files = match named {
+        None if result.is_some() => user_config_directory(sources)
+            .map(|directory| directory.join(USER_FILE[0]).join(USER_FILE[1]))
+            .filter(|path| path.is_file())
+            .map(|path| (Layer::User, path))
+            .into_iter()
+            .collect(),
         Some(path) => {
             let path = sources.working_directory.join(path);
             if !path.is_file() {
@@ -696,7 +773,7 @@ fn stated_by_files(
         .flatten()
         .collect(),
     };
-    let mut saved = SavedAnalysis::default();
+    let mut saved = result.map(|(analysis, _)| analysis).unwrap_or_default();
     for (layer, path) in files {
         let origin = Origin {
             layer,
@@ -761,6 +838,46 @@ fn stated_by_files(
     }
 
     Ok(saved)
+}
+
+/// The keys a saved result's `analysis`, named `name`, states at the project layer.
+fn stated_by_result(analysis: &SavedAnalysis, name: &str, stated: &mut StatedKeys) {
+    let origin = Origin {
+        layer: Layer::Project,
+        name: name.to_owned(),
+        stated_by: format!("the saved result {name}"),
+    };
+    for (key, value) in saved_values(analysis) {
+        if !stated.analysis.iter().any(|(stated, _, _)| *stated == key) {
+            stated.analysis.push((key, value, origin.clone()));
+        }
+    }
+}
+
+/// Each key `analysis` states, with its value.
+fn saved_values(analysis: &SavedAnalysis) -> Vec<(Key, Stated)> {
+    [
+        (
+            Key::MinNoiseRatio,
+            analysis.min_noise_ratio.map(Stated::Number),
+        ),
+        (Key::Confidence, analysis.confidence.map(Stated::Number)),
+        (
+            Key::MinMeasurements,
+            analysis.min_measurements.map(Stated::Count),
+        ),
+        (
+            Key::MinMeasurementsAfter,
+            analysis.min_measurements_after.map(Stated::Count),
+        ),
+        (
+            Key::NoiseFloorPercent,
+            analysis.noise_floor_percent.map(Stated::Number),
+        ),
+    ]
+    .into_iter()
+    .filter_map(|(key, value)| value.map(|value| (key, value)))
+    .collect()
 }
 
 fn setting(value: f64, origin: &Origin) -> Setting {
