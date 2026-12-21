@@ -1800,6 +1800,9 @@ struct StepModel {
     /// The loosening that accepted it, among the limit candidates.
     accepted: Option<usize>,
     into: Option<MoveModel>,
+    /// The substantial shift into it the saved settings found, whether or not the step
+    /// before it is held; claimed in the file only once that step is gone.
+    shift: Option<f64>,
     /// How its measurements lie along their order, kept for the step the held runs begin
     /// again.
     line: Option<f64>,
@@ -1812,10 +1815,8 @@ struct MoveModel {
     commits: Vec<usize>,
     span: Option<[usize; 2]>,
     began_at: Option<DateTime<Utc>>,
-    /// Whether the step before it is no longer held.
-    gap: bool,
-    /// The substantial shift into it the saved settings found, written only across a gap.
-    shift: Option<f64>,
+    /// Whether the step before it is still held, and the shift claimed into it where not.
+    before: Before,
 }
 
 #[derive(Debug, Clone)]
@@ -1921,7 +1922,11 @@ impl Selection {
             .map(|(index, step)| {
                 let before_gone = step.index > 0 && index > 0 && !kept[index - 1];
                 let into = step.into.clone().map(|mut into| {
-                    into.gap = into.gap || before_gone;
+                    if before_gone && into.before == Before::Held {
+                        into.before = Before::Gone {
+                            claimed: step.shift,
+                        };
+                    }
                     into
                 });
                 let accepted = step.accepted.map(|limit| {
@@ -2051,8 +2056,8 @@ impl ItemModel {
                             begins: (!said).then_some(into.begins),
                             span: into.span.map(|[first, last]| [at(first), at(last)]),
                             began_at: into.began_at,
-                            gap: into.gap.then_some(true),
-                            claimed: into.shift.filter(|_| into.gap),
+                            gap: matches!(into.before, Before::Gone { .. }).then_some(true),
+                            claimed: into.before.claimed(),
                         }
                     }),
                 })
@@ -2208,6 +2213,9 @@ fn select(
                         into: block_step
                             .and_then(|b| b.into.as_ref())
                             .map(|into| moved(into, &orders, &order_of)),
+                        shift: block_step
+                            .and_then(|b| b.into.as_ref())
+                            .and_then(|into| into.before.claimed()),
                         line: block.line,
                     },
                 ));
@@ -2262,12 +2270,14 @@ fn select(
                         found.step == step_index && found.change.kind == super::ChangeKind::Shift
                     })
                     .map(|found| found.change.amount);
-                let into = match carried.and_then(|c| c.into.as_ref()) {
+                let carried_into = carried.and_then(|c| c.into.as_ref());
+                let shift = claimed.or(carried_into.and_then(|into| into.before.claimed()));
+                let into = match carried_into {
                     Some(into) => Some(MoveModel {
-                        shift: claimed.or(match into.before {
-                            Before::Gone { claimed } => claimed,
-                            Before::Held => None,
-                        }),
+                        before: match into.before {
+                            Before::Gone { .. } => Before::Gone { claimed: shift },
+                            Before::Held => Before::Held,
+                        },
                         ..moved(into, &orders, &order_of)
                     }),
                     None if step_index > 0 => {
@@ -2284,8 +2294,7 @@ fn select(
                                 .as_ref()
                                 .map(|span| [order_of(&span.first.sha), order_of(&span.last.sha)]),
                             began_at,
-                            gap: false,
-                            shift: claimed,
+                            before: Before::Held,
                         })
                     }
                     None => None,
@@ -2306,6 +2315,7 @@ fn select(
                         limit: stretch.step_limits[step_index],
                         accepted: None,
                         into,
+                        shift,
                         line: block.line,
                     },
                 ));
@@ -2465,11 +2475,7 @@ fn moved(
             .as_ref()
             .map(|span| [order_of(&span.first.sha), order_of(&span.last.sha)]),
         began_at: into.began_at,
-        gap: matches!(into.before, Before::Gone { .. }),
-        shift: match into.before {
-            Before::Gone { claimed } => claimed,
-            Before::Held => None,
-        },
+        before: into.before,
     }
 }
 

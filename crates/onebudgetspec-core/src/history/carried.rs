@@ -192,6 +192,16 @@ pub(super) enum Before {
     Gone { claimed: Option<f64> },
 }
 
+impl Before {
+    /// The shift it claims: only where the step before is gone.
+    pub(super) fn claimed(self) -> Option<f64> {
+        match self {
+            Self::Gone { claimed } => claimed,
+            Self::Held => None,
+        }
+    }
+}
+
 /// A change of limit a carried history holds.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct CarriedLimit {
