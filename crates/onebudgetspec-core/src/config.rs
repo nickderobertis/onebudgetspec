@@ -128,17 +128,10 @@ pub struct CountSetting {
 }
 
 /// A resolved `repositories`, `provider` or `cache`: its value as a settings file states it,
-/// every default written out, its layer, and what stated it, as a `Setting` holds them.
-#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+/// every default written out, its layer, and what stated it, as a `Setting` holds them. Its
+/// schema is [`ShownSetting`]'s for the key's document.
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
-// The schema states what `SettingDocument::agreed` holds a read setting to: it is neither a
-// default naming a source nor another layer naming none or an empty one.
-#[schemars(extend("not" = {"anyOf": [
-    {"type": "object", "required": ["layer", "name"],
-     "properties": {"layer": {"const": "default"}, "name": {"type": "string"}}},
-    {"type": "object", "required": ["layer"], "properties": {"layer": {"not": {"const": "default"}}},
-     "not": {"type": "object", "required": ["name"], "properties": {"name": {"type": "string", "minLength": 1}}}}
-]}))]
 struct SourceSetting {
     /// The value in force, as `repositories`, `provider` or `cache` is written in a settings
     /// file.
@@ -148,6 +141,36 @@ struct SourceSetting {
     /// The flag's path, the variable or the file's name, never a directory; absent for a
     /// default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    name: Option<String>,
+}
+
+// The schema of a `SourceSetting` whose value is read as `T`, the document `setup::check`
+// reads that key's value as, so the schema and the reader share one source. Never built.
+/// A resolved `repositories`, `provider` or `cache`: its value as a settings file states it,
+/// every default written out, its layer, and what stated it.
+#[derive(JsonSchema)]
+#[serde(deny_unknown_fields)]
+// The schema states what `SettingDocument::agreed` holds a read setting to: it is neither a
+// default naming a source nor another layer naming none or an empty one.
+#[schemars(extend("not" = {"anyOf": [
+    {"type": "object", "required": ["layer", "name"],
+     "properties": {"layer": {"const": "default"}, "name": {"type": "string"}}},
+    {"type": "object", "required": ["layer"], "properties": {"layer": {"not": {"const": "default"}}},
+     "not": {"type": "object", "required": ["name"], "properties": {"name": {"type": "string", "minLength": 1}}}}
+]}))]
+#[schemars(rename = "{T}Setting")]
+#[expect(
+    dead_code,
+    reason = "only its schema is used; `SourceSetting` holds a shown setting"
+)]
+struct ShownSetting<T> {
+    /// The value in force, as a settings file states it, every default written out.
+    value: T,
+    /// The layer it came from.
+    layer: Layer,
+    /// The flag's path, the variable or the file's name, never a directory; absent for a
+    /// default.
+    #[serde(default)]
     name: Option<String>,
 }
 
@@ -328,12 +351,15 @@ pub struct Configuration {
     /// The repositories whose history is read; empty for the repository of the working
     /// directory alone.
     #[serde(default = "SourceSetting::default_repositories")]
+    #[schemars(with = "ShownSetting<setup::RepositoriesDocument>")]
     repositories: SourceSetting,
     /// The program that answers version control and CI questions.
     #[serde(default = "SourceSetting::default_provider")]
+    #[schemars(with = "ShownSetting<setup::Argv>")]
     provider: SourceSetting,
     /// The cache every program of a host shares.
     #[serde(default = "SourceSetting::default_cache")]
+    #[schemars(with = "ShownSetting<setup::CacheDocument>")]
     cache: SourceSetting,
     #[serde(skip)]
     saved: SavedAnalysis,

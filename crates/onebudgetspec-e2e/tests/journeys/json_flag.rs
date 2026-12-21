@@ -62,7 +62,7 @@ fn history_refresh_refuses_json_as_the_readme_says() {
     assert!(
         stated.contains(
             "Every verb but `history refresh` takes `--output text|json` (`--json` for short); \
-             `history refresh` prints text only and refuses both with exit 2."
+             `history refresh` prints text only and refuses `--json` and `--output json` with exit 2."
         ),
         "the README states the one verb that prints no JSON"
     );

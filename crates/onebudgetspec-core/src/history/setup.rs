@@ -5,6 +5,7 @@
 
 use std::path::PathBuf;
 
+use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -143,55 +144,113 @@ impl Default for HistorySetup {
     }
 }
 
-#[derive(Deserialize)]
+// The documents below are what `check` reads each key's value as, and what the `config-show`
+// schema states a shown value to be: one source for both. Beyond them `check` refuses a
+// repository named twice, which a schema cannot state.
+
+/// One repository whose history is read: `{repository, base_ref?, measurements?}`, no
+/// repository named twice.
+#[derive(Deserialize, JsonSchema)]
+#[schemars(rename = "Repository")]
 #[serde(deny_unknown_fields)]
-struct UnitDocument {
+pub(crate) struct UnitDocument {
+    /// The repository, as the provider names it; never blank.
+    #[schemars(schema_with = "non_blank")]
     repository: String,
+    /// The base branch its history follows; never blank, `main` when absent.
     #[serde(default)]
+    #[schemars(schema_with = "optional_non_blank")]
     base_ref: Option<String>,
+    /// Where its measurements are saved; by CI when absent.
     #[serde(default)]
     measurements: Option<MeasurementsDocument>,
 }
 
-#[derive(Deserialize)]
+/// Where a repository's measurements are saved.
+#[derive(Deserialize, JsonSchema)]
+#[schemars(rename = "Measurements")]
 #[serde(tag = "from", rename_all = "snake_case", deny_unknown_fields)]
 enum MeasurementsDocument {
+    /// By its CI, as two artifacts.
     Ci {
+        /// The artifact of compact histories; never blank.
         #[serde(default)]
+        #[schemars(schema_with = "optional_non_blank")]
         history: Option<String>,
+        /// The artifact of each run's results; never blank.
         #[serde(default)]
+        #[schemars(schema_with = "optional_non_blank")]
         artifact: Option<String>,
     },
+    /// In a folder on one host.
     Folder {
+        /// The folder; never empty.
+        #[schemars(length(min = 1))]
         path: PathBuf,
     },
 }
 
 /// `{from: host}` or `{command: [...]}`, and nothing else.
-#[derive(Deserialize)]
+#[derive(Deserialize, JsonSchema)]
+#[schemars(rename = "Cache")]
 #[serde(untagged)]
-enum CacheDocument {
+pub(crate) enum CacheDocument {
+    /// The directory every program of the host shares.
     Host(HostDocument),
+    /// A program speaking the cache protocol.
     Program(ProgramDocument),
 }
 
-#[derive(Deserialize)]
+/// `{from: host}`.
+#[derive(Deserialize, JsonSchema)]
+#[schemars(rename = "HostCache")]
 #[serde(deny_unknown_fields)]
-struct HostDocument {
+pub(crate) struct HostDocument {
     #[serde(rename = "from")]
     _from: HostOnly,
 }
 
-#[derive(Deserialize)]
+/// `{command: [program, ...]}`.
+#[derive(Deserialize, JsonSchema)]
+#[schemars(rename = "ProgramCache")]
 #[serde(deny_unknown_fields)]
-struct ProgramDocument {
-    command: Vec<String>,
+pub(crate) struct ProgramDocument {
+    command: Argv,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 enum HostOnly {
     Host,
+}
+
+/// A program and its arguments: a list whose first item names the program.
+#[derive(Deserialize, JsonSchema)]
+#[schemars(rename = "Command")]
+#[serde(transparent)]
+pub(crate) struct Argv(#[schemars(schema_with = "argv")] Vec<String>);
+
+/// What `repositories` is read as.
+#[derive(Deserialize, JsonSchema)]
+#[schemars(rename = "Repositories")]
+#[serde(transparent)]
+pub(crate) struct RepositoriesDocument(Vec<UnitDocument>);
+
+fn non_blank(_: &mut SchemaGenerator) -> Schema {
+    json_schema!({"type": "string", "pattern": "\\S"})
+}
+
+fn optional_non_blank(_: &mut SchemaGenerator) -> Schema {
+    json_schema!({"type": ["string", "null"], "pattern": "\\S"})
+}
+
+fn argv(_: &mut SchemaGenerator) -> Schema {
+    json_schema!({
+        "type": "array",
+        "items": {"type": "string"},
+        "prefixItems": [{"type": "string", "pattern": "\\S"}],
+        "minItems": 1
+    })
 }
 
 /// One checked value of a key of this section.
@@ -267,9 +326,10 @@ pub(crate) fn check(key: &str, value: Value) -> Result<Stated, String> {
     let non_empty = |text: &str| !text.trim().is_empty();
     match key {
         "repositories" => {
-            let documents: Vec<UnitDocument> = serde_json::from_value(value).map_err(|error| {
-                format!("is not a list of {{repository, base_ref?, measurements?}}: {error}")
-            })?;
+            let RepositoriesDocument(documents) =
+                serde_json::from_value(value).map_err(|error| {
+                    format!("is not a list of {{repository, base_ref?, measurements?}}: {error}")
+                })?;
             let mut units = Vec::with_capacity(documents.len());
             for document in documents {
                 if !non_empty(&document.repository) {
@@ -320,7 +380,7 @@ pub(crate) fn check(key: &str, value: Value) -> Result<Stated, String> {
             Ok(Stated::Repositories(units))
         }
         "provider" => {
-            let command: Vec<String> = serde_json::from_value(value).map_err(|error| {
+            let Argv(command) = serde_json::from_value(value).map_err(|error| {
                 format!("is not a list of a program and its arguments: {error}")
             })?;
             Program::new(command).map(Stated::Provider).ok_or_else(|| {
@@ -332,7 +392,9 @@ pub(crate) fn check(key: &str, value: Value) -> Result<Stated, String> {
             let document: CacheDocument = serde_json::from_value(value).map_err(|_| neither())?;
             match document {
                 CacheDocument::Host(_) => Ok(Stated::Cache(CacheChoice::Host)),
-                CacheDocument::Program(ProgramDocument { command }) => Program::new(command)
+                CacheDocument::Program(ProgramDocument {
+                    command: Argv(command),
+                }) => Program::new(command)
                     .map(|command| Stated::Cache(CacheChoice::Program { command }))
                     .ok_or_else(|| "names no program in its command".into()),
             }

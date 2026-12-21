@@ -4,15 +4,101 @@
 
 from __future__ import annotations
 
-from typing import Any, Literal
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 from typing_extensions import TypeAliasType
+
+CommandItem = TypeAliasType("CommandItem", Annotated[str, Field(..., pattern="\\S")])
+
+
+Command = TypeAliasType("Command", Annotated[list[CommandItem | str], Field(..., min_length=1)])
+"""
+A program and its arguments: a list whose first item names the program.
+"""
+
+
+HostOnly = TypeAliasType("HostOnly", Literal["host"])
+
 
 Layer = TypeAliasType("Layer", Literal["flag", "environment", "project", "user", "default"])
 """
 Where a setting's value came from.
 """
+
+
+class Measurements1(BaseModel):
+    """
+    By its CI, as two artifacts.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    artifact: str | None = Field(None, pattern="\\S")
+    """
+    The artifact of each run's results; never blank.
+    """
+    from_: Literal["ci"] = Field(..., alias="from")
+    history: str | None = Field(None, pattern="\\S")
+    """
+    The artifact of compact histories; never blank.
+    """
+
+
+class Measurements2(BaseModel):
+    """
+    In a folder on one host.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    from_: Literal["folder"] = Field(..., alias="from")
+    path: str = Field(..., min_length=1)
+    """
+    The folder; never empty.
+    """
+
+
+Measurements = TypeAliasType("Measurements", Measurements1 | Measurements2)
+"""
+Where a repository's measurements are saved.
+"""
+
+
+class ProgramCache(BaseModel):
+    """
+    `{command: [program, ...]}`.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    command: Command
+
+
+class Repository(BaseModel):
+    """
+    One repository whose history is read: `{repository, base_ref?, measurements?}`, no
+    repository named twice.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    base_ref: str | None = Field(None, pattern="\\S")
+    """
+    The base branch its history follows; never blank, `main` when absent.
+    """
+    measurements: Measurements | None = None
+    """
+    Where its measurements are saved; by CI when absent.
+    """
+    repository: str = Field(..., pattern="\\S")
+    """
+    The repository, as the provider names it; never blank.
+    """
 
 
 class Setting(BaseModel):
@@ -39,10 +125,10 @@ class Setting(BaseModel):
     """
 
 
-class SourceSetting(BaseModel):
+class CommandSetting(BaseModel):
     """
     A resolved `repositories`, `provider` or `cache`: its value as a settings file states it,
-    every default written out, its layer, and what stated it, as a `Setting` holds them.
+    every default written out, its layer, and what stated it.
     """
 
     model_config = ConfigDict(
@@ -57,10 +143,9 @@ class SourceSetting(BaseModel):
     The flag's path, the variable or the file's name, never a directory; absent for a
     default.
     """
-    value: Any
+    value: Command
     """
-    The value in force, as `repositories`, `provider` or `cache` is written in a settings
-    file.
+    The value in force, as a settings file states it, every default written out.
     """
 
 
@@ -84,6 +169,47 @@ class CountSetting(BaseModel):
     value: int = Field(..., ge=0)
     """
     The value in force.
+    """
+
+
+class HostCache(BaseModel):
+    """
+    `{from: host}`.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    from_: HostOnly = Field(..., alias="from")
+
+
+Repositories = TypeAliasType("Repositories", list[Repository])
+"""
+What `repositories` is read as.
+"""
+
+
+class RepositoriesSetting(BaseModel):
+    """
+    A resolved `repositories`, `provider` or `cache`: its value as a settings file states it,
+    every default written out, its layer, and what stated it.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    layer: Layer
+    """
+    The layer it came from.
+    """
+    name: str | None = None
+    """
+    The flag's path, the variable or the file's name, never a directory; absent for a
+    default.
+    """
+    value: Repositories
+    """
+    The value in force, as a settings file states it, every default written out.
     """
 
 
@@ -122,6 +248,36 @@ class Analysis(BaseModel):
     """
 
 
+Cache = TypeAliasType("Cache", HostCache | ProgramCache)
+"""
+`{from: host}` or `{command: [...]}`, and nothing else.
+"""
+
+
+class CacheSetting(BaseModel):
+    """
+    A resolved `repositories`, `provider` or `cache`: its value as a settings file states it,
+    every default written out, its layer, and what stated it.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    layer: Layer
+    """
+    The layer it came from.
+    """
+    name: str | None = None
+    """
+    The flag's path, the variable or the file's name, never a directory; absent for a
+    default.
+    """
+    value: Cache
+    """
+    The value in force, as a settings file states it, every default written out.
+    """
+
+
 class ConfigShow(BaseModel):
     """
     Every setting in force, as `config show` prints it.
@@ -134,19 +290,21 @@ class ConfigShow(BaseModel):
     """
     The numbers history is judged by.
     """
-    cache: SourceSetting = Field(
+    cache: CacheSetting = Field(
         {"layer": "default", "value": {"from": "host"}}, validate_default=True
     )
     """
     The cache every program of a host shares.
     """
-    provider: SourceSetting = Field(
+    provider: CommandSetting = Field(
         {"layer": "default", "value": ["onebudgetspec-provider"]}, validate_default=True
     )
     """
     The program that answers version control and CI questions.
     """
-    repositories: SourceSetting = Field({"layer": "default", "value": []}, validate_default=True)
+    repositories: RepositoriesSetting = Field(
+        {"layer": "default", "value": []}, validate_default=True
+    )
     """
     The repositories whose history is read; empty for the repository of the working
     directory alone.
