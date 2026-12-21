@@ -965,10 +965,24 @@ fn a_host_claim_whose_live_holder_stopped_renewing_is_taken_once_it_runs_out() {
     waiting.release("k", &taken).unwrap();
     hung.release("k", &lost).unwrap();
     assert!(Mark::new("").is_none());
-    assert!(matches!(
-        waiting.claim("k", 15, None).unwrap(),
-        ClaimState::Granted { .. }
-    ));
+    assert!(freed_soon(&waiting, "k"), "released, the key is free again");
+}
+
+/// Whether `key` can be claimed again within a second of its holder releasing it. The
+/// release ends the lock at once, but a child another test of this process is starting
+/// shares the lock's open file until it runs its own program, a moment later.
+fn freed_soon(cache: &HostCache, key: &str) -> bool {
+    let deadline = std::time::Instant::now() + Duration::from_secs(1);
+    loop {
+        if let ClaimState::Granted { claim } = cache.claim(key, 15, None).unwrap() {
+            cache.release(key, &claim).unwrap();
+            return true;
+        }
+        if std::time::Instant::now() > deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
 }
 
 /// A provider in process that says it wrote a file it did not write.
@@ -1950,8 +1964,5 @@ fn a_claim_stamp_with_an_empty_mark_is_nobody_s_and_its_holder_still_frees_the_k
     assert_eq!(other.claim("k", 15, None).unwrap(), ClaimState::Held);
     // Its holder's release still ends its lock, and the key is free again.
     holder.release("k", &claim).unwrap();
-    assert!(matches!(
-        other.claim("k", 15, None).unwrap(),
-        ClaimState::Granted { .. }
-    ));
+    assert!(freed_soon(&other, "k"), "released, the key is free again");
 }
