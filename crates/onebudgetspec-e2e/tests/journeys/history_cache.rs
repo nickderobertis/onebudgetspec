@@ -423,6 +423,34 @@ fn a_compact_history_naming_another_branch_is_left_out_though_listed_under_the_b
 }
 
 #[test]
+fn a_compact_history_of_another_branch_sharing_the_base_s_commits_hides_no_base_entry() {
+    let host = Host::new();
+    let history = generated(39, 12);
+    save_history(&host, &history, 10);
+    // A newer entry listed under the base branch whose compact history names another branch
+    // yet holds the base's own commits and runs, the base entry's among them.
+    let mut stray: Value = serde_json::from_slice(&pack_at(&history, 11)).expect("JSON");
+    stray["base_ref"] = json!("release");
+    host.save(
+        HISTORY,
+        "h0011",
+        &history.base.base_ref,
+        &history.commit(11).sha,
+        saved_at(&history, 11),
+        &[(PACK_FILE, serde_json::to_vec(&stray).expect("JSON"))],
+    );
+    let setup = Setup::new(&host, CacheKind::Host, "");
+    refresh(&setup, &["--unit", REPOSITORY]).expect_status(0);
+    let held = history::held(&setup.store(&host), &unit()).expect("held");
+    assert_eq!(held.base.base_ref, history.base.base_ref);
+    assert_eq!(held.base.commits.len(), 11, "the base entry is read");
+    assert_eq!(
+        held.analyse(None, &AnalysisSettings::default()),
+        expected(&history, 10)
+    );
+}
+
+#[test]
 fn a_cache_the_testing_writer_filled_gives_what_one_the_provider_filled_gives() {
     let history = generated(23, 90);
     let host = Host::new();

@@ -272,13 +272,20 @@ pub fn held(store: &Store, unit: &Unit) -> Result<Held, HistoryError> {
 /// for it again; "no result" is never kept as an answer.
 ///
 /// # Errors
-/// When the provider or the cache fails, or the result saved does not parse.
+/// When `head_sha` is blank, which no saved run names, before anything is asked or
+/// remembered; when the provider or the cache fails, or the result saved does not parse.
 pub fn change_result(
     store: &Store,
     unit: &Unit,
     head_sha: &str,
 ) -> Result<Option<MeasuredRun>, HistoryError> {
     checked(unit)?;
+    if head_sha.trim().is_empty() {
+        return Err(HistoryError::new(format!(
+            "a change of {} is named by its commit, and none was given",
+            unit.repository
+        )));
+    }
     let reader = Reader { store, unit };
     let Measurements::Ci { artifact, .. } = &unit.measurements else {
         return Err(HistoryError::new(format!(
@@ -823,26 +830,34 @@ impl Reader<'_> {
     /// saved since its oldest run whose result it lacks, as where two base pushes overlapped.
     /// The first is the one whose commits the base branch comes from.
     fn packs(&self, listing: &StoredListing) -> Result<Vec<(String, Bundle)>, HistoryError> {
-        let mut entries = base_entries(listing, &self.unit.base_ref)
+        let entries = base_entries(listing, &self.unit.base_ref)
             .filter(|entry| !entry.expired || self.holds(&entry.key));
-        let Some(newest) = entries.next() else {
-            return Ok(Vec::new());
-        };
-        let bundle = self.entry(&newest.key)?;
-        let summary = self.summary(&newest.key, &bundle)?;
-        let mut covered: HashSet<String> = summary.runs.iter().cloned().collect();
-        let since = summary.oldest_completed;
-        let mut chosen = vec![(newest.key.clone(), bundle, summary)];
+        let mut covered: HashSet<String> = HashSet::new();
+        let mut since = None;
+        let mut chosen: Vec<(String, Bundle, Summary)> = Vec::new();
         for entry in entries {
-            if covered.contains(&entry.head_sha)
-                || since.is_some_and(|since| entry.created_at < since)
+            if !chosen.is_empty()
+                && (covered.contains(&entry.head_sha)
+                    || since.is_some_and(|since| entry.created_at < since))
             {
                 continue;
             }
             let bundle = self.entry(&entry.key)?;
+            // A host lists an entry under a branch, but one whose compact history names
+            // another is not this unit's: it neither covers runs nor sets how far back to
+            // look, so the base entries it would hide are still read.
+            if !self.names_own_branch(&bundle) {
+                continue;
+            }
             let summary = self.summary(&entry.key, &bundle)?;
+            if chosen.is_empty() {
+                since = summary.oldest_completed;
+            }
             covered.extend(summary.runs.iter().cloned());
             chosen.push((entry.key.clone(), bundle, summary));
+        }
+        if chosen.is_empty() {
+            return Ok(Vec::new());
         }
         // The base branch comes from the history whose newest commit no other one names.
         let descendant = chosen
@@ -860,6 +875,14 @@ impl Reader<'_> {
             .chain(chosen)
             .map(|(key, bundle, _)| (key, bundle))
             .collect())
+    }
+
+    /// Whether `bundle`'s compact history, when it holds one, names this unit's branch.
+    fn names_own_branch(&self, bundle: &Bundle) -> bool {
+        bundle.file(PACK_FILE).is_none_or(|bytes| {
+            serde_json::from_slice::<PackBranch>(bytes)
+                .map_or(true, |pack| pack.base_ref == self.unit.base_ref)
+        })
     }
 
     fn holds(&self, key: &str) -> bool {
@@ -1110,12 +1133,7 @@ impl Reader<'_> {
                 // A host lists an entry under a branch, but only a compact history that
                 // itself names this unit's branch is read as it: one naming another is left
                 // out, its branch, commits and runs alike.
-                packs.retain(|(_, bundle)| {
-                    bundle.file(PACK_FILE).is_none_or(|bytes| {
-                        serde_json::from_slice::<PackBranch>(bytes)
-                            .map_or(true, |pack| pack.base_ref == self.unit.base_ref)
-                    })
-                });
+                packs.retain(|(_, bundle)| self.names_own_branch(bundle));
                 let base = packs
                     .first()
                     .and_then(|(_, bundle)| bundle.file(PACK_FILE))

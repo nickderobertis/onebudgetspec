@@ -815,6 +815,14 @@ fn a_change_s_result_that_is_missing_invalid_or_of_another_commit_is_refused_by_
     };
     let store = Store::new(provider, Memory::default());
     let unit = Unit::new("owner/repo");
+    // A blank commit names no saved run: refused before anything is asked or remembered.
+    for head in ["", " \t"] {
+        let error = history::change_result(&store, &unit, head).unwrap_err();
+        assert!(error.reason.contains("none was given"), "{head:?}: {error}");
+    }
+    assert_eq!(store.spent().requests(), 0, "nothing was asked");
+    let refreshed = history::refresh(&store, std::slice::from_ref(&unit)).unwrap();
+    assert!(refreshed[0].waiting.is_empty(), "{refreshed:?}");
     for (head, expected) in [
         ("a1", "holds no budget-run.json"),
         ("a2", "is not a saved run"),
