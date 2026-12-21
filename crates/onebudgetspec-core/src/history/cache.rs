@@ -221,6 +221,36 @@ impl HostCache {
         serde_json::from_slice(&fs::read(path).ok()?).ok()
     }
 
+    /// Take the claim from a holder that is alive but stopped renewing it, once its stamp
+    /// has run out; whether it was taken. Its holder keeps the claim while it renews the
+    /// stamp, and a missing stamp is a holder that has only just taken the lock. Takers go
+    /// one at a time, under a lock of their own, so two never both take it.
+    fn take_lapsed(
+        &self,
+        lock_path: &Path,
+        stamp_path: &Path,
+        claim: &str,
+        seconds: u64,
+    ) -> Result<bool, CacheError> {
+        let taking = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(lock_path.with_extension("take"))
+            .map_err(|error| self.failed(&error))?;
+        match taking.try_lock() {
+            Ok(()) => {}
+            Err(fs::TryLockError::WouldBlock) => return Ok(false),
+            Err(fs::TryLockError::Error(error)) => return Err(self.failed(&error)),
+        }
+        let lapsed = Self::stamp(stamp_path).is_some_and(|stamp| stamp.expires_at < Utc::now());
+        if lapsed {
+            self.write_stamp(stamp_path, claim, seconds)?;
+        }
+        Ok(lapsed)
+    }
+
     fn write_stamp(&self, path: &Path, claim: &str, seconds: u64) -> Result<(), CacheError> {
         let expires_at = i64::try_from(seconds)
             .ok()
@@ -286,18 +316,12 @@ impl Cache for HostCache {
             Err(fs::TryLockError::WouldBlock) => false,
             Err(fs::TryLockError::Error(error)) => return Err(self.failed(&error)),
         };
-        if !taken {
-            // Its holder is alive; it keeps the claim while it renews the stamp. One that
-            // stopped renewing, hung, loses it once the stamp has run out. A missing stamp
-            // is a holder that has only just taken the lock.
-            let lapsed =
-                Self::stamp(&stamp_path).is_some_and(|stamp| stamp.expires_at < Utc::now());
-            if !lapsed {
-                return Ok(ClaimState::Held);
-            }
-        }
         let claim = new_mark();
-        self.write_stamp(&stamp_path, &claim, seconds)?;
+        if taken {
+            self.write_stamp(&stamp_path, &claim, seconds)?;
+        } else if !self.take_lapsed(&lock_path, &stamp_path, &claim, seconds)? {
+            return Ok(ClaimState::Held);
+        }
         if taken {
             self.held().insert(claim.clone(), file);
         }

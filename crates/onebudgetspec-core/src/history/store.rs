@@ -549,18 +549,20 @@ impl Reader<'_> {
         let mut found = Vec::new();
         let mut waiting = Vec::new();
         for head_sha in pending.changes {
-            match run_entry(&listing, &head_sha) {
-                Some(entry) => {
-                    self.entry(&entry.key)?;
-                    found.push(head_sha);
-                }
-                None => waiting.push(head_sha),
+            // Found only once its result reads as a valid run of that commit.
+            let run = run_entry(&listing, &head_sha)
+                .map(|entry| {
+                    let bundle = self.entry(&entry.key)?;
+                    Ok::<_, HistoryError>(self.run_of(&entry.key, &head_sha, &bundle).is_ok())
+                })
+                .transpose()?;
+            if run == Some(true) {
+                found.push(head_sha);
+            } else {
+                waiting.push(head_sha);
             }
         }
-        // Another program may have added a change meanwhile; keep whatever it added.
-        let mut now = self.pending()?;
-        now.changes.retain(|change| !found.contains(change));
-        self.put_json(&self.key("pending", "changes"), &now)?;
+        self.update_pending(|pending| pending.changes.retain(|change| !found.contains(change)))?;
         Ok((found, waiting))
     }
 
@@ -573,12 +575,34 @@ impl Reader<'_> {
     }
 
     fn remember(&self, head_sha: &str) -> Result<(), HistoryError> {
-        let mut pending = self.pending()?;
-        if !pending.changes.iter().any(|change| change == head_sha) {
-            pending.changes.push(head_sha.to_owned());
-            self.put_json(&self.key("pending", "changes"), &pending)?;
+        self.update_pending(|pending| {
+            if !pending.changes.iter().any(|change| change == head_sha) {
+                pending.changes.push(head_sha.to_owned());
+            }
+        })
+    }
+
+    /// Change the list of changes waiting for a result under a claim on it, so that two
+    /// programs changing it at once each keep the other's change. A cache without claims
+    /// changes it without one.
+    fn update_pending(&self, change: impl FnOnce(&mut Pending)) -> Result<(), HistoryError> {
+        let key = self.key("pending", "changes");
+        let claim = loop {
+            match self.cache().claim(&key, CLAIM_SECONDS, None) {
+                Ok(ClaimState::Granted { claim }) => break Some(claim),
+                Ok(ClaimState::Held) => std::thread::sleep(POLL),
+                Ok(ClaimState::Unsupported) | Err(_) => break None,
+            }
+        };
+        let outcome = self.pending().and_then(|mut pending| {
+            change(&mut pending);
+            self.put_json(&key, &pending)
+        });
+        if let Some(claim) = claim {
+            // A release that fails leaves the claim to run out.
+            let _ = self.cache().release(&key, claim.as_str());
         }
-        Ok(())
+        outcome
     }
 
     fn put_json(&self, key: &str, value: &impl Serialize) -> Result<(), HistoryError> {

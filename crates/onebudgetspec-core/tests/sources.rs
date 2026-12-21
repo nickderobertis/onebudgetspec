@@ -1023,3 +1023,125 @@ fn a_listing_cut_short_is_asked_again_from_where_the_last_whole_one_ended() {
         "a cut-short listing moves neither the key asked after nor the revision"
     );
 }
+
+#[test]
+fn takers_of_a_lapsed_host_claim_at_once_are_granted_it_one_at_most() {
+    let dir = tempfile::tempdir().unwrap();
+    let hung = HostCache::new(dir.path());
+    assert!(matches!(
+        hung.claim("k", 0, None).unwrap(),
+        ClaimState::Granted { .. }
+    ));
+    std::thread::sleep(Duration::from_millis(20));
+    let start = std::sync::Barrier::new(8);
+    let granted: usize = std::thread::scope(|scope| {
+        let takers: Vec<_> = (0..8)
+            .map(|_| {
+                scope.spawn(|| {
+                    let cache = HostCache::new(dir.path());
+                    start.wait();
+                    matches!(
+                        cache.claim("k", 15, None).unwrap(),
+                        ClaimState::Granted { .. }
+                    )
+                })
+            })
+            .collect();
+        takers
+            .into_iter()
+            .map(|taker| usize::from(taker.join().unwrap()))
+            .sum()
+    });
+    assert_eq!(granted, 1);
+}
+
+#[test]
+fn changes_remembered_at_once_by_several_programs_are_all_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let changes: Vec<String> = (0..8).map(|at| format!("change-{at}")).collect();
+    std::thread::scope(|scope| {
+        for change in &changes {
+            let dir = dir.path();
+            scope.spawn(move || {
+                let store = Store::new(Asking(Recorder::default()), HostCache::new(dir));
+                let found = history::change_result(&store, &Unit::new("owner/repo"), change);
+                assert!(found.unwrap().is_none());
+            });
+        }
+    });
+    let store = Store::new(Asking(Recorder::default()), HostCache::new(dir.path()));
+    let refreshed = history::refresh(&store, &[Unit::new("owner/repo")]).unwrap();
+    let mut waiting = refreshed[0].waiting.clone();
+    waiting.sort();
+    assert_eq!(waiting, changes);
+}
+
+/// A provider in process for a quiet host whose first listing of commits it cuts short.
+struct CommitsCutShort {
+    commits: Vec<history::Commit>,
+    queries: std::sync::Arc<Mutex<Vec<Option<String>>>>,
+}
+
+impl Provider for CommitsCutShort {
+    fn workspace(&self, _: &Path) -> Result<Workspace, ProviderError> {
+        Err(ProviderError::new("no checkout"))
+    }
+
+    fn entries(&self, _: &EntriesQuery) -> Result<Listing, ProviderError> {
+        Ok(Listing::new(Vec::new(), true, None, Cost::default()))
+    }
+
+    fn entry(&self, _: &str, _: &str, _: &Path) -> Result<Downloaded, ProviderError> {
+        Err(ProviderError::new("no entry"))
+    }
+
+    fn commits(&self, query: &CommitsQuery) -> Result<CommitListing, ProviderError> {
+        let mut queries = self.queries.lock().unwrap();
+        queries.push(query.after.clone());
+        let listed = |count: usize| {
+            self.commits
+                .iter()
+                .take(count)
+                .map(|commit| history::provider::ListedCommit::new(commit.clone(), Vec::new()))
+                .collect()
+        };
+        Ok(if queries.len() == 1 {
+            CommitListing::new(listed(1), false, Cost::new(1, 1))
+        } else {
+            CommitListing::new(listed(self.commits.len()), true, Cost::new(1, 1))
+        })
+    }
+}
+
+#[test]
+fn a_commit_listing_cut_short_is_asked_again_from_where_the_last_whole_one_ended() {
+    let dir = tempfile::tempdir().unwrap();
+    let generated = Scenario::new(23, 3).generate();
+    let folder = dir.path().join("runs");
+    for (at, run) in generated.runs.iter().enumerate() {
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(
+            folder.join(format!("{at}.json")),
+            serde_json::to_vec(run).unwrap(),
+        )
+        .unwrap();
+    }
+    let queries = std::sync::Arc::new(Mutex::new(Vec::new()));
+    let provider = CommitsCutShort {
+        commits: generated.base.commits.clone(),
+        queries: std::sync::Arc::clone(&queries),
+    };
+    let store = Store::new(provider, Memory::default());
+    let unit = Unit::new("owner/repo").measured(Measurements::Folder { path: folder });
+    // The first listing holds only the newest commit; the older runs' commits are missing,
+    // so the read lists again, from the start, and holds all three.
+    let held = history::held(&store, &unit).unwrap();
+    assert_eq!(held.commits().len(), 3);
+    assert_eq!(*queries.lock().unwrap(), [None, None]);
+    history::held(&store, &unit).unwrap();
+    assert_eq!(
+        queries.lock().unwrap().len(),
+        2,
+        "a whole listing covers every run"
+    );
+}

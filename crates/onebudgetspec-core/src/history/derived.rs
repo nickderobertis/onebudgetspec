@@ -377,6 +377,7 @@ impl Held {
                     .map(|version| {
                         let (mut declared, extras) = version.listed.split();
                         declared.threshold = finite(version.threshold)?;
+                        crate::comparison::validate_declarations([&declared]).ok()?;
                         Some((declared, extras))
                     })
                     .collect::<Option<_>>()?;
