@@ -97,4 +97,4 @@ __all__ = [
 ]
 
 #: The version of this package, which releases in lock step with the ``onebudgetspec`` binary.
-__version__ = "0.3.0"
+__version__ = "0.3.1"
