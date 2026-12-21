@@ -126,30 +126,31 @@ test("a judged input compares as the command line reports it, typed", async () =
 
 test("an input an earlier release saved keeps its figures and gets the shared flags", async () => {
   const dir = scratch();
-  const golden = JSON.parse(readFileSync(join(FIXTURES, "v0.2.0-outcomes.json"), "utf8"))[
-    "onepipeline-ui-686.json"
-  ] as { rows: Record<string, unknown>[] };
+  const recorded = JSON.parse(readFileSync(join(FIXTURES, "scope-differences.v0.3.0.json"), "utf8"))
+    .report as { rows: Record<string, unknown>[] };
   const report = await compare({
-    input: join(FIXTURES, "onepipeline-ui-686.json"),
+    input: join(FIXTURES, "scope-differences.json"),
     binary: builtBinary(),
     cwd: dir,
   });
-  expect(report.rows.length).toBe(golden.rows.length);
-  report.rows.forEach((row, index) => {
-    const was = golden.rows[index] ?? {};
-    expect([row.id, row.verdict ?? null, row.baseline_n]).toEqual([
-      was.id,
-      was.verdict,
-      was.baseline_n,
-    ] as never);
-    expect([row.mean ?? null, row.sd ?? null]).toEqual([was.mean, was.sd] as never);
-    expect([row.percent_change ?? null, row.sigma_change ?? null]).toEqual([
-      was.percent_change,
-      was.sigma_change,
-    ] as never);
-    // One SD from the 20-commit mean flagged a row; its expected range holds them all.
-    expect(row.flag).toBe(false);
-  });
+  const kept = [
+    "id",
+    "verdict",
+    "baseline_n",
+    "mean",
+    "sd",
+    "percent_change",
+    "sigma_change",
+    "unavailable",
+  ] as const;
+  expect(report.rows.map((row) => kept.map((key) => row[key] ?? null))).toEqual(
+    recorded.rows.map((row) => kept.map((key) => row[key] ?? null)) as never,
+  );
+  // The expected range of all eight base runs flags these two, whatever their timeouts.
+  expect(report.rows.filter((row) => row.flag).map((row) => row.id)).toEqual([
+    "same",
+    "timeout-all",
+  ]);
   expect(report.diagnostics.filter((note) => note === NOT_SAVED).length).toBe(1);
   expect(report.analysis?.regressions_saved ?? false).toBe(false);
   const widgets = join(FIXTURES, "example-widgets-failed-check.json");

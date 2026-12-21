@@ -658,6 +658,9 @@ fn a_saved_comparison_replays_with_nothing_but_its_own_file() {
     assert_eq!(alone.report("text", &[], &[]).stdout, render_text(&before));
 }
 
+/// How a replay is run: named, with its arguments and its environment.
+type Replayed<'a> = (&'a str, &'a [&'a str], &'a [(&'a str, &'a str)]);
+
 /// What a replay says when other settings are in force than its judgement was made with.
 const SAVED_JUDGEMENT: &str = "This shows the judgement saved with this comparison, made with";
 
@@ -684,7 +687,7 @@ fn other_settings_change_nothing_in_a_replay_and_the_report_says_so() {
         .join("home")
         .join(".config")
         .join("onebudgetspec");
-    let otherwise: [(&str, &[&str], &[(&str, &str)]); 3] = [
+    let otherwise: [Replayed<'_>; 3] = [
         ("a flag", &["--set", "analysis.min_noise_ratio=9"], &[]),
         (
             "a variable",

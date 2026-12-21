@@ -120,23 +120,15 @@ def test_a_judged_input_compares_as_the_command_line_reports_it(
 def test_an_input_an_earlier_release_saved_keeps_its_figures_and_gets_the_shared_flags(
     tmp_path: Path, built_binary: Path
 ) -> None:
-    """v0.2.0's verdicts and figures, no flag, and a diagnostic saying what was not saved."""
-    golden = json.loads((FIXTURES / "v0.2.0-outcomes.json").read_text())["onepipeline-ui-686.json"]
-    report = compare(FIXTURES / "onepipeline-ui-686.json", binary=built_binary, cwd=tmp_path)
-    for row, was in zip(report.rows, golden["rows"], strict=True):
-        assert (row.id, row.verdict, row.baseline_n, row.mean, row.sd) == (
-            was["id"],
-            was["verdict"],
-            was["baseline_n"],
-            was["mean"],
-            was["sd"],
-        )
-        assert (row.percent_change, row.sigma_change) == (
-            was["percent_change"],
-            was["sigma_change"],
-        )
-        # One SD from the 20-commit mean flagged a row; its expected range holds them all.
-        assert not row.flag
+    """0.3.0's verdicts, order, figures and reasons; shared flags; a note of what is unsaved."""
+    recorded = json.loads((FIXTURES / "scope-differences.v0.3.0.json").read_text())["report"]
+    report = compare(FIXTURES / "scope-differences.json", binary=built_binary, cwd=tmp_path)
+    kept = ("verdict", "baseline_n", "mean", "sd", "percent_change", "sigma_change", "unavailable")
+    assert [row.id for row in report.rows] == [row["id"] for row in recorded["rows"]]
+    for row, was in zip(report.rows, recorded["rows"], strict=True):
+        assert [getattr(row, key) for key in kept] == [was.get(key) for key in kept]
+    # The expected range of all eight base runs flags these two, whatever their timeouts.
+    assert [row.id for row in report.rows if row.flag] == ["same", "timeout-all"]
     assert report.diagnostics.count(NOT_SAVED) == 1
     assert report.analysis is not None and not report.analysis.regressions_saved
     widgets = FIXTURES / "example-widgets-failed-check.json"

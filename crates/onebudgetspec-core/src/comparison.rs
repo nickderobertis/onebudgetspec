@@ -180,6 +180,12 @@ pub struct RollingHistory {
 // llmlint: ignore-end[invalid_states_unrepresentable]
 
 /// Compare saved observations without executing a measurement.
+///
+/// Its `flag` is 0.3.0's: an adverse move of at least one standard deviation from the mean
+/// of at most 20 base commits, or any adverse change of a constant one. The `report`
+/// command and both SDKs flag by the history's expected range instead, as
+/// [`crate::measured::compare`] does from this function's verdicts, order and figures; a
+/// Rust caller wanting the flag they show calls that.
 #[must_use]
 pub fn compare(input: &ComparisonInput) -> ComparisonReport {
     let mut report = ComparisonReport {

@@ -353,6 +353,7 @@ fn the_schema_bundle_preserves_old_roots_and_adds_saved_report_subjects_figures_
             "config-show",
             "delivery-result",
             "figures",
+            "history-change",
             "history-pack",
             "list-report",
             "publish-request",

@@ -46,12 +46,15 @@ reports, and `check --subjects`'s subjects document and answer (`subjects.rs`, t
 `CheckReport` unchanged, which `tests/schema.rs` reconciles), `record`'s `figures`,
 `config show`'s `config-show` and the compact saved history `history-pack`
 (`history/pack.rs`, results and carried steps as arrays whose schemas `tests/pack.rs` holds
-written files to); `onebudgetspec schema` emits them. 0.3.0's public structs and
+written files to) and one change's `history-change` (`history/change.rs`, its rows the
+history's `BudgetRow`s); `onebudgetspec schema` emits them. 0.3.0's public structs and
 enums are frozen (`compatibility.rs` builds a 0.3.0 program against this tree): what a
 result, budget or run adds lives in `measured.rs`'s `#[non_exhaustive]` types, whose one
 wire struct per document (`measured/wire.rs`) writes today's bytes when nothing is added and
 lets today's types read a document that carries additions; the `budgets-file`,
-`check-report`, `list-report` and `budget-run` roots are emitted from it, and
+`check-report`, `list-report` and `budget-run` roots are emitted from it, and the
+`comparison-input` and `comparison-report` roots from `measured/comparison.rs`'s, whose
+optional `analysis` is the saved judgement a replay writes back byte for byte, and
 `tests/schema.rs` holds each, less its optional additions, to today's type's schema. Never hand-write a copy: generate it or
 reconcile it with a test. A schema change bumps `SCHEMA_BUNDLE_VERSION` and re-records
 `schema.golden` in the same change. Other repositories build against this contract, so
@@ -76,6 +79,10 @@ regenerates them, and each generator's `--check` runs under its project's `lint`
   `check_subjects_with`), `list_report`, `schema_bundle`, `report`, `compare`, `render_markdown`,
   `render_text` and `merge_standing_report`, in process; beside them `check_measured`,
   `list_measured`, `record_measured` and `Report` (`measured`), `config::resolve`, and
+  `measured::compare`, `render_markdown` and `render_text` (the report's flag by the
+  history's expected range, over a `MeasuredInput` that `from_history` saves with its
+  judgement), `config::resolve_for_result`, `history::change` (one change's result judged
+  before it lands and followed after), and
   `history::analyse` (steps, shifts, gradual moves, suspects and regressions followed to
   their end over saved runs, no I/O) with `history::overview` and `row` (each budget's one
   row and state over a window, ranked, with totals) and `history::pack_append` (the compact
@@ -84,10 +91,11 @@ regenerates them, and each generator's `--check` runs under its project's `lint`
   whose tests build histories with the `testing` feature's seeded generator. Owes
   `crates/onebudgetspec-core/tests/` (`subjects.rs` for `check_subjects`, `render_text.rs` for
   `render_text`, `measured.rs`, `config.rs`, and `history.rs`, `comparable_results.rs` and
-  `regressions.rs` for `history`, `pack.rs` for `pack_append`) and
+  `regressions.rs` for `history`, `pack.rs` for `pack_append`, `history_change.rs` for `change`,
+`measured_comparison.rs` for `measured::compare`) and
   `crates/onebudgetspec-history-scale` (5,000 budgets over 200 commits, release build, selected
   only by the compact history's sources, which its targets name as inputs) and, through the binary, every journey and
-  conformance case; `report` the `rust_report.rs` journey, `Report` `sample_reporting.rs`,
+  conformance case; `measured::compare` and `change` the `comparison.rs` journey, `report` the `rust_report.rs` journey, `Report` `sample_reporting.rs`,
   `record_measured` `record.rs`.
 - **Python** — `onebudgetspec-sdk` (`pip install onebudgetspec-sdk`, requiring
   `onebudgetspec-cli==` the workspace version): `check`, `check_subjects`, `record`,
