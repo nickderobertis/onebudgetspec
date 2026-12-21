@@ -925,8 +925,16 @@ fn finish(base: &Base, stretch: Gathering, settings: &AnalysisSettings) -> Stret
     finished.changes = segments
         .moves
         .iter()
-        .filter(|found| found.substantial)
-        .map(|found| suspected(base, &finished, &distinct, &positions, found))
+        .map(|found| {
+            suspected(
+                base,
+                &finished,
+                &distinct,
+                &positions,
+                &segments.steps,
+                found,
+            )
+        })
         .collect();
     finished
 }
@@ -937,41 +945,60 @@ fn suspected(
     stretch: &Stretch,
     distinct: &[Distinct],
     positions: &[usize],
+    segments: &[steps::Segment],
     found: &steps::Move,
 ) -> Found {
     let commit_of = |index: usize| stretch.points[distinct[index].point].commit.clone();
-    let (opening, closing) = found.span;
-    let suspects = match found.kind {
-        ChangeKind::Gradual => Suspects {
-            commits: Vec::new(),
-            total: 0,
-            span: Some(Span {
-                first: commit_of(opening),
-                last: commit_of(closing),
-            }),
-        },
-        ChangeKind::Shift | ChangeKind::Result => {
-            let point = distinct[opening].point;
+    let (change, suspects, step) = match *found {
+        steps::Move::Gradual {
+            step,
+            first,
+            last,
+            size,
+        } => (
+            change(size, ChangeKind::Gradual, distinct[first].at, false),
+            Suspects {
+                commits: Vec::new(),
+                total: 0,
+                span: Some(Span {
+                    first: commit_of(first),
+                    last: commit_of(last),
+                }),
+            },
+            step,
+        ),
+        steps::Move::Shift { step, size } => {
+            let first = segments[step].from;
+            let point = distinct[first].point;
             // The point before it holding a value bounds the range: what lies between was
             // not measured, and a replay before it was the old level's.
             let older = (0..point)
                 .rev()
                 .find(|at| matches!(stretch.points[*at].reading, Reading::Value { .. }))
                 .map(|at| positions[at]);
-            between(base, older, positions[point])
+            let from_zero = stretch.steps[step - 1].noise == Noise::Zero;
+            (
+                change(size, ChangeKind::Shift, distinct[first].at, from_zero),
+                between(base, older, positions[point]),
+                step,
+            )
         }
     };
     Found {
-        change: Change {
-            amount: found.amount,
-            percent: found.percent,
-            noise_ratio: found.noise_ratio,
-            kind: found.kind,
-            began_at: distinct[opening].at,
-            from_zero: found.from_zero,
-        },
+        change,
         suspects,
-        step: found.step,
+        step,
+    }
+}
+
+fn change(size: steps::Size, kind: ChangeKind, began_at: DateTime<Utc>, from_zero: bool) -> Change {
+    Change {
+        amount: size.amount,
+        percent: size.percent,
+        noise_ratio: size.noise_ratio,
+        kind,
+        began_at,
+        from_zero,
     }
 }
 

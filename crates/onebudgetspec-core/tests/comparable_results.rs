@@ -749,3 +749,236 @@ fn where_only_the_percentage_passes_the_finite_range_the_change_stands_without_o
     assert!((change.amount - 1e10).abs() < 1.0);
     assert_eq!(change.kind, ChangeKind::Result);
 }
+
+/// Fail `result`'s measurement, saying why.
+fn fail(result: &mut CheckResult, reason: &str) {
+    result.verdict = Verdict::Error;
+    result.actual = None;
+    result.headroom = None;
+    result.headroom_percent = None;
+    result.error = Some(reason.into());
+}
+
+#[test]
+fn an_invalid_current_run_judges_nothing_and_says_why() {
+    let generated = known();
+    let mut current = generated.run_at(79).unwrap().clone();
+    current.run.head_sha = "pull-request-head".into();
+    current.run.results.results[0].verdict = Verdict::Over;
+    let history = analyse(
+        &generated.base,
+        &generated.saved(),
+        Some(&current),
+        &settings(),
+    );
+    assert_eq!(history.budgets.len(), 3);
+    for budget in &history.budgets {
+        let current = budget.current.as_ref().unwrap();
+        let Standing::Unjudged { reason } = &current.standing else {
+            panic!("judged: {current:?}");
+        };
+        assert!(
+            reason.starts_with("the current run is not valid: known-0:"),
+            "{reason}"
+        );
+        assert!(matches!(current.reading, Reading::Absent { .. }));
+    }
+    // Its stretches are the base history's, as without it.
+    let without = analysed(&generated);
+    for (with, alone) in history.budgets.iter().zip(&without.budgets) {
+        assert_eq!(with.stretches, alone.stretches);
+    }
+}
+
+#[test]
+fn a_current_result_that_failed_was_unavailable_or_is_missing_keeps_its_reason_unjudged() {
+    let generated = known();
+    let mut current = generated.run_at(79).unwrap().clone();
+    current.run.head_sha = "pull-request-head".into();
+    fail(
+        &mut current.run.results.results[0],
+        "the command exited with status 3",
+    );
+    current.run.results.results.remove(1);
+    current.run.unavailable.push(UnavailableBudget {
+        file: "budgets.yaml".into(),
+        id: "known-1".into(),
+        reason: "its runner was offline".into(),
+    });
+    current.run.results.results.remove(1);
+    let history = analyse(
+        &generated.base,
+        &generated.saved(),
+        Some(&current),
+        &settings(),
+    );
+    assert!(history.rejected.is_empty(), "{:?}", history.rejected);
+    for (budget, expected) in history.budgets.iter().zip([
+        "the command exited with status 3",
+        "its runner was offline",
+        "measurement absent or incomplete",
+    ]) {
+        let current = budget.current.as_ref().unwrap();
+        assert_eq!(
+            current.reading,
+            Reading::Absent {
+                reason: expected.into()
+            }
+        );
+        assert!(
+            matches!(&current.standing, Standing::Unjudged { reason } if reason == expected),
+            "{current:?}"
+        );
+    }
+}
+
+#[test]
+fn a_budget_only_the_current_run_catalogs_has_no_history_and_is_not_judged() {
+    let generated = known();
+    let mut plan = Plan::new(29, 80);
+    plan.budgets.push(BudgetPlan::new("known-0", 50.0, 2.0));
+    plan.budgets.push(BudgetPlan::new("brand-new", 5.0, 1.0));
+    let mut current = plan.generate().runs.pop().unwrap();
+    current.run.head_sha = "pull-request-head".into();
+    let history = analyse(
+        &generated.base,
+        &generated.saved(),
+        Some(&current),
+        &settings(),
+    );
+    let new = history.budget("budgets.yaml", "brand-new").unwrap();
+    assert!(new.stretches.is_empty());
+    assert!(new.newest().is_none());
+    let standing = &new.current.as_ref().unwrap().standing;
+    assert!(
+        matches!(standing, Standing::Unjudged { reason } if reason == "no base run measures it"),
+        "{standing:?}"
+    );
+    // A base budget the current run does not catalog has no current result.
+    assert_eq!(
+        history.budget("budgets.yaml", "known-1").unwrap().current,
+        None
+    );
+}
+
+#[test]
+fn only_20_commit_files_are_analysed_over_the_newest_one_and_say_so() {
+    let generated = known();
+    let rolling = |from: usize, to: usize| {
+        let runs: Vec<serde_json::Value> = (from..to)
+            .map(|at| serde_json::to_value(generated.run_at(at).unwrap()).unwrap())
+            .collect();
+        serde_json::to_vec(&serde_json::json!({
+            "schema_version": 1,
+            "repository": generated.base.repository,
+            "base_ref": generated.base.base_ref,
+            "runs": runs,
+        }))
+        .unwrap()
+    };
+    let commits = |history: &History| -> Vec<_> {
+        history
+            .commits
+            .iter()
+            .map(|commit| commit.sha.clone())
+            .collect()
+    };
+    let expected = |from: usize, to: usize| -> Vec<_> {
+        (from..to)
+            .map(|at| generated.commit(at).sha.clone())
+            .collect()
+    };
+    let mut saved = SavedRuns::new();
+    saved.read("older.json", &rolling(40, 60));
+    saved.read("newer.json", &rolling(50, 70));
+    let history = analyse(&generated.base, &saved, None, &settings());
+    assert_eq!(history.reach, onebudgetspec_core::history::Reach::Limited);
+    assert_eq!(commits(&history), expected(50, 70));
+
+    // Two files whose newest commit is the same: the one handed over later.
+    let mut saved = SavedRuns::new();
+    saved.read("first.json", &rolling(45, 65));
+    saved.read("second.json", &rolling(50, 65));
+    let history = analyse(&generated.base, &saved, None, &settings());
+    assert_eq!(commits(&history), expected(50, 65));
+
+    // One run of its own beside them, and every run is analysed.
+    saved.add("one run", generated.run_at(10).unwrap().clone());
+    let history = analyse(&generated.base, &saved, None, &settings());
+    assert_eq!(history.reach, onebudgetspec_core::history::Reach::Full);
+    assert_eq!(history.commits.len(), 21);
+}
+
+#[test]
+fn a_replay_is_known_by_start_and_end_where_only_one_result_states_measured_at() {
+    use onebudgetspec_core::measured::Extras;
+    let generated = known();
+    let mut runs = generated.clone();
+    let stated = runs.runs[30].run.results.results[0].ended_at;
+    let mut extras = Extras::default();
+    extras.measured_at = Some(stated);
+    runs.runs[30].set_extras("budgets.yaml", "known-0", extras);
+    // Commit 31 states none, with commit 30's start and end: a replay.
+    let earlier = runs.runs[30].run.results.results[0].clone();
+    let later = &mut runs.runs[31].run.results.results[0];
+    later.started_at = earlier.started_at;
+    later.ended_at = earlier.ended_at;
+    // Commit 33 states none, after commit 32 stated one; its own times: not a replay.
+    let mut extras = Extras::default();
+    extras.measured_at = Some(runs.runs[32].run.results.results[0].started_at);
+    runs.runs[32].set_extras("budgets.yaml", "known-0", extras);
+    let stretch = analysed(&runs).budgets[0].newest().unwrap().clone();
+    let replayed = |at: usize| match stretch.points[at].reading {
+        Reading::Value { replayed, .. } => replayed,
+        _ => panic!("no value at {at}"),
+    };
+    assert!(!replayed(30));
+    assert!(replayed(31));
+    assert!(!replayed(32));
+    assert!(!replayed(33));
+}
+
+#[test]
+fn more_than_20_suspects_list_the_newest_20_oldest_first_and_count_them_all() {
+    let mut plan = Plan::new(37, 90);
+    let mut budget = BudgetPlan::new("long-gap", 100.0, 1.0);
+    budget.events.push(Event::Shift { at: 50, by: 10.0 });
+    plan.budgets.push(budget);
+    // Commits 20 to 50 saved no run, so 51 is the first to show the new level.
+    plan.unmeasured.extend(20..=50);
+    let generated = plan.generate();
+    let history = analysed(&generated);
+    let found = &history.budgets[0].newest().unwrap().changes[0];
+    assert_eq!(found.suspects.total, 32);
+    let newest: Vec<_> = (32..=51).map(|at| generated.commit(at).clone()).collect();
+    assert_eq!(found.suspects.commits, newest);
+}
+
+#[test]
+fn a_changed_catalog_begins_a_stretch_even_where_that_run_measured_nothing() {
+    let mut generated = changed(
+        Event::Unit {
+            at: 60,
+            unit: "ms".into(),
+            factor: 1000.0,
+        },
+        Event::Limit {
+            at: 199,
+            threshold: 1e6,
+        },
+        &[],
+    );
+    fail(
+        &mut generated.runs[60].run.results.results[0],
+        "the command exited with status 1",
+    );
+    let history = analysed(&generated);
+    let budget = one(&history);
+    assert_eq!(budget.stretches.len(), 2);
+    let began = budget.stretches[1].began.as_ref().unwrap();
+    assert_eq!(began.commits, [generated.commit(60).clone()]);
+    assert!(matches!(
+        budget.stretches[1].points[0].reading,
+        Reading::Absent { .. }
+    ));
+}

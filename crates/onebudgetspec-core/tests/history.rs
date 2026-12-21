@@ -40,11 +40,15 @@ fn indexes(generated: &Generated) -> HashMap<String, usize> {
         .collect()
 }
 
-/// Whether a budget's newest stretch was reported changed by an upward shift at commit
-/// `at`: a step accepted within five commits of it, rising, whether or not its size stood
-/// to the end; or, where the earlier side's noise was too unsettled for the shift rule's
-/// size gate, a gradual move (manager ruling a12: a budget that moved is still flagged).
-fn found_shift(budget: &BudgetHistory, commits: &HashMap<String, usize>, at: usize) -> bool {
+/// Whether a budget's newest stretch reports it changed, upward, at commit `at`: a step
+/// accepted within five commits of it, whether or not its size stood to the end; or a
+/// gradual move whose span covers it, as the shift rule's size gate refuses a split while
+/// the earlier side's noise is still unsettled, and a budget that moved is still flagged.
+fn reported_changed_at(
+    budget: &BudgetHistory,
+    commits: &HashMap<String, usize>,
+    at: usize,
+) -> bool {
     budget.newest().is_some_and(|stretch| {
         let stepped = stretch.steps.windows(2).any(|pair| {
             pair[1].mean > pair[0].mean
@@ -53,10 +57,13 @@ fn found_shift(budget: &BudgetHistory, commits: &HashMap<String, usize>, at: usi
                     .as_ref()
                     .is_some_and(|commit| commits[&commit.sha].abs_diff(at) <= 5)
         });
-        let gradual = stretch
-            .changes
-            .iter()
-            .any(|found| found.change.kind == ChangeKind::Gradual && found.change.amount > 0.0);
+        let gradual = stretch.changes.iter().any(|found| {
+            found.change.kind == ChangeKind::Gradual
+                && found.change.amount > 0.0
+                && found.suspects.span.as_ref().is_some_and(|span| {
+                    (commits[&span.first.sha]..=commits[&span.last.sha]).contains(&at)
+                })
+        });
         stepped || gradual
     })
 }
@@ -97,7 +104,7 @@ fn a_shift_of_4_noises_is_found(shape: Shape) {
                     }],
                 )
             },
-            |budget, generated| found_shift(budget, &indexes(generated), before),
+            |budget, generated| reported_changed_at(budget, &indexes(generated), before),
         );
         assert!(
             found >= least,
@@ -163,10 +170,9 @@ fn a_shift_of_6_noises_names_exactly_its_commit_or_its_unmeasured_range_in_bell_
 
 #[test]
 fn a_shift_of_6_noises_names_exactly_its_commit_or_its_unmeasured_range_in_right_tailed_noise() {
-    // 96 in 100 here, not 98, by manager ruling a12: 976 of these 1,000 budgets name the
-    // exact commit (the spike measured 97.9%), and every miss names the commit just before
-    // the shift, whose value fell in the right tail past the midpoint of the two levels,
-    // so the least-squares split lands one commit early.
+    // 96 in 100 here, not 98: 976 of these 1,000 budgets name the exact commit, and every
+    // miss names the commit just before the shift, whose value fell in the right tail past
+    // the midpoint of the two levels, so the least-squares split lands one commit early.
     a_shift_of_6_noises_names_exactly_its_commit_or_its_unmeasured_range(Shape::RightTailed, 960);
 }
 

@@ -10,8 +10,8 @@ use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock, PoisonError};
 
 use super::{
-    AnalysisSettings, ChangeKind, GRADUAL_EVIDENCE, GRADUAL_MIN_MEASUREMENTS, GRADUAL_SHARE,
-    LARGEST_RATIO, Noise, SHIFT_EVIDENCE,
+    AnalysisSettings, GRADUAL_EVIDENCE, GRADUAL_MIN_MEASUREMENTS, GRADUAL_SHARE, LARGEST_RATIO,
+    Noise, SHIFT_EVIDENCE,
 };
 
 /// Why a stretch's figures give no baseline: finite values whose statistics are not.
@@ -36,21 +36,35 @@ pub(super) struct Level {
     pub high: f64,
 }
 
-/// A move from the step before `step` into it.
-#[derive(Debug, Clone, PartialEq)]
-pub(super) struct Move {
-    /// The index of the step the move leads into.
-    pub step: usize,
-    pub kind: ChangeKind,
+/// How large a move is.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct Size {
     pub amount: f64,
     pub percent: Option<f64>,
     pub noise_ratio: f64,
-    pub from_zero: bool,
-    /// The distinct measurements the move covers: a shift's first new one, twice; a gradual
-    /// move's first and last.
-    pub span: (usize, usize),
-    /// Whether it is a substantial change; a shift that settled under the smallest size is not.
-    pub substantial: bool,
+}
+
+/// A substantial change from the step before `step` into it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) enum Move {
+    /// A lasting shift, its size over the whole of both steps; the new step's first
+    /// measurement is its first at the new level.
+    Shift { step: usize, size: Size },
+    /// A gradual move over the distinct measurements `first..=last`.
+    Gradual {
+        step: usize,
+        first: usize,
+        last: usize,
+        size: Size,
+    },
+}
+
+impl Move {
+    fn size_mut(&mut self) -> &mut Size {
+        match self {
+            Self::Shift { size, .. } | Self::Gradual { size, .. } => size,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -74,20 +88,28 @@ pub(super) fn segment(values: &[f64], settings: &AnalysisSettings) -> Result<Seg
         settings,
     };
     let mut bounds = vec![0];
+    // Each gradual move by the first measurement of the step it leads into.
     let mut gradual: Vec<(usize, Move)> = Vec::new();
     let mut start = 0;
     for end in 1..=scaled.len() {
         if let Some(at) = rules.split(start, end) {
             bounds.push(at);
             start = at;
-        } else if let Some(found) = rules.gradual(start, end) {
+        } else if let Some(size) = rules.gradual(start, end) {
             let at = end - (end - start) / 3;
+            let found = Move::Gradual {
+                step: bounds.len(),
+                first: start,
+                last: end - 1,
+                size,
+            };
             gradual.push((at, found));
             bounds.push(at);
             start = at;
         }
     }
     bounds.push(scaled.len());
+    // Every bound is past the one before, so no step is empty.
     let steps: Vec<Segment> = bounds
         .windows(2)
         .map(|pair| Segment {
@@ -97,33 +119,15 @@ pub(super) fn segment(values: &[f64], settings: &AnalysisSettings) -> Result<Seg
         })
         .collect();
     let moves = (1..steps.len())
-        .map(|step| {
-            let at = steps[step].from;
-            match gradual.iter().find(|(start, _)| *start == at) {
-                Some((_, found)) => Move {
-                    step,
-                    ..found.clone()
-                },
-                None => shift(
-                    &steps[step - 1].level,
-                    &steps[step].level,
-                    step,
-                    at,
-                    settings,
-                ),
-            }
-        })
+        .filter_map(
+            |step| match gradual.iter().find(|(at, _)| *at == steps[step].from) {
+                Some((_, found)) => Some(*found),
+                None => shift(&steps[step - 1].level, &steps[step].level, settings)
+                    .map(|size| Move::Shift { step, size }),
+            },
+        )
         .collect();
-    unscale(
-        Segments {
-            steps: steps
-                .into_iter()
-                .filter(|step| step.to > step.from)
-                .collect(),
-            moves,
-        },
-        scale,
-    )
+    unscale(Segments { steps, moves }, scale)
 }
 
 /// The power of two every value is divided by: 1 unless the largest is so large that its
@@ -162,35 +166,24 @@ fn unscale(mut segments: Segments, scale: f64) -> Result<Segments, String> {
         }
     }
     for found in &mut segments.moves {
-        found.amount *= scale;
-        if !found.amount.is_finite() {
+        let size = found.size_mut();
+        size.amount *= scale;
+        if !size.amount.is_finite() {
             return Err(NOT_FINITE.into());
         }
     }
     Ok(segments)
 }
 
-/// A shift's size over the whole of both steps.
-fn shift(
-    before: &Level,
-    after: &Level,
-    step: usize,
-    at: usize,
-    settings: &AnalysisSettings,
-) -> Move {
+/// A shift's size over the whole of both steps, when it is still a substantial change.
+fn shift(before: &Level, after: &Level, settings: &AnalysisSettings) -> Option<Size> {
     let amount = after.mean - before.mean;
-    let noise = moved_noise(before, after.mean, settings);
-    let noise_ratio = ratio(amount, noise);
-    Move {
-        step,
-        kind: ChangeKind::Shift,
+    let noise_ratio = ratio(amount, moved_noise(before, after.mean, settings));
+    (noise_ratio >= settings.min_noise_ratio).then(|| Size {
         amount,
         percent: percent(amount, before.mean),
         noise_ratio,
-        from_zero: before.noise == Noise::Zero,
-        span: (at, at),
-        substantial: noise_ratio >= settings.min_noise_ratio,
-    }
+    })
 }
 
 /// The noise a move away from `before` is measured by: its own, or, from a step at exactly
@@ -325,8 +318,8 @@ impl Rules<'_> {
         (amount.abs() >= student(SHIFT_EVIDENCE, count - 2) * pooled * width).then_some(at)
     }
 
-    /// A gradual move over `from..to`, when the gradual-move rule finds one.
-    fn gradual(&self, from: usize, to: usize) -> Option<Move> {
+    /// The size of a gradual move over `from..to`, when the gradual-move rule finds one.
+    fn gradual(&self, from: usize, to: usize) -> Option<Size> {
         let count = to - from;
         if count < GRADUAL_MIN_MEASUREMENTS {
             return None;
@@ -343,15 +336,10 @@ impl Rules<'_> {
         {
             return None;
         }
-        Some(Move {
-            step: 0,
-            kind: ChangeKind::Gradual,
+        Some(Size {
             amount: change,
             percent: percent(change, line.start),
             noise_ratio: ratio(change, noise),
-            from_zero: false,
-            span: (from, to - 1),
-            substantial: true,
         })
     }
 }
