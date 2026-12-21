@@ -7,13 +7,20 @@
 //! one; an unknown key, a wrong type and a value out of range are refused at every layer with
 //! 2, naming the key and the layer, by `config show` and by a verb that would run something,
 //! which then runs nothing; so is a settings file that cannot be read, naming it and its
-//! layer, and a configuration variable that is not UTF-8, naming it.
+//! layer, and a configuration variable that is not UTF-8, naming it. A real check and a real
+//! record through the library, made into a saved run with the configuration's
+//! `saved_analysis`, save and reload what the project file, or the file `--config` names,
+//! states of `analysis`, never what a flag, a variable or the user file sets, and no
+//! `analysis` member when that file states none.
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use onebudgetspec_core::comparison::BudgetRun;
 use onebudgetspec_core::config::{self, Sources};
+use onebudgetspec_core::measured::{Figure, MeasuredRun};
+use onebudgetspec_core::{CommandOutput, load};
 use serde_json::{Value, json};
 
 use crate::common::{Fixture, Run, binary, file, output, reported, validate};
@@ -453,4 +460,157 @@ fn a_variable_that_is_not_utf_8_is_refused_naming_it() {
         command.env(kept, value);
     }
     Run::from(output(&mut command)).expect_status(0);
+}
+
+/// A saved run as the action composes one: a real check, or a real record of `figure`, of
+/// the working directory's budgets file through the library, made into a run by
+/// `MeasuredRun::from_parts` with the configuration's `saved_analysis`, written to
+/// `budget-run.json` and read back. The settings in force, the written document and the
+/// reloaded run.
+fn saved_run(
+    layers: &Layers,
+    resolve: &Sources,
+    figure: Option<f64>,
+) -> (config::Configuration, Value, MeasuredRun) {
+    let configuration = config::resolve(resolve).expect("the settings resolve");
+    let budgets = load(&[layers.working.join("budgets.yaml")], false).unwrap();
+    let all = budgets.all();
+    let report = match figure {
+        None => all.check_measured(CommandOutput::Streamed).report,
+        Some(value) => all.record_measured(&[Figure::new("speed", value)]).unwrap(),
+    };
+    let identity = BudgetRun {
+        schema_version: 1,
+        repository: "example/widgets".into(),
+        head_sha: "cccc".into(),
+        base_ref: "main".into(),
+        run_id: "run-7".into(),
+        run_url: "https://ci.example.test/run-7".into(),
+        attempt: 1,
+        completed_at: "2026-03-04T05:10:00Z".into(),
+        catalog: Vec::new(),
+        results: report.report.clone(),
+        unavailable: Vec::new(),
+        enforcement_exclude_labels: Vec::new(),
+        result_notes: Vec::new(),
+    };
+    let mut run = MeasuredRun::from_parts(identity, report, all.list_measured());
+    run.analysis = configuration.saved_analysis();
+    let path = layers.fixture.write(
+        "out/budget-run.json",
+        &serde_json::to_string_pretty(&run).unwrap(),
+    );
+    let written: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    validate("budget-run", &written);
+    let loaded: MeasuredRun = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(loaded, run, "the saved run reloads as it was written");
+    (configuration, written, loaded)
+}
+
+/// A budgets file in the working directory whose one budget reports `4` against a limit of 5.
+fn speed_budget(layers: &Layers) {
+    layers.fixture.budgets(
+        "repository/services/api/budgets.yaml",
+        &file(&[reported("speed", 4.0, "max", 5.0)]),
+    );
+}
+
+#[test]
+fn a_check_and_a_record_save_the_project_files_analysis_and_never_a_flag_variable_or_user_file() {
+    let layers = Layers::new();
+    speed_budget(&layers);
+    layers.project("analysis:\n  min_noise_ratio: 4.5\n  min_measurements: 7\n");
+    layers.user("analysis:\n  confidence: 0.99\n");
+    let sets = vec![
+        "analysis.min_measurements=9".to_owned(),
+        "analysis.min_measurements_after=6".to_owned(),
+    ];
+    let variables = vec![(variable("noise_floor_percent"), "4".to_owned())];
+    // The binary agrees with the library on what is in force, and where each came from.
+    let shown = layers.show(&sets, None, &variables);
+    let mut sources = Sources::new(&layers.working);
+    sources.sets.clone_from(&sets);
+    sources.environment = layers.environment(&variables);
+    for (figure, actual, verdict) in [(None, 4.0, "within"), (Some(6.0), 6.0, "over")] {
+        let (configuration, written, loaded) = saved_run(&layers, &sources, figure);
+        assert_eq!(
+            serde_json::to_value(&configuration).unwrap()["analysis"],
+            shown
+        );
+        let analysis = configuration.analysis.values();
+        // Each of the other layers changed the settings in force for this run ...
+        assert_eq!(analysis.min_measurements, 9);
+        assert_eq!(analysis.min_measurements_after, 6);
+        assert!((analysis.confidence - 0.99).abs() < f64::EPSILON);
+        assert!((analysis.noise_floor_percent - 4.0).abs() < f64::EPSILON);
+        assert!((analysis.min_noise_ratio - 4.5).abs() < f64::EPSILON);
+        // ... and only what the project file states is saved, the flag's 9 not among it.
+        assert_eq!(
+            written["analysis"],
+            json!({"min_noise_ratio": 4.5, "min_measurements": 7}),
+            "{figure:?}"
+        );
+        let saved = loaded
+            .analysis
+            .expect("the reloaded run keeps the settings");
+        assert_eq!(saved.min_noise_ratio, Some(4.5));
+        assert_eq!(saved.min_measurements, Some(7));
+        assert_eq!(saved.confidence, None);
+        assert_eq!(saved.min_measurements_after, None);
+        assert_eq!(saved.noise_floor_percent, None);
+        // The run holds this check's or this record's own result.
+        let result = &written["results"]["results"][0];
+        assert_eq!(result["actual"].as_f64(), Some(actual), "{result}");
+        assert_eq!(result["verdict"], verdict, "{result}");
+    }
+}
+
+#[test]
+fn a_file_named_by_config_is_the_one_saved_and_a_project_file_stating_no_analysis_saves_none() {
+    let layers = Layers::new();
+    speed_budget(&layers);
+    layers.project("analysis:\n  min_noise_ratio: 4.5\n");
+    layers.user("analysis:\n  confidence: 0.99\n");
+    let named = layers.fixture.write(
+        "elsewhere/settings.yaml",
+        "analysis:\n  confidence: 0.95\n  noise_floor_percent: 2.5\n",
+    );
+    let mut sources = Sources::new(&layers.working);
+    sources.config_file = Some(named.clone());
+    sources.environment = layers.environment(&[]);
+    layers.show(&[], Some(&named), &[]);
+    for figure in [None, Some(3.0)] {
+        let (configuration, written, loaded) = saved_run(&layers, &sources, figure);
+        assert!((configuration.analysis.values().confidence - 0.95).abs() < f64::EPSILON);
+        // The named file replaces both: neither the project's ratio nor the user's
+        // confidence is in force or saved.
+        assert!((configuration.analysis.values().min_noise_ratio - 3.0).abs() < f64::EPSILON);
+        assert_eq!(
+            written["analysis"],
+            json!({"confidence": 0.95, "noise_floor_percent": 2.5}),
+            "{figure:?}"
+        );
+        let saved = loaded
+            .analysis
+            .expect("the reloaded run keeps the settings");
+        assert_eq!(saved.confidence, Some(0.95));
+        assert_eq!(saved.noise_floor_percent, Some(2.5));
+        assert_eq!(saved.min_noise_ratio, None);
+    }
+
+    // A project file that states no `analysis`, under a user file, a variable and a flag
+    // that each change what is in force, saves a run with no `analysis` member at all.
+    layers.project("analysis: {}\n");
+    let mut sources = Sources::new(&layers.working);
+    sources.sets = vec!["analysis.min_measurements=9".into()];
+    sources.environment = layers.environment(&[(variable("noise_floor_percent"), "4".into())]);
+    for figure in [None, Some(3.0)] {
+        let (configuration, written, loaded) = saved_run(&layers, &sources, figure);
+        let analysis = configuration.analysis.values();
+        assert_eq!(analysis.min_measurements, 9);
+        assert!((analysis.confidence - 0.99).abs() < f64::EPSILON);
+        assert!((analysis.noise_floor_percent - 4.0).abs() < f64::EPSILON);
+        assert!(written.get("analysis").is_none(), "{written:#}");
+        assert_eq!(loaded.analysis, None);
+    }
 }
