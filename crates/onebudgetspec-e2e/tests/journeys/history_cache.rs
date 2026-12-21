@@ -654,13 +654,43 @@ fn a_cached_entry_that_cannot_be_read_is_fetched_again_never_an_error() {
         .find(|path| path.to_string_lossy().contains("entry"))
         .expect("an entry");
 
-    // A damaged entry is read again from the provider, once, and gives the same history.
-    fs::write(&entry, b"onebudgetspec-entry-1\n\x07\x00").expect("damaged");
-    let asked = host.count("entry");
-    assert_eq!(history::held(&store, &unit()).expect("held"), held);
-    assert_eq!(host.count("entry"), asked + 1);
-    assert_eq!(history::held(&store, &unit()).expect("held"), held);
-    assert_eq!(host.count("entry"), asked + 1, "and is held again");
+    // A damaged entry is read again from the provider, once, and gives the same history:
+    // a length cut short, another magic, a file name that is not UTF-8, a file name cut
+    // short and a file's content cut short.
+    let whole = fs::read(&entry).expect("the entry");
+    let magic = b"onebudgetspec-entry-1\n";
+    assert!(whole.starts_with(magic), "an entry opens with its magic");
+    let length = |count: u64| count.to_le_bytes().to_vec();
+    let mut other_magic = whole.clone();
+    other_magic[0] = b'O';
+    let damages = [
+        ("a length cut short", [&magic[..], b"\x07\x00"].concat()),
+        ("another magic", other_magic),
+        (
+            "a name not UTF-8",
+            [&magic[..], &length(1), b"\xff", &length(0)].concat(),
+        ),
+        (
+            "a name cut short",
+            [&magic[..], &length(10), b"ab"].concat(),
+        ),
+        (
+            "content cut short",
+            [&magic[..], &length(1), b"a", &length(10), b"xy"].concat(),
+        ),
+    ];
+    for (what, damage) in damages {
+        fs::write(&entry, &damage).expect("damaged");
+        let asked = host.count("entry");
+        assert_eq!(
+            history::held(&store, &unit()).expect("held"),
+            held,
+            "{what}"
+        );
+        assert_eq!(host.count("entry"), asked + 1, "{what}");
+        assert_eq!(history::held(&store, &unit()).expect("held"), held);
+        assert_eq!(host.count("entry"), asked + 1, "and is held again");
+    }
 }
 
 #[test]
