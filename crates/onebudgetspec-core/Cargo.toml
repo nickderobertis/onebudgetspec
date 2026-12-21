@@ -18,8 +18,9 @@ regex.workspace = true
 schemars.workspace = true
 serde.workspace = true
 # Each run of a file of many is read on its own, so one that does not parse leaves the
-# others.
-serde_json = { workspace = true, features = ["raw_value"] }
+# others; and every saved figure reads back as the bits it was written as, in the binary as
+# in the tests, so a result near its limit is never judged to contradict its own verdict.
+serde_json = { workspace = true, features = ["float_roundtrip", "raw_value"] }
 serde-saphyr.workspace = true
 serde_path_to_error.workspace = true
 # A compact history's summary names the file it was worked out from by its hash.

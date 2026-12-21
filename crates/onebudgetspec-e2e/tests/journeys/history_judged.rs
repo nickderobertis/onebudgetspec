@@ -1,0 +1,480 @@
+//! The built binary judges as the library does. The histories the library's own tests
+//! judge are served as CI entries and read through `history list`, `tree`, `budget`,
+//! `shifts` and `change`: a sudden and a gradual regression, one fixed, one accepted and one
+//! open since before the newest 200 runs with 12 worsening steps after it; budgets that
+//! changed their unit, command, limit and timeout; one removed, one renamed and one moved;
+//! one that is not commit related; figures whose statistics are not finite; a regression
+//! past any percentage; and unsound runs. Every command answers alike on a host holding
+//! every entry, after the derived file is deleted, on a fresh host given only the newest
+//! compact file, and from a folder; and as `history::analyse` judges the same runs, under the
+//! repository's own settings and with each one changed by a reader.
+
+use std::fs;
+use std::path::Path;
+
+use chrono::{DateTime, Utc};
+use onebudgetspec_core::history::{self, AnalysisSettings, RUN_FILE, Window};
+use onebudgetspec_core::testing::{Generated, Invalid};
+use onebudgetspec_e2e::history::{
+    CacheKind, Host, JUDGED, JUDGED_COMMITS, RESULTS, Setup, judged_history, save_history, saved_at,
+};
+use serde_json::{Value, json};
+
+use crate::common::{Run, run_in, validate};
+
+const SINCE: &str = "2026-01-01T00:00:00Z";
+const UNTIL: &str = "2026-02-01T00:00:00Z";
+
+/// The ids `judged_history` holds, as each one's file and id.
+const BUDGETS: [&str; 15] = [
+    "sudden",
+    "gradual",
+    "fixed",
+    "accepted",
+    "unit-changed",
+    "command-changed",
+    "limit-changed",
+    "timeout-changed",
+    "removed",
+    "renamed",
+    "moved",
+    "not-commit-related",
+    "old",
+    "unbounded",
+    "tiny",
+];
+
+fn window() -> Window {
+    let at = |text: &str| text.parse::<DateTime<Utc>>().expect("a time");
+    Window::new(at(SINCE), at(UNTIL))
+}
+
+fn ask<S: AsRef<str>>(setup: &Setup, args: &[S]) -> Run {
+    let args: Vec<&str> = args.iter().map(AsRef::as_ref).collect();
+    let environment = setup.environment();
+    let mut environment: Vec<(&str, &str)> = environment
+        .iter()
+        .map(|(name, value)| (name.as_str(), value.as_str()))
+        .collect();
+    let xdg = setup.path().join("xdg");
+    fs::create_dir_all(&xdg).expect("a directory");
+    let xdg = xdg.to_string_lossy().into_owned();
+    environment.push(("XDG_CONFIG_HOME", &xdg));
+    environment.push(("APPDATA", &xdg));
+    let run = run_in(setup.path(), &args, &environment);
+    assert_eq!(run.status, 0, "{args:?}: {}", run.stderr);
+    run
+}
+
+/// Every answer about the judged repository: the list, the tree's root, each budget, the
+/// shifts and, where the host holds its result, the change that landed as commit 230.
+fn answers(setup: &Setup, extra: &[&str], change: bool) -> Value {
+    let with = |verb: &[&str]| -> Vec<String> {
+        verb.iter()
+            .chain(&["--since", SINCE, "--until", UNTIL, "--json"])
+            .chain(extra)
+            .map(|arg| (*arg).to_owned())
+            .collect()
+    };
+    let mut answers = serde_json::Map::new();
+    let list = ask(setup, &with(&["history", "list", "--limit", "100"])).json();
+    validate("history-list", &list);
+    answers.insert("list".into(), steady(list));
+    let tree = ask(setup, &with(&["history", "tree", "--unit", JUDGED])).json();
+    validate("history-tree", &tree);
+    answers.insert("tree".into(), tree);
+    let shifts = ask(setup, &with(&["history", "shifts"])).json();
+    validate("history-shifts", &shifts);
+    answers.insert("shifts".into(), shifts);
+    for id in BUDGETS {
+        let budget = ask(
+            setup,
+            &with(&[
+                "history",
+                "budget",
+                id,
+                "--unit",
+                JUDGED,
+                "--file",
+                "budgets.yaml",
+            ]),
+        )
+        .json();
+        validate("history-budget", &budget);
+        answers.insert(id.into(), budget);
+    }
+    if change {
+        let history = judged_history();
+        let landed = history.commit(230).sha.clone();
+        let mut args = vec!["history", "change", "landed", "--unit", JUDGED, "--commit"];
+        args.push(&landed);
+        args.extend(["--limit", "100", "--json"]);
+        args.extend(extra);
+        let change = ask(setup, &args).json();
+        validate("history-change", &change);
+        answers.insert("change".into(), change);
+    }
+    Value::Object(answers)
+}
+
+/// `value` without when it was asked or refreshed.
+fn steady(value: Value) -> Value {
+    onebudgetspec_e2e::history::steady(value, false)
+}
+
+/// The judged history on a CI host: a compact history at four commits, the newest one's,
+/// and the landed change's own results entry.
+fn ci_host(history: &Generated) -> Host {
+    let host = Host::new();
+    host.set_commits(&history.base.commits);
+    for at in [99, 159, 219, JUDGED_COMMITS - 1] {
+        save_history(&host, history, at);
+    }
+    let landed = history.run_at(230).expect("commit 230 was measured");
+    host.save(
+        RESULTS,
+        "results-230",
+        &history.base.base_ref,
+        &history.commit(230).sha,
+        saved_at(history, 230),
+        &[(RUN_FILE, serde_json::to_vec(landed).expect("JSON"))],
+    );
+    host
+}
+
+fn repository() -> String {
+    format!("  - repository: {JUDGED}\n")
+}
+
+/// What `history::analyse` gives of every run, as each row and budget's judgement.
+fn library(history: &Generated, settings: &AnalysisSettings) -> Value {
+    let judged = history::analyse(&history.base, &history.saved(), None, settings);
+    let rows = history::overview(&judged, JUDGED, &window()).rows;
+    json!(
+        rows.iter()
+            .map(|row| judgement(&serde_json::to_value(row).expect("JSON")))
+            .collect::<Vec<_>>()
+    )
+}
+
+/// What a row says of its budget's judgement: its state and reason, the change it shows,
+/// and its regression's state, opening, size and suspects.
+fn judgement(row: &Value) -> Value {
+    let shas = |suspects: &Value| -> Value {
+        json!(
+            suspects["commits"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|commit| commit["sha"].clone())
+                .collect::<Vec<_>>()
+        )
+    };
+    let regression = &row["regression"];
+    json!({
+        "id": row["id"],
+        "file": row["file"],
+        "state": row["state"],
+        "reason": row["reason"],
+        "change": row["change"],
+        "suspects": shas(&row["suspects"]),
+        "regression": regression.is_object().then(|| json!({
+            "state": regression["state"],
+            "opened_at": regression["opened_at"],
+            "gradual": regression["gradual"],
+            "noise_ratio": regression["noise_ratio"],
+            "amount": regression["amount"],
+            "percent": regression["percent"],
+            "suspects": shas(&regression["suspects"]),
+            "closed_at": regression["closed_at"],
+        })),
+    })
+}
+
+fn judgements(list: &Value) -> Value {
+    json!(
+        list["rows"]
+            .as_array()
+            .expect("rows")
+            .iter()
+            .map(judgement)
+            .collect::<Vec<_>>()
+    )
+}
+
+/// The repository's own settings: every run states `min_noise_ratio` 3.5.
+fn own() -> AnalysisSettings {
+    let mut settings = AnalysisSettings::default();
+    settings.min_noise_ratio = 3.5;
+    settings
+}
+
+fn row<'a>(list: &'a Value, id: &str) -> &'a Value {
+    list["rows"]
+        .as_array()
+        .expect("rows")
+        .iter()
+        .find(|row| row["id"] == id)
+        .unwrap_or_else(|| panic!("no row {id}"))
+}
+
+/// Each budget answers what the library's own tests state of it.
+fn states_what_the_library_s_tests_state(every: &Value, history: &Generated) {
+    let list = &every["list"];
+    for (id, state) in [
+        ("sudden", "worse"),
+        ("gradual", "worse"),
+        ("fixed", "fixed"),
+        ("accepted", "accepted"),
+        ("old", "worse"),
+        ("unbounded", "learning"),
+        ("tiny", "worse"),
+    ] {
+        assert_eq!(row(list, id)["state"], state, "{id}: {}", row(list, id));
+    }
+    assert_eq!(row(list, "gradual")["regression"]["gradual"], true);
+    assert!(
+        row(list, "unbounded")["reason"]
+            .as_str()
+            .is_some_and(|reason| reason.contains("exceeds the largest finite number"))
+    );
+    assert!(row(list, "tiny")["regression"]["percent"].is_null());
+    let old = &row(list, "old")["regression"];
+    assert_eq!(
+        old["suspects"]["commits"]
+            .as_array()
+            .and_then(|commits| commits.last())
+            .map(|c| &c["sha"]),
+        Some(&json!(history.commit(30).sha)),
+        "older than 200 runs, still opened by commit 30: {old}"
+    );
+    let unrelated = row(list, "not-commit-related");
+    assert!(unrelated["suspects"].is_null(), "{unrelated}");
+    let unrelated = &every["not-commit-related"];
+    assert!(
+        unrelated["points"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .all(|point| point.get("commit").is_none()),
+        "no measurement names a commit"
+    );
+    assert!(
+        unrelated["limits"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|limit| limit["from"].is_number()),
+        "the commit that loosened its limit is still named: {}",
+        unrelated["limits"]
+    );
+    for removed in ["removed", "renamed", "moved"] {
+        assert!(
+            every[removed]["row"]["removed"].is_object(),
+            "{removed} is answered by its old file and id"
+        );
+        assert!(
+            list["rows"]
+                .as_array()
+                .expect("rows")
+                .iter()
+                .all(|row| !(row["id"] == removed && row["file"] == "budgets.yaml")),
+            "{removed} leaves every row"
+        );
+    }
+    for changed in ["unit-changed", "command-changed"] {
+        assert_eq!(
+            every[changed]["stretches"].as_array().map(Vec::len),
+            Some(2),
+            "{changed} starts a new history"
+        );
+    }
+    for kept in ["limit-changed", "timeout-changed"] {
+        assert_eq!(
+            every[kept]["stretches"].as_array().map(Vec::len),
+            Some(1),
+            "{kept} stays one history"
+        );
+    }
+}
+
+#[test]
+fn every_way_of_holding_the_history_answers_as_the_library_judges() {
+    let history = judged_history();
+    let host = ci_host(&history);
+    let setup = Setup::new(&host, CacheKind::Host, &repository());
+    let every = answers(&setup, &[], true);
+    assert_eq!(
+        judgements(&every["list"]),
+        library(&history, &own()),
+        "the binary judges as the library does"
+    );
+
+    states_what_the_library_s_tests_state(&every, &history);
+
+    // After the derived file is deleted.
+    let values = setup.host_cache().join("layout-1").join("values");
+    for entry in fs::read_dir(&values).expect("values").flatten() {
+        if entry.file_name().to_string_lossy().contains("derived") {
+            fs::remove_file(entry.path()).expect("removed");
+        }
+    }
+    let asked = host.requests().len();
+    assert_eq!(
+        answers(&setup, &[], true),
+        every,
+        "rebuilt from what is held"
+    );
+    assert_eq!(host.requests().len(), asked, "and asking nothing");
+
+    // On a fresh host given only the newest compact file.
+    let fresh = Host::new();
+    fresh.set_commits(&history.base.commits);
+    save_history(&fresh, &history, JUDGED_COMMITS - 1);
+    let landed = history.run_at(230).expect("measured");
+    fresh.save(
+        RESULTS,
+        "results-230",
+        &history.base.base_ref,
+        &history.commit(230).sha,
+        saved_at(&history, 230),
+        &[(RUN_FILE, serde_json::to_vec(landed).expect("JSON"))],
+    );
+    let fresh_setup = Setup::new(&fresh, CacheKind::Host, &repository());
+    assert_eq!(
+        answers(&fresh_setup, &[], true),
+        every,
+        "the newest compact file alone"
+    );
+}
+
+#[test]
+fn a_folder_of_the_same_runs_answers_alike_and_names_each_unsound_run() {
+    let history = judged_history();
+    let ci = ci_host(&history);
+    let ci_setup = Setup::new(&ci, CacheKind::Host, &repository());
+    let every = answers(&ci_setup, &[], false);
+
+    let host = Host::new();
+    host.set_commits(&history.base.commits);
+    let folder_setup = Setup::new(
+        &host,
+        CacheKind::Host,
+        &format!("  - repository: {JUDGED}\n    measurements: {{from: folder, path: runs}}\n"),
+    );
+    let folder = folder_setup.path().join("runs");
+    write_runs(&folder, &history);
+    let from_folder = answers(&folder_setup, &[], false);
+    // A folder holds its runs one by one: its list says the same of every budget.
+    assert_eq!(
+        judgements(&from_folder["list"]),
+        judgements(&every["list"]),
+        "a folder judges as CI entries do"
+    );
+
+    // Unsound runs are left out alone, each named with why.
+    for (kind, at) in [
+        (Invalid::ContradictedVerdict, 100),
+        (Invalid::Unparseable, 101),
+    ] {
+        fs::write(
+            folder.join(format!("unsound-{at}.json")),
+            history.invalid(kind, at),
+        )
+        .expect("written");
+    }
+    let list = ask(
+        &folder_setup,
+        &[
+            "history", "list", "--since", SINCE, "--until", UNTIL, "--limit", "100", "--json",
+        ],
+    )
+    .json();
+    let notes: Vec<&str> = list["notes"]
+        .as_array()
+        .expect("notes")
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    for name in ["unsound-100.json", "unsound-101.json"] {
+        assert!(
+            notes
+                .iter()
+                .any(|note| note.contains(name) && note.contains(": ")),
+            "{name} is named with why: {notes:?}"
+        );
+    }
+    assert_eq!(
+        judgements(&list),
+        judgements(&every["list"]),
+        "the sound runs judge as before"
+    );
+}
+
+fn write_runs(folder: &Path, history: &Generated) {
+    fs::create_dir_all(folder).expect("a folder");
+    for (run, at) in history.runs.iter().zip(&history.measured) {
+        fs::write(
+            folder.join(format!("run-{at:04}.json")),
+            serde_json::to_vec(run).expect("JSON"),
+        )
+        .expect("written");
+    }
+}
+
+/// A setting a reader gives, changing the settings the library judges with as it does.
+type Setting = fn(&mut AnalysisSettings);
+
+#[test]
+fn a_reader_s_setting_judges_every_answer_as_the_library_does_with_it() {
+    let history = judged_history();
+    let host = ci_host(&history);
+    let setup = Setup::new(&host, CacheKind::Host, &repository());
+    let own_answers = answers(&setup, &[], false);
+    let cases: [(&str, Setting); 5] = [
+        ("analysis.min_noise_ratio=6", |s| s.min_noise_ratio = 6.0),
+        ("analysis.confidence=0.9", |s| s.confidence = 0.9),
+        ("analysis.min_measurements=8", |s| s.min_measurements = 8),
+        ("analysis.min_measurements_after=5", |s| {
+            s.min_measurements_after = 5;
+        }),
+        ("analysis.noise_floor_percent=4", |s| {
+            s.noise_floor_percent = 4.0;
+        }),
+    ];
+    for (set, change) in cases {
+        let asked = host.requests().len();
+        let changed = answers(&setup, &["--set", set], false);
+        assert_eq!(
+            host.requests().len(),
+            asked,
+            "{set}: recomputed, nothing fetched"
+        );
+        let mut settings = own();
+        change(&mut settings);
+        assert_eq!(
+            judgements(&changed["list"]),
+            library(&history, &settings),
+            "{set}: as the library judges with it"
+        );
+        let key = set
+            .split('=')
+            .next()
+            .and_then(|path| path.split('.').nth(1))
+            .expect("a key");
+        assert_eq!(
+            changed["list"]["units"][0]["analysis"][key]["layer"], "flag",
+            "{set}"
+        );
+        if set.starts_with("analysis.min_noise_ratio") {
+            assert_ne!(
+                changed["list"], own_answers["list"],
+                "{set} moves an answer"
+            );
+        }
+    }
+    assert_eq!(
+        own_answers["list"]["units"][0]["analysis"]["min_noise_ratio"],
+        json!({"value": 3.5, "layer": "project", "name": format!("run {}", history.runs.last().expect("a run").run.run_id)}),
+    );
+}

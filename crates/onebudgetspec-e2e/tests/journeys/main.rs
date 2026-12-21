@@ -20,6 +20,7 @@ mod folder;
 mod history;
 mod history_cache;
 mod history_claims;
+mod history_judged;
 mod history_scale;
 mod host;
 mod invalid_files;
