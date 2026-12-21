@@ -557,6 +557,36 @@ fn a_change_asked_about_before_its_result_is_found_by_a_later_refresh() {
         "{}",
         quiet.stdout
     );
+
+    // A damaged list of waiting changes, naming a blank commit or one commit twice, is read
+    // as none: no refresh waits on it or looks for one change twice.
+    let pending = pending_file(&setup);
+    for damaged in [
+        json!({"changes": ["", "  "]}),
+        json!({"changes": [change, change]}),
+    ] {
+        fs::write(&pending, damaged.to_string()).expect("written");
+        let asked = host.requests().len();
+        let quiet = refresh(&setup, &[]);
+        quiet.expect_status(0);
+        assert!(
+            !quiet.stdout.contains("waiting for") && !quiet.stdout.contains("found results"),
+            "{damaged}: {}",
+            quiet.stdout
+        );
+        assert_eq!(ops(&requests_since(&host, asked)), ["entries"], "{damaged}");
+    }
+}
+
+/// The host directory's file of the changes asked about that have no result yet.
+fn pending_file(setup: &Setup) -> std::path::PathBuf {
+    let values = setup.host_cache().join("layout-1").join("values");
+    fs::read_dir(&values)
+        .expect("the cache holds values")
+        .flatten()
+        .map(|entry| entry.path())
+        .find(|path| path.to_string_lossy().contains("pending"))
+        .expect("a list of waiting changes")
 }
 
 #[test]
@@ -644,9 +674,38 @@ fn a_repository_saving_only_results_loads_with_four_requests() {
         "{}",
         loaded.stdout
     );
-    let held = history::held(&setup.store(&host), &unit()).expect("held");
+    let store = setup.store(&host);
+    let held = history::held(&store, &unit()).expect("held");
     assert_eq!(held.reach, history::Reach::Limited);
     assert_eq!(host.requests().len(), 4);
+
+    // Its derived file carries no compact history, and still names its repository and
+    // branch: one naming neither, or another branch, is rebuilt with no request. The file
+    // compared against is this process's own build, whose figures parse to the same bits.
+    let path = derived_file(&setup);
+    fs::remove_file(&path).expect("removed");
+    let held = history::held(&store, &unit()).expect("rebuilt");
+    let current: Value = serde_json::from_slice(&fs::read(&path).expect("read")).expect("JSON");
+    assert!(current["pack"].is_null(), "it carries no compact history");
+    for (field, value) in [
+        ("repository", ""),
+        ("repository", " "),
+        ("base_ref", ""),
+        ("base_ref", "another-branch"),
+    ] {
+        let mut damaged = current.clone();
+        damaged[field] = json!(value);
+        fs::write(&path, serde_json::to_vec(&damaged).expect("JSON")).expect("written");
+        let rebuilt = history::held(&store, &unit()).expect("rebuilt");
+        assert_eq!(rebuilt, held, "{field} {value:?}");
+        let written: Value = serde_json::from_slice(&fs::read(&path).expect("read")).expect("JSON");
+        assert_eq!(written, current, "{field} {value:?} is written again");
+    }
+    assert_eq!(
+        host.requests().len(),
+        4,
+        "a rebuild asks the provider nothing"
+    );
 }
 
 #[test]

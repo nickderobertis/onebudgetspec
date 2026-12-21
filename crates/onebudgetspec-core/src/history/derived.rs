@@ -352,12 +352,19 @@ impl Held {
         serde_json::to_vec(&file).unwrap_or_default()
     }
 
-    /// What a derived file holds, when it is of this layout, was built from exactly
-    /// `built_from` and holds together; `None` for one that is missing, unreadable, of
-    /// another layout or behind, or whose parts disagree, its compact history among them.
-    pub(super) fn from_file(bytes: &[u8], built_from: &[String]) -> Option<Self> {
+    /// What a derived file holds, when it is of this layout, names a repository and the
+    /// branch `base_ref` it is kept under, was built from exactly `built_from` and holds
+    /// together; `None` for one that is missing, unreadable, of another layout or branch,
+    /// names no repository, or is behind, or whose parts disagree, its compact history among
+    /// them.
+    pub(super) fn from_file(bytes: &[u8], base_ref: &str, built_from: &[String]) -> Option<Self> {
         let file: DerivedFile = serde_json::from_slice(bytes).ok()?;
         if file.layout != LAYOUT || file.built_from != built_from {
+            return None;
+        }
+        // It names a repository and the branch it is kept under, with or without a compact
+        // history: a blank repository or another branch is no history this cache built.
+        if file.repository.trim().is_empty() || file.base_ref != base_ref {
             return None;
         }
         // The compact history it carries is of its own repository and base branch.
@@ -644,8 +651,9 @@ mod tests {
         let held = held();
         let built_from = vec!["entry e".to_owned()];
         let written: Value = serde_json::from_slice(&held.to_file(&built_from)).unwrap();
+        let base_ref = held.base.base_ref.clone();
         let read = |file: &Value, from: &[String]| {
-            Held::from_file(&serde_json::to_vec(file).unwrap(), from)
+            Held::from_file(&serde_json::to_vec(file).unwrap(), &base_ref, from)
         };
         assert_eq!(read(&written, &built_from), Some(held));
         assert_eq!(read(&written, &[]), None, "behind what is held");

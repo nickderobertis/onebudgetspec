@@ -132,6 +132,34 @@ fn check_and_record_fill_a_folder_that_is_read_as_a_history() {
         0,
         "a folder asks no CI"
     );
+
+    // A file naming a blank commit or branch, as no recorded run does, is read as no run of
+    // the branch: it asks for no commits and changes nothing held.
+    let mut blank = saved.clone();
+    blank["head_sha"] = json!(" ");
+    fs::write(
+        setup.path().join("results/zz-blank-commit.json"),
+        blank.to_string(),
+    )
+    .expect("written");
+    let mut blank = saved;
+    blank["base_ref"] = json!("");
+    fs::write(
+        setup.path().join("results/zz-blank-branch.json"),
+        blank.to_string(),
+    )
+    .expect("written");
+    let asked = host.count("commits");
+    for _ in 0..2 {
+        let again = history::held(&store, &unit).expect("held");
+        let budget = again.budget("budgets.yaml", "render-ms").expect("a budget");
+        assert_eq!(again.measurements(budget).len(), 3);
+    }
+    assert_eq!(
+        host.count("commits"),
+        asked,
+        "a blank name asks for no commits"
+    );
 }
 
 #[test]

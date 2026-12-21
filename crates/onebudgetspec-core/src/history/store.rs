@@ -465,6 +465,17 @@ struct Pending {
     changes: Vec<String>,
 }
 
+impl Pending {
+    /// The changes `bytes` hold; `None` when they do not parse, or name a change with no
+    /// commit, as [`change_result`] refuses, or one commit twice: a damaged list, read as
+    /// none rather than waited on forever or looked for twice.
+    fn read(bytes: &[u8]) -> Option<Self> {
+        serde_json::from_slice::<Self>(bytes)
+            .ok()
+            .filter(|pending| distinct_names(pending.changes.iter().map(String::as_str)))
+    }
+}
+
 /// An entry's saved files, as one value: the files this library reads, by name.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct Bundle {
@@ -648,7 +659,7 @@ impl Reader<'_> {
         Ok(self
             .cache()
             .get(&self.key("pending", "changes"))?
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .and_then(|bytes| Pending::read(&bytes))
             .unwrap_or_default())
     }
 
@@ -1117,7 +1128,7 @@ impl Reader<'_> {
         if let Some(held) = self
             .cache()
             .get(&derived_key)?
-            .and_then(|bytes| Held::from_file(&bytes, &built_from))
+            .and_then(|bytes| Held::from_file(&bytes, &self.unit.base_ref, &built_from))
         {
             return Ok(held);
         }
@@ -1316,7 +1327,8 @@ fn commits_mark(commits: &StoredCommits) -> String {
     )
 }
 
-/// The commit and branch a saved run states, read without the rest of it.
+/// The commit and branch a saved run states, read without the rest of it; `None` when either
+/// is blank, which no recorded run states, so a damaged file steers no request for commits.
 fn head_of(bytes: &[u8]) -> Option<(String, String)> {
     #[derive(Deserialize)]
     struct Head {
@@ -1325,5 +1337,6 @@ fn head_of(bytes: &[u8]) -> Option<(String, String)> {
     }
     serde_json::from_slice::<Head>(bytes)
         .ok()
+        .filter(|head| !head.head_sha.trim().is_empty() && !head.base_ref.trim().is_empty())
         .map(|head| (head.head_sha, head.base_ref))
 }
