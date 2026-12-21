@@ -48,6 +48,14 @@ fn input(head: &str, flagged: &[&str]) -> ComparisonInput {
         .map(|i| {
             let mut run = current.clone();
             run.head_sha = format!("base-{i}");
+            // Each base commit its own measurement, a day apart, so the constant base has
+            // an expected range that 11 is outside.
+            let day = format!("2026-10-{:02}", i + 1);
+            run.completed_at = format!("{day}T00:00:02Z");
+            for result in &mut run.results.results {
+                result.started_at = format!("{day}T00:00:00Z").parse().unwrap();
+                result.ended_at = format!("{day}T00:00:01Z").parse().unwrap();
+            }
             set(&mut run, "latency", 10.0);
             set(&mut run, "throughput", 10.0);
             run

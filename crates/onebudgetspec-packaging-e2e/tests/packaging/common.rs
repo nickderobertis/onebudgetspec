@@ -573,7 +573,9 @@ pub fn assert_sampled(program: &Path, args: &[&str], dir: &Path) {
     assert_eq!(compared["rows"][0]["current"].as_f64(), Some(SAMPLED_VALUE));
 }
 
-/// A saved synthetic 100-budget, 20-base-commit workload for installed consumers.
+/// A saved synthetic 100-budget, 20-base-commit workload for installed consumers: each base
+/// commit its own measurement of 10, a day apart, and every current result of 15 outside the
+/// expected range they give, so that every row is flagged.
 pub fn saved_comparison(dir: &Path) -> PathBuf {
     let mut current: Value = serde_json::from_str(include_str!(
         "../../../onebudgetspec-core/tests/fixtures/budget-run.json"
@@ -600,7 +602,11 @@ pub fn saved_comparison(dir: &Path) -> PathBuf {
         .map(|i| {
             let mut run = current.clone();
             run["head_sha"] = format!("base-{i}").into();
+            let day = format!("2026-10-{:02}", i + 1);
+            run["completed_at"] = format!("{day}T00:00:02Z").into();
             for result in run["results"]["results"].as_array_mut().unwrap() {
+                result["started_at"] = format!("{day}T00:00:00Z").into();
+                result["ended_at"] = format!("{day}T00:00:01Z").into();
                 result["actual"] = 10.into();
                 result["verdict"] = "within".into();
                 result["headroom"] = 2.into();
@@ -636,15 +642,22 @@ pub fn comparison_consumer() -> &'static Path {
 
 const RUST_COMPARISON_CONSUMER: &str = r#"
 use std::io::{Read, Write};
-use onebudgetspec_core::comparison::{RollingHistory, ComparisonInput, compare, validate_history};
+use onebudgetspec_core::comparison::{RollingHistory, ComparisonInput, validate_history};
+use onebudgetspec_core::config::{self, Sources};
+use onebudgetspec_core::measured::{compare_json, read_input, result_name};
 use onebudgetspec_core::delivery::{PublishRequest, DeliveryResult, merge_standing_report};
 fn main() {
     if let Some(input) = std::env::args().nth(1) {
-        let input: ComparisonInput = serde_json::from_slice(&std::fs::read(input).unwrap()).unwrap();
+        let bytes = std::fs::read(input).unwrap();
+        let input: ComparisonInput = serde_json::from_slice(&bytes).unwrap();
         let history = RollingHistory { schema_version: 1, repository: input.current.repository.clone(), base_ref: input.current.base_ref.clone(), runs: input.baseline.clone() };
         let history: RollingHistory = serde_json::from_str(&serde_json::to_string(&history).unwrap()).unwrap();
         validate_history(&history).unwrap();
-        println!("{}", serde_json::to_string(&compare(&input)).unwrap());
+        // Judged as the report command judges it: under the settings in force here, the
+        // change's own result standing as the project layer.
+        let (measured, _) = read_input(&bytes).unwrap();
+        let settings = config::resolve_for_result(&Sources::from_process(Vec::new(), None).unwrap(), measured.current.analysis.as_ref(), &result_name(&measured.current)).unwrap();
+        println!("{}", serde_json::to_string(&compare_json(&bytes, &settings.analysis).unwrap()).unwrap());
         return;
     }
     let mut bytes = Vec::new();

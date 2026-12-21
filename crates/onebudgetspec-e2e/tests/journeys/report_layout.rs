@@ -3,8 +3,8 @@
 //! sections open, and every reason and diagnostic once, inside Details.
 //!
 //! The fixtures are onepipeline-ui's saved inputs from run 42384341444 (pull request #676)
-//! and run 42421538096 (#686), and a copy of the second with a flagged and an enforced
-//! `error` row added; `tests/fixtures/README.md` says how each was made.
+//! and run 42421538096 (#686), and a copy of the second with a row 0.2.0 flagged and an
+//! enforced `error` row added; `tests/fixtures/README.md` says how each was made.
 use crate::common::Fixture;
 use serde_json::Value;
 use std::collections::BTreeSet;
@@ -60,15 +60,22 @@ const PR_686: Expected = Expected {
     exit: 0,
 };
 
+// 0.2.0 flagged budget-render-seconds, 2.5 SD above its ten base commits' mean; the
+// expected range of those ten holds it, so it is within budget and needs no attention.
 const PR_686_FLAGGED_ERROR: Expected = Expected {
     fixture: "onepipeline-ui-686-flagged-error.json",
     attention: &[
         ("onepipeline-ui-docs-build-seconds", "Error"),
         ("onepipeline-ui-ci-check-time", "Over limit (report-only)"),
         ("onepipeline-ui-cache-headroom", "Over limit (report-only)"),
-        ("onepipeline-ui-budget-render-seconds", "Flagged +2.5 SD"),
     ],
-    within: WITHIN_686,
+    within: &[
+        "onepipeline-ui-budget-report-command-seconds",
+        "dag-ui-human-items-requests-per-minute",
+        "dag-ui-human-items-update-lag-seconds",
+        "onepipeline-ui-ci-job-count",
+        "onepipeline-ui-budget-render-seconds",
+    ],
     not_measured: NOT_MEASURED_686,
     exit: 3,
 };
@@ -359,18 +366,27 @@ fn pr_676_has_nothing_needing_attention_and_two_rows_not_measured() {
 fn pr_686_lists_its_report_only_over_rows_and_shows_other_ids_in_full() {
     let markdown = check(&PR_686);
     assert!(markdown.contains("| **dag-ui-human-items-update-lag-seconds** |"));
-    assert!(markdown.contains("| **ci-check-time** | 1,943 seconds<br>+19.2% (+0.6 SD) |"));
+    assert!(
+        markdown.contains(
+            "| **ci-check-time** | 1,943 seconds<br>+19.2% (+0.6 SD) vs last 5 commits |"
+        )
+    );
     assert!(!markdown.contains("**onepipeline-ui-"));
 }
 
 #[test]
-fn a_flagged_row_and_an_enforced_error_need_attention_beside_the_over_rows() {
+fn an_enforced_error_needs_attention_and_a_move_inside_its_expected_range_does_not() {
     let markdown = check(&PR_686_FLAGGED_ERROR);
     assert!(markdown.contains("| **docs-build-seconds** | —<br>baseline 0/5 | Error |"));
+    assert!(markdown.contains(
+        "| **budget-render-seconds** | 11.5 seconds<br>+70.7% (+2.5 SD) vs last 10 commits |"
+    ));
 }
 
+/// Verdicts, statistics and exits are v0.2.0's; its flags were one SD from the 20-commit
+/// mean, and none of these rows is outside its expected range, so none is flagged now.
 #[test]
-fn verdicts_flags_statistics_and_exit_codes_equal_v0_2_0s() {
+fn verdicts_statistics_and_exit_codes_equal_v0_2_0s_and_no_row_is_flagged() {
     let golden: Value =
         serde_json::from_str(include_str!("../fixtures/v0.2.0-outcomes.json")).unwrap();
     for expected in [&PR_676, &PR_686, &PR_686_FLAGGED_ERROR] {
@@ -385,11 +401,11 @@ fn verdicts_flags_statistics_and_exit_codes_equal_v0_2_0s() {
             .iter()
             .map(|row| {
                 let mut kept = serde_json::Map::new();
+                assert_eq!(row["flag"], false, "{row}");
                 for key in [
                     "file",
                     "id",
                     "verdict",
-                    "flag",
                     "baseline_n",
                     "mean",
                     "sd",
@@ -401,6 +417,10 @@ fn verdicts_flags_statistics_and_exit_codes_equal_v0_2_0s() {
                 Value::Object(kept)
             })
             .collect();
-        assert_eq!(Value::Array(rows), was["rows"], "{}", expected.fixture);
+        let mut was = was["rows"].clone();
+        for row in was.as_array_mut().unwrap() {
+            row.as_object_mut().unwrap().remove("flag");
+        }
+        assert_eq!(Value::Array(rows), was, "{}", expected.fixture);
     }
 }

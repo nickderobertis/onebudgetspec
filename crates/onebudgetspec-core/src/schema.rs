@@ -8,12 +8,13 @@ use schemars::schema_for;
 use serde_json::{Value, json};
 
 use crate::measured::{
-    BudgetsFileWire, FiguresDocument, MeasuredList, MeasuredReport, MeasuredRun,
+    BudgetsFileWire, FiguresDocument, MeasuredComparison, MeasuredInput, MeasuredList,
+    MeasuredReport, MeasuredRun,
 };
 
 /// The bundle's own version, bumped whenever any root's schema changes — added, removed,
 /// renamed or altered inside. The golden digest in `tests/schema.rs` fails until it moves.
-pub const SCHEMA_BUNDLE_VERSION: u32 = 7;
+pub const SCHEMA_BUNDLE_VERSION: u32 = 8;
 
 /// The bundle: `{"version": ..., "roots": {"budgets-file", "check-report", "list-report", ...}}`,
 /// each root a self-contained JSON Schema (draft 2020-12).
@@ -26,8 +27,8 @@ pub fn schema_bundle() -> Value {
             "check-report": schema_for!(MeasuredReport),
             "list-report": schema_for!(MeasuredList),
             "budget-run": schema_for!(MeasuredRun),
-            "comparison-input": schema_for!(crate::comparison::ComparisonInput),
-            "comparison-report": schema_for!(crate::comparison::ComparisonReport),
+            "comparison-input": schema_for!(MeasuredInput),
+            "comparison-report": schema_for!(MeasuredComparison),
             "rolling-history": schema_for!(crate::comparison::RollingHistory),
             "publish-request": schema_for!(crate::delivery::PublishRequest),
             "delivery-result": schema_for!(crate::delivery::DeliveryResult),
@@ -37,6 +38,7 @@ pub fn schema_bundle() -> Value {
             "figures": schema_for!(FiguresDocument),
             "config-show": schema_for!(crate::config::Configuration),
             "history-pack": schema_for!(crate::history::HistoryPack),
+            "history-change": schema_for!(crate::history::HistoryChange),
         },
     })
 }

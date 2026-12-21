@@ -4,6 +4,9 @@
 
 use std::cmp::Ordering;
 
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
 use chrono::{DateTime, Duration, Utc};
 
 use super::carried::EarlierLeftOut;
@@ -67,7 +70,10 @@ impl Window {
 // llmlint: ignore-block[invalid_states_unrepresentable] These are the shapes the history contract fixes for every later part (`BudgetRow`, `Totals`, `trend`, `samples`, `unconfirmed`), named and typed as it states them: `commit_related` and `over_limit` are booleans there and each value is a valid state, and every member is derived by `row` from a history `analyse` found.
 /// A budget's one state. Only [`BudgetState::Worse`] asks for attention.
 #[non_exhaustive]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
 pub enum BudgetState {
     /// A regression is open, whatever its age.
     Worse,
@@ -114,7 +120,8 @@ impl BudgetState {
 
 /// The smallest and largest of a measurement's samples, and how many it took.
 #[non_exhaustive]
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct SampleRange {
     /// How many samples.
     pub count: u32,
@@ -127,7 +134,8 @@ pub struct SampleRange {
 /// A new result outside its expected range that later ones have not confirmed. Filled in by
 /// a later part; `None` here.
 #[non_exhaustive]
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct Unconfirmed {
     /// The figure.
     pub value: f64,
@@ -139,19 +147,22 @@ pub struct Unconfirmed {
 
 /// One point of a row's trend.
 #[non_exhaustive]
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct TrendPoint {
     /// Its time.
     pub at: DateTime<Utc>,
     /// Its figure.
     pub value: f64,
     /// The index of its step in the newest stretch; `None` before a baseline.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub step: Option<usize>,
 }
 
 /// One budget's row: one state and the one change it shows.
 #[non_exhaustive]
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct BudgetRow {
     /// What it is a budget of, such as its repository: the first tie-break of the rank.
     pub unit: String,
@@ -164,6 +175,7 @@ pub struct BudgetRow {
     /// Its labels.
     pub labels: Vec<String>,
     /// Its description.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
     /// The unit of its figure.
     pub measure_unit: String,
@@ -174,41 +186,57 @@ pub struct BudgetRow {
     /// Its state.
     pub state: BudgetState,
     /// Why, for one learning or unmeasured.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
     /// Whether commits cause its figure.
     pub commit_related: bool,
     /// Its own link.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub link: Option<Link>,
     /// Its latest figure inside the window, else its latest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub current: Option<f64>,
     /// The time of `current`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub measured_at: Option<DateTime<Utc>>,
     /// `current`'s own link.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub result_link: Option<Link>,
     /// `current`'s samples.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub samples: Option<SampleRange>,
     /// Whether `current` is over its limit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub over_limit: Option<bool>,
     /// `current` from the baseline in signed multiples of its noise, positive meaning worse
     /// whatever the unit or direction.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub position: Option<f64>,
     /// The newest step.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub baseline: Option<Step>,
     /// The step before it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub previous: Option<Step>,
     /// The one change it shows: its open regression's, else the largest substantial change
     /// that began inside the window, the newest on a tie.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub change: Option<Change>,
     /// Its open regression, or the one fixed or accepted inside the window that gives its
     /// state.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub regression: Option<Regression>,
     /// Filled in by a later part; `None` here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unconfirmed: Option<Unconfirmed>,
     /// The newest change of what it measures in the analysed history, whatever the window.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remeasured: Option<Remeasured>,
     /// Where it was removed, for a budget asked about by file and id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub removed: Option<Removed>,
     /// The commits suspected of `change`; `None` for a budget that is not commit related.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub suspects: Option<Suspects>,
     /// Its figures inside the window and the newest stretch, at most [`TREND_POINTS`].
     pub trend: Vec<TrendPoint>,
@@ -224,7 +252,8 @@ impl BudgetRow {
 
 /// How many budgets are in each state, and over their limit.
 #[non_exhaustive]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct Totals {
     /// Every budget.
     pub budgets: u32,

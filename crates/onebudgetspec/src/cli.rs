@@ -101,9 +101,12 @@ pub enum Command {
     /// Text output, the default, is plain text for a log: its first line says whether the
     /// check failed or passed, by the same rule as the exit status; the next lines name each
     /// enforced budget failing it with its value against its limit, or its measurement
-    /// error. Report-only failures, budgets flagged for moving against the base (each its
-    /// value against the base mean and SD), budgets not measured and baseline notes follow
+    /// error. Report-only failures, flagged budgets, budgets not measured, baseline notes,
+    /// loosened limits, changes of measurement and the regressions open on the base follow
     /// under a heading saying none of them fails the check; then the run and diagnostics.
+    /// A budget is flagged when its result is adverse and outside the expected range of its
+    /// history's newest baseline step, which each flag states with the commits it came
+    /// from; the input's saved judgement is shown as saved, whatever the settings here.
     /// `--output markdown` prints the pull-request comment, and `--json` the comparison.
     Report(ReportArgs),
 }

@@ -1,6 +1,7 @@
 //! The budget report as plain text for a log: the verdict first, then the enforced budgets
 //! failing the check, then everything that does not fail it, then the diagnostics.
 
+use super::judged::{Judgements, NoteKind};
 use super::{ComparisonReport, ComparisonRow, short_sha};
 use crate::text::{against_limit, amount, figure, one_line};
 use crate::{CheckResult, Verdict};
@@ -19,6 +20,13 @@ use std::fmt::Write;
 /// it.
 #[must_use]
 pub fn render_text(report: &ComparisonReport) -> String {
+    render(report, None)
+}
+
+/// [`render_text`], with what a judged comparison adds where `judged` gives it: when the
+/// run measured, the expected range beside every flag, the loosened limits, what is
+/// measured differently, the regressions, and each row's own time and link.
+pub(crate) fn render(report: &ComparisonReport, judged: Option<&Judgements<'_>>) -> String {
     let current = &report.current;
     let mut failing = Vec::new();
     let mut report_only_failing = Vec::new();
@@ -39,8 +47,8 @@ pub fn render_text(report: &ComparisonReport) -> String {
             .chain(&report_only_failing)
             .any(|result| result.file == row.file && result.id == row.id)
     };
-    informational(&mut out, report, &report_only_failing, &listed);
-    closing(&mut out, report);
+    informational(&mut out, report, &report_only_failing, &listed, judged);
+    closing(&mut out, report, judged);
     out
 }
 
@@ -126,13 +134,18 @@ fn informational(
     report: &ComparisonReport,
     report_only_failing: &[&CheckResult],
     listed: &dyn Fn(&ComparisonRow) -> bool,
+    judged: Option<&Judgements<'_>>,
 ) {
     let name = |row: &ComparisonRow| display(report, &row.file, &row.id);
+    // A judged report states the range of every flag, also one already named as failing.
     let flagged: Vec<String> = report
         .rows
         .iter()
-        .filter(|row| row.flag && !listed(row))
-        .map(|row| format!("{}: {}", name(row), against_base(row)))
+        .filter(|row| row.flag && (judged.is_some() || !listed(row)))
+        .map(|row| match judged {
+            Some(judged) => format!("{}: {}", name(row), judged_line(row, judged)),
+            None => format!("{}: {}", name(row), against_base(row)),
+        })
         .collect();
     let unmeasured: Vec<String> = report
         .rows
@@ -182,13 +195,23 @@ fn informational(
             )
         })
         .collect();
-    let groups = [
+    let mut groups = vec![
         ("Report-only failures", failures),
-        ("Moved against the base by at least one SD", flagged),
+        (
+            if judged.is_some() {
+                "Outside the expected range"
+            } else {
+                "Moved against the base by at least one SD"
+            },
+            flagged,
+        ),
         ("Not measured this run", unmeasured),
         ("Baseline notes", baseline_notes),
         ("Notes on this run", notes),
     ];
+    if let Some(judged) = judged {
+        groups.extend(judged_groups(report, judged));
+    }
     if groups.iter().all(|(_, lines)| lines.is_empty()) {
         return;
     }
@@ -204,12 +227,98 @@ fn informational(
     }
 }
 
-/// The run the report is of, then the diagnostics.
-fn closing(out: &mut String, report: &ComparisonReport) {
+/// The groups only a judged report has: loosened limits, budgets measured differently or
+/// with no expected range, the regressions, and the rows measured at their own time or
+/// linked.
+fn judged_groups(
+    report: &ComparisonReport,
+    judged: &Judgements<'_>,
+) -> Vec<(&'static str, Vec<String>)> {
+    let name = |row: &ComparisonRow| display(report, &row.file, &row.id);
+    let noted = |kind: NoteKind| -> Vec<String> {
+        report
+            .rows
+            .iter()
+            .filter_map(|row| {
+                let notes: Vec<String> = judged
+                    .notes(row)
+                    .into_iter()
+                    .filter(|note| note.kind == kind)
+                    .map(|note| note.text)
+                    .collect();
+                (!notes.is_empty()).then(|| format!("{}: {}", name(row), notes.join("; ")))
+            })
+            .collect()
+    };
+    let own: Vec<String> = report
+        .rows
+        .iter()
+        .filter_map(|row| {
+            let mut parts = Vec::new();
+            if let Some(at) = judged.own_time(row) {
+                parts.push(format!("measured {at}"));
+            }
+            if let Some(link) = judged.link(row) {
+                parts.push(format!(
+                    "{} <{}>",
+                    one_line(link.label()),
+                    one_line(link.url())
+                ));
+            }
+            (!parts.is_empty()).then(|| format!("{}: {}", name(row), parts.join("; ")))
+        })
+        .collect();
+    let regressions = judged.regressions(&|file, id| display(report, file, id));
+    vec![
+        (
+            "Accepted by this change's loosened limit",
+            noted(NoteKind::Accepted),
+        ),
+        (
+            "Measured differently from the base",
+            noted(NoteKind::Remeasured),
+        ),
+        ("No expected range", noted(NoteKind::NoExpectedRange)),
+        ("Worse on the base", regressions),
+        ("Measured at their own time or linked", own),
+    ]
+}
+
+/// A judged flagged row: its value, the expected range and its move from it, then the
+/// 20-commit figures, labelled with the commits they cover.
+fn judged_line(row: &ComparisonRow, judged: &Judgements<'_>) -> String {
+    let mut parts = vec![
+        row.current
+            .map_or_else(|| "no value".to_owned(), |value| amount(value, &row.unit)),
+    ];
+    parts.extend(judged.notes(row).into_iter().map(|note| note.text));
+    if let (Some(mean), Some(sd)) = (row.mean, row.sd) {
+        let mut figures = format!(
+            "vs last {} commits: mean {}, SD {}",
+            row.baseline_n,
+            amount(mean, &row.unit),
+            amount(sd, &row.unit)
+        );
+        if let Some(sigma) = row.sigma_change {
+            let _ = write!(figures, ", {} SD", signed(sigma));
+        }
+        if let Some(percent) = row.percent_change {
+            let _ = write!(figures, ", {}%", signed(percent));
+        }
+        parts.push(figures);
+    }
+    parts.join("; ")
+}
+
+/// The run the report is of, when it measured where judged, then the diagnostics.
+fn closing(out: &mut String, report: &ComparisonReport, judged: Option<&Judgements<'_>>) {
     let current = &report.current;
+    let measured = judged
+        .and_then(Judgements::run_time)
+        .map_or_else(String::new, |at| format!(", measured {at}"));
     let _ = writeln!(
         out,
-        "\nRun: {} head {}, run {} attempt {}, {}",
+        "\nRun: {} head {}, run {} attempt {}{measured}, {}",
         one_line(&current.repository),
         one_line(short_sha(&current.head_sha)),
         one_line(&current.run_id),

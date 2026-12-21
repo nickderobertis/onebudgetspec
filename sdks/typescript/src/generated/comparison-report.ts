@@ -2,6 +2,10 @@
 // `onebudgetspec schema`. Do not edit: re-run the generator.
 
 /**
+ * What a change of what is measured changed.
+ */
+export type Remeasure = "unit" | "direction" | "measure" | "command";
+/**
  * A result's verdict.
  */
 export type Verdict = "within" | "over" | "error";
@@ -10,6 +14,10 @@ export type Verdict = "within" | "over" | "error";
  * The saved `ComparisonReport` wire contract.
  */
 export interface ComparisonReport {
+  /**
+   * How each budget was judged, and by which settings.
+   */
+  analysis?: ComparisonAnalysis | null;
   current: BudgetRun;
   /**
    * Rejected baseline entries, saved provenance and delivery diagnostics.
@@ -25,9 +33,519 @@ export interface ComparisonReport {
   schema_version: 1;
 }
 /**
+ * The judgement a comparison carries.
+ */
+export interface ComparisonAnalysis {
+  /**
+   * How each budget the change's result declares was judged.
+   */
+  budgets: JudgedBudget[];
+  /**
+   * Whether each regression was saved whole, as the history gave it; false where it is
+   * missing.
+   */
+  regressions_saved?: boolean;
+  /**
+   * The budgets worse on the base that the change's result does not declare.
+   */
+  removed: RemovedBudget[];
+  settings: Analysis;
+}
+/**
+ * How one budget was judged.
+ */
+export interface JudgedBudget {
+  /**
+   * The limits from and to, where the change loosened its limit enough to accept it.
+   *
+   * @minItems 2
+   * @maxItems 2
+   */
+  accepted?: [number, number] | null;
+  /**
+   * The baseline step the result was judged against; absent with none.
+   */
+  baseline?: Step | null;
+  /**
+   * Its budgets file.
+   */
+  file: string;
+  /**
+   * Its id.
+   */
+  id: string;
+  /**
+   * Its regression as judged; absent where the budget has none.
+   */
+  regression?: Regression | null;
+  /**
+   * What differs, where the change measures it differently, with what was open on the
+   * base.
+   */
+  remeasured?: Remeasured | null;
+}
+/**
+ * A baseline step.
+ */
+export interface Step {
+  /**
+   * The commit of its first distinct measurement.
+   */
+  first?: Commit | null;
+  /**
+   * The time of its first distinct measurement.
+   */
+  from: string;
+  /**
+   * Its expected range's upper end.
+   */
+  high: number;
+  /**
+   * The commit of its last distinct measurement.
+   */
+  last?: Commit | null;
+  /**
+   * Its expected range's lower end.
+   */
+  low: number;
+  /**
+   * The mean of its distinct measurements.
+   */
+  mean: number;
+  /**
+   * How many distinct measurements it holds.
+   */
+  measurements: number;
+  /**
+   * How its noise was found.
+   */
+  noise: "measured" | "floor" | "zero";
+  /**
+   * Its noise: the deviation, or the floor where [`Step::noise`] says so.
+   */
+  sd: number;
+  /**
+   * The time of its last distinct measurement.
+   */
+  to: string;
+}
+/**
+ * A commit of the base branch, as its version control system describes it.
+ */
+export interface Commit {
+  /**
+   * Who wrote it.
+   */
+  author: string;
+  /**
+   * When it was committed.
+   */
+  committed_at: string;
+  /**
+   * Its full hash.
+   */
+  sha: string;
+  /**
+   * The first line of its message.
+   */
+  summary: string;
+  /**
+   * Where its host shows it, when it has one.
+   */
+  url?: string | null;
+}
+/**
+ * A regression: a time its budget was worse than its normal level by a substantial
+ * change, followed to its end.
+ */
+export interface Regression {
+  /**
+   * Its signed size, in the budget's unit.
+   */
+  amount: number;
+  /**
+   * When it closed; `None` while open.
+   */
+  closed_at?: string | null;
+  /**
+   * What closed it: the step that fixed it, the commits that loosened its limit, or the
+   * commits that changed what is measured. A fix names none for a budget that is not
+   * commit related.
+   */
+  closed_by?: Suspects | null;
+  /**
+   * Whether no one step explains it: a gradual move, or worsening steps each too small
+   * to count alone.
+   */
+  gradual: boolean;
+  /**
+   * The limits it was accepted under.
+   */
+  limit?: LimitChange | null;
+  /**
+   * Its size in multiples of the normal level's noise, at most
+   * [`LARGEST_RATIO`](super::LARGEST_RATIO).
+   */
+  noise_ratio: number;
+  normal: Level;
+  /**
+   * When it began: the commit time of its first commit, or, for a budget that is not
+   * commit related, the time of its first measurement.
+   */
+  opened_at: string;
+  /**
+   * Its size as a percentage of the normal level; `None` from 0 or past the finite range.
+   */
+  percent?: number | null;
+  /**
+   * Whether it opened before the oldest saved run while the reader's settings differ;
+   * filled in by a later part, `None` here.
+   */
+  saved_steps?: boolean | null;
+  /**
+   * Where it stands.
+   */
+  state: "open" | "fixed" | "accepted" | "measured_differently";
+  /**
+   * The commits suspected of opening it, or a gradual one's span; `None` for a budget
+   * that is not commit related.
+   */
+  suspects?: Suspects | null;
+}
+/**
+ * The commits a change, or a stretch's beginning, is suspected of.
+ */
+export interface Suspects {
+  /**
+   * At most [`SUSPECTS_LISTED`] of them, the newest, oldest first: one named commit, or
+   * the unmeasured commits since the last measurement and the one that measured it.
+   */
+  commits: Commit[];
+  /**
+   * For a gradual move, which names none, the span it covers.
+   */
+  span?: Span | null;
+  /**
+   * How many there are.
+   */
+  total: number;
+}
+/**
+ * The first and last commit a gradual move covers.
+ */
+export interface Span {
+  first: Commit1;
+  last: Commit2;
+}
+/**
+ * A commit of the base branch, as its version control system describes it.
+ */
+export interface Commit1 {
+  /**
+   * Who wrote it.
+   */
+  author: string;
+  /**
+   * When it was committed.
+   */
+  committed_at: string;
+  /**
+   * Its full hash.
+   */
+  sha: string;
+  /**
+   * The first line of its message.
+   */
+  summary: string;
+  /**
+   * Where its host shows it, when it has one.
+   */
+  url?: string | null;
+}
+/**
+ * A commit of the base branch, as its version control system describes it.
+ */
+export interface Commit2 {
+  /**
+   * Who wrote it.
+   */
+  author: string;
+  /**
+   * When it was committed.
+   */
+  committed_at: string;
+  /**
+   * Its full hash.
+   */
+  sha: string;
+  /**
+   * The first line of its message.
+   */
+  summary: string;
+  /**
+   * Where its host shows it, when it has one.
+   */
+  url?: string | null;
+}
+/**
+ * The limit a regression was accepted under: the one before and the loosened one.
+ */
+export interface LimitChange {
+  /**
+   * The limit before.
+   */
+  from: number;
+  /**
+   * The loosened limit.
+   */
+  to: number;
+}
+/**
+ * The normal level it is held against.
+ */
+export interface Level {
+  /**
+   * Its step's mean.
+   */
+  mean: number;
+  /**
+   * Its step's distinct measurements.
+   */
+  measurements: number;
+  /**
+   * Its step's noise.
+   */
+  noise: number;
+}
+/**
+ * A change of what a budget measures, which begins a stretch.
+ */
+export interface Remeasured {
+  /**
+   * When: the commit time of the first run that measures the new way.
+   */
+  at: string;
+  /**
+   * What changed.
+   */
+  changed: Remeasure[];
+  /**
+   * The commits that changed it; `None` for a change not yet landed.
+   */
+  commits?: Suspects | null;
+  from: MeasuredAs;
+  /**
+   * The regression that was open then, which it closed.
+   */
+  regression?: Regression | null;
+}
+/**
+ * What it measured before.
+ */
+export interface MeasuredAs {
+  /**
+   * Its direction.
+   */
+  direction: "max" | "min";
+  /**
+   * Its unit.
+   */
+  measure_unit: string;
+}
+/**
+ * A budget the base declared with a regression open that the change's result does not
+ * declare, because the change removed, renamed or moved it.
+ */
+export interface RemovedBudget {
+  /**
+   * Its direction.
+   */
+  direction: "max" | "min";
+  /**
+   * Its budgets file.
+   */
+  file: string;
+  /**
+   * Its id.
+   */
+  id: string;
+  /**
+   * The unit of its figure.
+   */
+  measure_unit: string;
+  regression: Regression1;
+}
+/**
+ * A regression: a time its budget was worse than its normal level by a substantial
+ * change, followed to its end.
+ */
+export interface Regression1 {
+  /**
+   * Its signed size, in the budget's unit.
+   */
+  amount: number;
+  /**
+   * When it closed; `None` while open.
+   */
+  closed_at?: string | null;
+  /**
+   * What closed it: the step that fixed it, the commits that loosened its limit, or the
+   * commits that changed what is measured. A fix names none for a budget that is not
+   * commit related.
+   */
+  closed_by?: Suspects | null;
+  /**
+   * Whether no one step explains it: a gradual move, or worsening steps each too small
+   * to count alone.
+   */
+  gradual: boolean;
+  /**
+   * The limits it was accepted under.
+   */
+  limit?: LimitChange | null;
+  /**
+   * Its size in multiples of the normal level's noise, at most
+   * [`LARGEST_RATIO`](super::LARGEST_RATIO).
+   */
+  noise_ratio: number;
+  normal: Level;
+  /**
+   * When it began: the commit time of its first commit, or, for a budget that is not
+   * commit related, the time of its first measurement.
+   */
+  opened_at: string;
+  /**
+   * Its size as a percentage of the normal level; `None` from 0 or past the finite range.
+   */
+  percent?: number | null;
+  /**
+   * Whether it opened before the oldest saved run while the reader's settings differ;
+   * filled in by a later part, `None` here.
+   */
+  saved_steps?: boolean | null;
+  /**
+   * Where it stands.
+   */
+  state: "open" | "fixed" | "accepted" | "measured_differently";
+  /**
+   * The commits suspected of opening it, or a gradual one's span; `None` for a budget
+   * that is not commit related.
+   */
+  suspects?: Suspects | null;
+}
+/**
+ * The settings in force when it was judged.
+ */
+export interface Analysis {
+  confidence: Setting;
+  min_measurements: CountSetting;
+  min_measurements_after: CountSetting1;
+  min_noise_ratio: Setting1;
+  noise_floor_percent: Setting2;
+}
+/**
+ * The confidence of the expected range; between 0 and 1. Moves no rank.
+ */
+export interface Setting {
+  /**
+   * The layer it came from.
+   */
+  layer: "flag" | "environment" | "project" | "user" | "default";
+  /**
+   * The flag's path, the variable or the file's name, never a directory; absent for a
+   * default.
+   */
+  name?: string | null;
+  /**
+   * The value in force.
+   */
+  value: number;
+}
+/**
+ * Distinct measurements before a budget has a baseline; at least 2. Can move a rank,
+ * by where a step is found.
+ */
+export interface CountSetting {
+  /**
+   * The layer it came from.
+   */
+  layer: "flag" | "environment" | "project" | "user" | "default";
+  /**
+   * The flag's path, the variable or the file's name, never a directory; absent for a
+   * default.
+   */
+  name?: string | null;
+  /**
+   * The value in force.
+   */
+  value: number;
+}
+/**
+ * Distinct measurements on the new side of a shift; at least 2. Can move a rank, by
+ * where a step is found.
+ */
+export interface CountSetting1 {
+  /**
+   * The layer it came from.
+   */
+  layer: "flag" | "environment" | "project" | "user" | "default";
+  /**
+   * The flag's path, the variable or the file's name, never a directory; absent for a
+   * default.
+   */
+  name?: string | null;
+  /**
+   * The value in force.
+   */
+  value: number;
+}
+/**
+ * The smallest shift, in multiples of noise; above 0. Can move a rank, by where a step
+ * is found.
+ */
+export interface Setting1 {
+  /**
+   * The layer it came from.
+   */
+  layer: "flag" | "environment" | "project" | "user" | "default";
+  /**
+   * The flag's path, the variable or the file's name, never a directory; absent for a
+   * default.
+   */
+  name?: string | null;
+  /**
+   * The value in force.
+   */
+  value: number;
+}
+/**
+ * The least noise, as a percentage of the mean; above 0. Can move a rank: it divides
+ * the change of a budget at the floor.
+ */
+export interface Setting2 {
+  /**
+   * The layer it came from.
+   */
+  layer: "flag" | "environment" | "project" | "user" | "default";
+  /**
+   * The flag's path, the variable or the file's name, never a directory; absent for a
+   * default.
+   */
+  name?: string | null;
+  /**
+   * The value in force.
+   */
+  value: number;
+}
+/**
  * Current ordinary observations, independent of the baseline.
  */
 export interface BudgetRun {
+  /**
+   * The `analysis` settings the project file stated when this run measured; absent when
+   * it stated none. A flag, a variable and the user file are never saved.
+   */
+  analysis?: SavedAnalysis | null;
   /**
    * Positive host attempt number; the latest completed attempt wins.
    */
@@ -79,6 +597,33 @@ export interface BudgetRun {
   unavailable: UnavailableBudget[];
 }
 /**
+ * The `analysis` settings a project file states, saved with a run: only the keys it
+ * states, each `None` where it states none. A saved run is read back only with every
+ * stated value in the range the configuration accepts.
+ */
+export interface SavedAnalysis {
+  /**
+   * The confidence of the expected range.
+   */
+  confidence?: number | null;
+  /**
+   * Distinct measurements before a budget has a baseline.
+   */
+  min_measurements?: number | null;
+  /**
+   * Distinct measurements on the new side of a shift.
+   */
+  min_measurements_after?: number | null;
+  /**
+   * The smallest shift, in multiples of noise.
+   */
+  min_noise_ratio?: number | null;
+  /**
+   * The least noise, as a percentage of the mean.
+   */
+  noise_floor_percent?: number | null;
+}
+/**
  * One budget as `list` reports it: every field the file gives, plus the file.
  */
 export interface ListedBudget {
@@ -86,6 +631,11 @@ export interface ListedBudget {
    * The argv that measures it.
    */
   command: string[];
+  /**
+   * `false` for a figure commits do not cause, such as free cache space; absent when
+   * true, the default.
+   */
+  commit_related?: boolean;
   /**
    * The budget's description; null when it has none.
    */
@@ -107,6 +657,10 @@ export interface ListedBudget {
    */
   labels: string[];
   /**
+   * The budget's own link, such as a dashboard; absent when it has none.
+   */
+  link?: Link | null;
+  /**
    * How the value is measured.
    */
   measure: "elapsed" | "reported";
@@ -122,6 +676,19 @@ export interface ListedBudget {
    * The budget's unit.
    */
   unit: string;
+}
+/**
+ * Something to open other than the commit and time, such as a dashboard: an http or https `url` and a short `label`.
+ */
+export interface Link {
+  /**
+   * What the link is shown as, at most 40 characters.
+   */
+  label: string;
+  /**
+   * An http or https address, at most 2,048 characters.
+   */
+  url: string;
 }
 /**
  * The saved `ResultNote` wire contract.
@@ -199,6 +766,21 @@ export interface CheckResult {
    * The budget's labels, empty when it has none.
    */
   labels: string[];
+  /**
+   * A link of this measurement's own, which wins over the budget's; absent when it gave
+   * none.
+   */
+  link?: Link | null;
+  /**
+   * When the figure was really taken (RFC 3339), as the measurement stated it; absent
+   * when it stated none.
+   */
+  measured_at?: string | null;
+  /**
+   * Every sample the measurement took, in the order it gave them; absent when it gave
+   * none. `actual` stays the one figure judged, whatever the samples say.
+   */
+  samples?: number[];
   /**
    * When the measurement started (RFC 3339).
    */
