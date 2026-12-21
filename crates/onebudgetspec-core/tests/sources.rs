@@ -322,6 +322,28 @@ fn the_host_cache_s_directory_follows_the_environment() {
             Some(Path::new("/h/.cache").join("onebudgetspec"))
         );
     }
+    // Each platform's own fallback, run on that platform's gate lane.
+    if cfg!(windows) {
+        assert_eq!(
+            HostCache::default_directory(&owned(&[
+                ("XDG_CACHE_HOME", "relative"),
+                ("LOCALAPPDATA", r"C:\local"),
+                ("HOME", "/h"),
+            ])),
+            Some(Path::new(r"C:\local").join("onebudgetspec"))
+        );
+        assert_eq!(
+            HostCache::default_directory(&owned(&[("HOME", "/h")])),
+            None,
+            "Windows reads no HOME"
+        );
+    }
+    if cfg!(target_os = "macos") {
+        assert_eq!(
+            HostCache::default_directory(&owned(&[("XDG_CACHE_HOME", "relative"), ("HOME", "/h")])),
+            Some(Path::new("/h/Library/Caches").join("onebudgetspec"))
+        );
+    }
     let dir = tempfile::tempdir().unwrap();
     let cache = HostCache::new(dir.path());
     assert_eq!(cache.directory(), dir.path());
@@ -1337,4 +1359,91 @@ fn an_answer_the_cache_cannot_keep_is_an_error_and_its_claim_is_released() {
 /// The mark `text`, which is never empty here.
 fn mark(text: &str) -> Mark {
     Mark::new(text).unwrap()
+}
+
+#[test]
+fn a_claim_too_long_to_say_until_when_is_refused_and_leaves_the_key_free() {
+    let dir = tempfile::tempdir().unwrap();
+    let cache = HostCache::new(dir.path());
+    let error = cache.claim("k", u64::MAX, None).unwrap_err();
+    assert!(error.reason.contains("too long"), "{error}");
+    let ClaimState::Granted { claim } = cache.claim("k", 15, None).unwrap() else {
+        panic!("the refused claim left the key free")
+    };
+    let error = cache.claim("k", u64::MAX, Some(&claim)).unwrap_err();
+    assert!(error.reason.contains("too long"), "{error}");
+    cache.release("k", &claim).unwrap();
+}
+
+#[test]
+fn keys_naming_hidden_files_directories_or_too_long_a_file_are_kept_apart_in_the_host_directory() {
+    let dir = tempfile::tempdir().unwrap();
+    let cache = HostCache::new(dir.path());
+    let long = "k".repeat(400);
+    let keys = [
+        ".".to_owned(),
+        "..".to_owned(),
+        ".hidden".to_owned(),
+        "../escape".to_owned(),
+        format!("{long}/one"),
+        format!("{long}/two"),
+        "é/ünicode".to_owned(),
+    ];
+    for (at, key) in keys.iter().enumerate() {
+        cache.put(key, at.to_string().as_bytes()).unwrap();
+    }
+    for (at, key) in keys.iter().enumerate() {
+        assert_eq!(
+            cache.get(key).unwrap(),
+            Some(at.to_string().into_bytes()),
+            "{key}"
+        );
+    }
+    let values = dir.path().join("layout-1").join("values");
+    let names: Vec<String> = fs::read_dir(&values)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(names.len(), keys.len(), "one file per key: {names:?}");
+    for name in &names {
+        assert!(!name.starts_with('.'), "{name} is hidden");
+        assert!(name.len() <= 180, "{name} is too long for a file system");
+    }
+    let outside: Vec<_> = fs::read_dir(dir.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert_eq!(outside, ["layout-1"], "nothing escapes the layout");
+}
+
+/// A program that answers `{}` and exits without reading its request, after writing
+/// `stderr` to its standard error and exiting with `status`.
+fn unread(dir: &Path, name: &str, stderr: &str, status: i32) -> Vec<String> {
+    let path = dir.join(format!("{name}.mjs"));
+    fs::write(
+        &path,
+        format!(
+            "process.stderr.write({stderr:?}, () => {{ process.stdout.write('{{}}', () => process.exit({status})); }});"
+        ),
+    )
+    .unwrap();
+    vec!["node".into(), path.to_string_lossy().into_owned()]
+}
+
+#[test]
+fn a_program_that_answers_without_reading_its_request_is_heard_and_its_stderr_is_cut_to_its_end() {
+    let dir = tempfile::tempdir().unwrap();
+    // A request far larger than a pipe holds: the program has gone before it is all sent.
+    let large = vec![7_u8; 4 << 20];
+    let quick = ProgramCache::new(Program::new(unread(dir.path(), "quick", "", 0)).unwrap());
+    assert_eq!(quick.put("k", &large), Ok(()));
+
+    // Only the last 2,000 characters of a long diagnostic are kept.
+    let said = format!("FIRST{}LAST", "x".repeat(5_000));
+    let failing = ProgramCache::new(Program::new(unread(dir.path(), "failing", &said, 1)).unwrap());
+    let error = failing.put("k", &large).unwrap_err();
+    assert!(error.reason.contains("LAST"), "{error}");
+    assert!(!error.reason.contains("FIRST"), "the start is cut");
+    assert!(error.reason.contains(&"x".repeat(1_996)), "{error}");
+    assert!(!error.reason.contains(&"x".repeat(1_997)), "kept to 2,000");
 }
