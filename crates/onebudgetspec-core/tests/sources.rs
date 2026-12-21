@@ -1447,3 +1447,199 @@ fn a_program_that_answers_without_reading_its_request_is_heard_and_its_stderr_is
     assert!(error.reason.contains(&"x".repeat(1_996)), "{error}");
     assert!(!error.reason.contains(&"x".repeat(1_997)), "kept to 2,000");
 }
+
+#[test]
+fn a_change_whose_result_arrives_unreadable_or_of_another_commit_is_still_waiting() {
+    let generated = Scenario::new(43, 3).generate();
+    let run = serde_json::to_vec(&generated.runs[2]).unwrap();
+    let mut invalid = generated.runs[2].clone();
+    invalid.run.attempt = 0;
+    let at = generated.commit(2).committed_at;
+    let entry = |key: &str, head: &str| ListedEntry::new(key, "feature", head, at);
+    let memory = Memory::default();
+    let unit = Unit::new("owner/repo");
+    let changes = ["a1", "a2", "a3", "a4"];
+    let empty = Store::new(
+        Results {
+            entries: Vec::new(),
+        },
+        memory.clone(),
+    );
+    for change in changes {
+        assert!(
+            history::change_result(&empty, &unit, change)
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    // Each has an entry now, but none holds a valid run of its own commit.
+    let arrived = Store::new(
+        Results {
+            entries: vec![
+                (
+                    entry("no-run", "a1"),
+                    vec![("rolling-history.json", b"{}".to_vec())],
+                ),
+                (
+                    entry("not-json", "a2"),
+                    vec![("budget-run.json", b"{".to_vec())],
+                ),
+                (
+                    entry("invalid", "a3"),
+                    vec![("budget-run.json", serde_json::to_vec(&invalid).unwrap())],
+                ),
+                (entry("other", "a4"), vec![("budget-run.json", run)]),
+            ],
+        },
+        memory.clone(),
+    );
+    let refreshed = history::refresh(&arrived, std::slice::from_ref(&unit)).unwrap();
+    assert!(refreshed[0].found.is_empty(), "{:?}", refreshed[0].found);
+    assert_eq!(refreshed[0].waiting, changes);
+    // Still remembered: the next refresh looks for every one of them again.
+    let again = history::refresh(&arrived, std::slice::from_ref(&unit)).unwrap();
+    assert_eq!(again[0].waiting, changes);
+}
+
+#[test]
+fn a_compact_history_that_is_not_one_is_held_as_rejected_and_never_downloaded_again() {
+    let generated = Scenario::new(47, 4).generate();
+    let mut serving = Serving::newest(&generated);
+    serving.pack = b"{ not a compact history".to_vec();
+    let store = Store::new(serving, Memory::default());
+    let unit = Unit::new("owner/repo");
+    let held = history::held(&store, &unit).unwrap();
+    assert!(held.budgets.is_empty() && held.commits().is_empty());
+    assert_eq!(held.rejected.len(), 1, "{:?}", held.rejected);
+    assert_eq!(held.rejected[0].name, format!("only/{PACK_FILE}"));
+    let spent = store.spent();
+    assert_eq!(history::held(&store, &unit).unwrap(), held);
+    assert_eq!(store.spent(), spent, "held from the cache, asking nothing");
+}
+
+#[test]
+fn an_expired_entry_never_held_is_passed_over_for_histories_and_results_alike() {
+    let generated = Scenario::new(53, 4).generate();
+    let mut serving = Serving::newest(&generated);
+    serving.entry.expired = true;
+    let store = Store::new(serving, Memory::default());
+    let held = history::held(&store, &Unit::new("owner/repo")).unwrap();
+    assert!(held.budgets.is_empty() && held.commits().is_empty());
+    assert_eq!(held.rejected, []);
+
+    let newest = generated.commit(3);
+    let mut expired = ListedEntry::new("gone", "main", &newest.sha, newest.committed_at);
+    expired.expired = true;
+    let results = Results {
+        entries: vec![(
+            expired,
+            vec![(
+                "budget-run.json",
+                serde_json::to_vec(&generated.runs[3]).unwrap(),
+            )],
+        )],
+    };
+    let store = Store::new(results, Memory::default());
+    let held = history::held(&store, &Unit::new("owner/repo")).unwrap();
+    assert!(held.budgets.is_empty(), "the expired run is not downloaded");
+    assert_eq!(store.spent().requests(), 2, "the two listings, no download");
+}
+
+#[test]
+fn a_folder_holds_its_visible_json_files_whatever_their_case_and_none_when_it_is_missing() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut scenario = Scenario::new(59, 3);
+    scenario.budgets.push(BudgetScenario::new("b", 5.0, 1.0));
+    let generated = scenario.generate();
+    let provider = || OnlyRuns {
+        results: Results {
+            entries: Vec::new(),
+        },
+        commits: generated.base.commits.clone(),
+    };
+    let missing = Unit::new("owner/repo").measured(Measurements::Folder {
+        path: dir.path().join("not-yet"),
+    });
+    let held = history::held(&Store::new(provider(), Memory::default()), &missing).unwrap();
+    assert!(
+        held.budgets.is_empty(),
+        "a folder not yet made holds nothing"
+    );
+
+    let folder = dir.path().join("runs");
+    fs::create_dir_all(&folder).unwrap();
+    let saved = |at: usize| serde_json::to_vec(&generated.runs[at]).unwrap();
+    fs::write(folder.join("0.json"), saved(0)).unwrap();
+    fs::write(folder.join("1.JSON"), saved(1)).unwrap();
+    fs::write(folder.join(".2.json"), saved(2)).unwrap();
+    fs::write(folder.join("2.json.bak"), saved(2)).unwrap();
+    fs::write(folder.join("notes.txt"), "not a run").unwrap();
+    let unit = Unit::new("owner/repo").measured(Measurements::Folder { path: folder });
+    let held = history::held(&Store::new(provider(), Memory::default()), &unit).unwrap();
+    let budget = &held.budgets[0];
+    let measured: Vec<String> = held
+        .measurements(budget)
+        .into_iter()
+        .map(|measurement| measurement.commit.sha)
+        .collect();
+    assert_eq!(
+        measured,
+        [
+            generated.commit(0).sha.clone(),
+            generated.commit(1).sha.clone()
+        ],
+        "only 0.json and 1.JSON are runs"
+    );
+}
+
+/// A cache in memory that grants claims and fails every release, counting them.
+#[derive(Default)]
+struct Unreleasable {
+    values: Memory,
+    releases: std::sync::Arc<Mutex<usize>>,
+}
+
+impl Cache for Unreleasable {
+    fn get(&self, key: &str) -> Result<Option<Vec<u8>>, CacheError> {
+        self.values.get(key)
+    }
+
+    fn put(&self, key: &str, value: &[u8]) -> Result<(), CacheError> {
+        self.values.put(key, value)
+    }
+
+    fn claim(&self, _: &str, _: u64, _: Option<&Mark>) -> Result<ClaimState, CacheError> {
+        Ok(ClaimState::Granted {
+            claim: Mark::new("mine").unwrap(),
+        })
+    }
+
+    fn release(&self, _: &str, _: &Mark) -> Result<(), CacheError> {
+        *self.releases.lock().unwrap() += 1;
+        Err(CacheError::new("the cache is gone"))
+    }
+}
+
+#[test]
+fn a_release_that_fails_leaves_the_answer_and_the_changes_waiting_kept() {
+    let cache = Unreleasable::default();
+    let releases = std::sync::Arc::clone(&cache.releases);
+    let generated = Scenario::new(61, 3).generate();
+    let store = Store::new(Serving::newest(&generated), cache);
+    let unit = Unit::new("owner/repo");
+    let held = history::held(&store, &unit).unwrap();
+    assert_eq!(held.commits().len(), 3);
+    let fetched = *releases.lock().unwrap();
+    assert!(fetched > 0, "each fetch tried to release its claim");
+
+    assert!(
+        history::change_result(&store, &unit, "waiting")
+            .unwrap()
+            .is_none()
+    );
+    assert!(*releases.lock().unwrap() > fetched, "and so did the change");
+    let refreshed = history::refresh(&store, std::slice::from_ref(&unit)).unwrap();
+    assert_eq!(refreshed[0].waiting, ["waiting"], "the change is kept");
+    assert_eq!(history::held(&store, &unit).unwrap(), held);
+}
