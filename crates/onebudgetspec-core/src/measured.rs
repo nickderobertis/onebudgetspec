@@ -58,7 +58,7 @@ const URL_PATTERN: &str = concat!(
     // User information, ending at its one `@`.
     r"(?:[^/?#@\s\u0000-\u001F\u007F-\u009F]*@)?",
     // A bracketed host, or one without brackets or a colon, then an optional port.
-    r"(?:\[[^\]/?#@\s\u0000-\u001F\u007F-\u009F]+\]|[^\[\]/?#@:\s\u0000-\u001F\u007F-\u009F]+)",
+    r"(?:\[[^\[\]/?#@\s\u0000-\u001F\u007F-\u009F]+\]|[^\[\]/?#@:\s\u0000-\u001F\u007F-\u009F]+)",
     r"(?::[0-9]*)?",
     // The path, query or fragment.
     r"(?:[/?#][^\s\u0000-\u001F\u007F-\u009F]*)?$",
@@ -290,9 +290,11 @@ impl Default for BudgetExtras {
 pub struct SavedAnalysis {
     /// The smallest shift, in multiples of noise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("exclusiveMinimum" = 0))]
     pub min_noise_ratio: Option<f64>,
     /// The confidence of the expected range.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("exclusiveMinimum" = 0, "exclusiveMaximum" = 1))]
     pub confidence: Option<f64>,
     /// Distinct measurements before a budget has a baseline.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -304,6 +306,7 @@ pub struct SavedAnalysis {
     pub min_measurements_after: Option<u32>,
     /// The least noise, as a percentage of the mean.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("exclusiveMinimum" = 0))]
     pub noise_floor_percent: Option<f64>,
 }
 
@@ -801,7 +804,11 @@ pub struct FigureDocument {
     pub value: f64,
     /// Every sample taken, in order; `value` stays the figure judged. `null` reads as none,
     /// as `read_figures` reads it.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        default,
+        deserialize_with = "null_as_no_samples",
+        skip_serializing_if = "Vec::is_empty"
+    )]
     #[schemars(with = "Option<Vec<f64>>")]
     pub samples: Vec<f64>,
     /// When the figure was really taken (RFC 3339).
@@ -815,6 +822,11 @@ pub struct FigureDocument {
     pub detail: Option<String>,
 }
 // llmlint: ignore-end[invalid_states_unrepresentable]
+
+/// A figure's `samples`, `null` read as none, as its schema and `read_figures` read it.
+fn null_as_no_samples<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<f64>, D::Error> {
+    Ok(Option::<Vec<f64>>::deserialize(deserializer)?.unwrap_or_default())
+}
 
 /// Read a figures document, naming the figure in any refusal.
 ///

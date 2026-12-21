@@ -96,6 +96,8 @@ fn the_link_schema_accepts_exactly_what_link_new_accepts() {
         ("https://[::1]:8080/a", "x"),
         ("https://[::1/a", "x"),
         ("https://[]/a", "x"),
+        ("https://[foo[bar]/", "x"),
+        ("https://[::1]x/a", "x"),
         ("https://x]y.test", "x"),
         ("https://x.test:80a", "x"),
         ("https://x.test:/a", "x"),
@@ -219,14 +221,25 @@ fn a_run_keeps_every_addition_and_a_result_s_link_wins_over_its_budget_s() {
     let read: MeasuredRun = serde_json::from_value(written.clone()).unwrap();
     assert_eq!(read, run);
     assert_eq!(read.budget_extras("budgets.yaml", "p95"), Some(&budget));
-    // A saved analysis is read back only with its values in the configuration's ranges.
+    // A saved analysis is read back only with its values in the configuration's ranges, and
+    // the schema the SDKs validate a saved run with states the same ranges.
+    let schema = serde_json::to_value(schemars::schema_for!(SavedAnalysis)).unwrap();
+    let validator = jsonschema::validator_for(&schema).unwrap();
+    assert!(validator.is_valid(&written["analysis"]));
+    assert!(validator.is_valid(&json!({"confidence": 0.5, "min_noise_ratio": 0.01})));
     for (key, value, reason) in [
         ("min_noise_ratio", json!(-1.0), "is not above 0"),
         ("noise_floor_percent", json!(0.0), "is not above 0"),
         ("confidence", json!(1.5), "is not between 0 and 1"),
         ("min_measurements", json!(1), "is under 2"),
         ("min_measurements_after", json!(0), "is under 2"),
+        ("confidence", json!(0.0), "is not between 0 and 1"),
+        ("confidence", json!(1.0), "is not between 0 and 1"),
     ] {
+        assert!(
+            !validator.is_valid(&json!({ key: value })),
+            "the schema accepts {key} {value}"
+        );
         let mut stated = written.clone();
         stated["analysis"] = json!({ key: value });
         let error = serde_json::from_value::<MeasuredRun>(stated).unwrap_err();
@@ -372,8 +385,9 @@ fn an_addition_dumped_as_null_reads_as_absent() {
     assert_eq!(read.budget_extras("budgets.yaml", "p95"), None);
 }
 
-/// The figures schema and `read_figures` state one contract: over every case here, the
-/// schema accepts a document exactly when `read_figures` reads it, `null` members included.
+/// The figures schema, `read_figures` and `FiguresDocument` state one contract: over every
+/// case here, the schema accepts a document exactly when `read_figures` reads it and the
+/// public document type deserializes it, `null` members included.
 #[test]
 fn the_figures_schema_accepts_exactly_what_read_figures_reads() {
     let schema = serde_json::to_value(schemars::schema_for!(FiguresDocument)).unwrap();
@@ -423,6 +437,8 @@ fn the_figures_schema_accepts_exactly_what_read_figures_reads() {
     for document in documents {
         let by_reader = read_figures(document.to_string().as_bytes()).is_ok();
         let by_schema = validator.is_valid(&document);
+        let by_type = serde_json::from_value::<FiguresDocument>(document.clone()).is_ok();
         assert_eq!(by_reader, by_schema, "{document}");
+        assert_eq!(by_type, by_schema, "{document}");
     }
 }

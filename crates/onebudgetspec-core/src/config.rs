@@ -81,6 +81,13 @@ impl Layer {
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+// The schema states what `SettingDocument::agreed` holds a read setting to: a default names
+// no source, and every other layer a non-empty one.
+#[schemars(extend(
+    "if" = {"properties": {"layer": {"const": "default"}}},
+    "then" = {"properties": {"name": {"type": "null"}}},
+    "else" = {"properties": {"name": {"type": "string", "minLength": 1}}, "required": ["name"]}
+))]
 pub struct Setting {
     /// The value in force.
     pub value: f64,
@@ -96,6 +103,13 @@ pub struct Setting {
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+// The schema states what `SettingDocument::agreed` holds a read setting to: a default names
+// no source, and every other layer a non-empty one.
+#[schemars(extend(
+    "if" = {"properties": {"layer": {"const": "default"}}},
+    "then" = {"properties": {"name": {"type": "null"}}},
+    "else" = {"properties": {"name": {"type": "string", "minLength": 1}}, "required": ["name"]}
+))]
 pub struct CountSetting {
     /// The value in force.
     pub value: u32,
@@ -152,9 +166,19 @@ impl<'de> Deserialize<'de> for CountSetting {
 
 /// The `analysis` section, resolved: the numbers history is judged by. Read back only with
 /// every value in its key's range.
+// The schema states each key's range, as `out_of_range` holds a read value to it, beside the
+// shared `Setting` and `CountSetting` shapes the SDKs generate their models from: each key is
+// required, so its dependent schema always applies.
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(extend("dependentSchemas" = {
+    "min_noise_ratio": {"properties": {"min_noise_ratio": {"properties": {"value": {"exclusiveMinimum": 0}}}}},
+    "confidence": {"properties": {"confidence": {"properties": {"value": {"exclusiveMinimum": 0, "exclusiveMaximum": 1}}}}},
+    "min_measurements": {"properties": {"min_measurements": {"properties": {"value": {"minimum": 2, "maximum": 4_294_967_295_u32}}}}},
+    "min_measurements_after": {"properties": {"min_measurements_after": {"properties": {"value": {"minimum": 2, "maximum": 4_294_967_295_u32}}}}},
+    "noise_floor_percent": {"properties": {"noise_floor_percent": {"properties": {"value": {"exclusiveMinimum": 0}}}}}
+}))]
 pub struct Analysis {
     /// The smallest shift, in multiples of noise; above 0. Can move a rank, by where a step
     /// is found.

@@ -127,6 +127,30 @@ fn the_project_file_s_statements_are_saved_and_nothing_else_is() {
 }
 
 #[test]
+fn a_project_file_stating_every_key_saves_each_value_it_states() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(
+        dir.path().join("onebudgetspec.yaml"),
+        "analysis:\n  min_noise_ratio: 4.5\n  confidence: 0.95\n  min_measurements: 6\n  \
+         min_measurements_after: 4\n  noise_floor_percent: 2.5\n",
+    )
+    .unwrap();
+    // A flag over one key changes what is in force, never what is saved.
+    let mut sources = sources(dir.path(), &[]);
+    sources.sets = vec!["analysis.confidence=0.9".into()];
+    let resolved = config::resolve(&sources).unwrap();
+    assert!((resolved.analysis.confidence.value - 0.9).abs() < f64::EPSILON);
+    let saved = resolved
+        .saved_analysis()
+        .expect("the project file states every key");
+    assert_eq!(saved.min_noise_ratio, Some(4.5));
+    assert_eq!(saved.confidence, Some(0.95));
+    assert_eq!(saved.min_measurements, Some(6));
+    assert_eq!(saved.min_measurements_after, Some(4));
+    assert_eq!(saved.noise_floor_percent, Some(2.5));
+}
+
+#[test]
 fn the_user_directory_is_xdg_config_home_when_absolute_else_the_platform_s() {
     let dir = tempfile::tempdir().unwrap();
     let absolute = dir.path().to_str().unwrap();
@@ -220,6 +244,11 @@ fn a_shown_configuration_reads_back_only_with_agreeing_sources_and_values_in_ran
     sources.sets = vec!["analysis.min_measurements=7".to_owned()];
     let resolved = config::resolve(&sources).unwrap();
     let shown = serde_json::to_value(&resolved).unwrap();
+    // The `config-show` schema the SDKs validate with states what the reader holds a shown
+    // configuration to: it accepts this one and refuses every case refused below.
+    let schema = serde_json::to_value(schemars::schema_for!(config::Configuration)).unwrap();
+    let validator = jsonschema::validator_for(&schema).unwrap();
+    assert!(validator.is_valid(&shown), "{shown}");
     assert_eq!(
         serde_json::from_value::<config::Configuration>(shown.clone()).unwrap(),
         resolved
@@ -264,10 +293,36 @@ fn a_shown_configuration_reads_back_only_with_agreeing_sources_and_values_in_ran
             serde_json::json!({"value": 0, "layer": "default"}),
             "analysis.min_noise_ratio 0 is not above 0",
         ),
+        (
+            "noise_floor_percent",
+            serde_json::json!({"value": -1.0, "layer": "default"}),
+            "analysis.noise_floor_percent -1 is not above 0",
+        ),
+        (
+            "confidence",
+            serde_json::json!({"value": 0.0, "layer": "default"}),
+            "analysis.confidence 0 is not between 0 and 1",
+        ),
+        (
+            "min_measurements",
+            serde_json::json!({"value": 4_294_967_296_u64, "layer": "default"}),
+            "u32",
+        ),
+        (
+            "min_measurements",
+            serde_json::json!({"value": 7, "layer": "default", "name": null, "extra": 1}),
+            "unknown field",
+        ),
     ] {
         let mut stated = shown.clone();
         stated["analysis"][key] = setting;
+        assert!(!validator.is_valid(&stated), "the schema accepts {stated}");
         let error = serde_json::from_value::<config::Configuration>(stated).unwrap_err();
         assert!(error.to_string().contains(reason), "{key}: {error}");
     }
+    let mut stated = shown;
+    stated["analysis"]["confidence"] =
+        serde_json::json!({"value": 0.5, "layer": "default", "name": null});
+    assert!(validator.is_valid(&stated), "{stated}");
+    assert!(serde_json::from_value::<config::Configuration>(stated).is_ok());
 }

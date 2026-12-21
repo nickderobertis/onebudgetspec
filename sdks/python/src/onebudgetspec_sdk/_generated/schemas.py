@@ -165,7 +165,7 @@ REPORT_SCHEMAS: dict[str, dict[str, object]] = {
                     "url": {
                         "description": "An http or https address, at most 2,048 characters.",
                         "maxLength": 2048,
-                        "pattern": "^[Hh][Tt][Tt][Pp][Ss]?://(?:[^/?#@\\s\\u0000-\\u001F\\u007F-\\u009F]*@)?(?:\\[[^\\]/?#@\\s\\u0000-\\u001F\\u007F-\\u009F]+\\]|[^\\[\\]/?#@:\\s\\u0000-\\u001F\\u007F-\\u009F]+)(?::[0-9]*)?(?:[/?#][^\\s\\u0000-\\u001F\\u007F-\\u009F]*)?$",
+                        "pattern": "^[Hh][Tt][Tt][Pp][Ss]?://(?:[^/?#@\\s\\u0000-\\u001F\\u007F-\\u009F]*@)?(?:\\[[^\\[\\]/?#@\\s\\u0000-\\u001F\\u007F-\\u009F]+\\]|[^\\[\\]/?#@:\\s\\u0000-\\u001F\\u007F-\\u009F]+)(?::[0-9]*)?(?:[/?#][^\\s\\u0000-\\u001F\\u007F-\\u009F]*)?$",
                         "type": "string",
                     },
                 },
@@ -238,7 +238,7 @@ REPORT_SCHEMAS: dict[str, dict[str, object]] = {
                     "url": {
                         "description": "An http or https address, at most 2,048 characters.",
                         "maxLength": 2048,
-                        "pattern": "^[Hh][Tt][Tt][Pp][Ss]?://(?:[^/?#@\\s\\u0000-\\u001F\\u007F-\\u009F]*@)?(?:\\[[^\\]/?#@\\s\\u0000-\\u001F\\u007F-\\u009F]+\\]|[^\\[\\]/?#@:\\s\\u0000-\\u001F\\u007F-\\u009F]+)(?::[0-9]*)?(?:[/?#][^\\s\\u0000-\\u001F\\u007F-\\u009F]*)?$",
+                        "pattern": "^[Hh][Tt][Tt][Pp][Ss]?://(?:[^/?#@\\s\\u0000-\\u001F\\u007F-\\u009F]*@)?(?:\\[[^\\[\\]/?#@\\s\\u0000-\\u001F\\u007F-\\u009F]+\\]|[^\\[\\]/?#@:\\s\\u0000-\\u001F\\u007F-\\u009F]+)(?::[0-9]*)?(?:[/?#][^\\s\\u0000-\\u001F\\u007F-\\u009F]*)?$",
                         "type": "string",
                     },
                 },
@@ -516,7 +516,7 @@ REPORT_SCHEMAS: dict[str, dict[str, object]] = {
                     "url": {
                         "description": "An http or https address, at most 2,048 characters.",
                         "maxLength": 2048,
-                        "pattern": "^[Hh][Tt][Tt][Pp][Ss]?://(?:[^/?#@\\s\\u0000-\\u001F\\u007F-\\u009F]*@)?(?:\\[[^\\]/?#@\\s\\u0000-\\u001F\\u007F-\\u009F]+\\]|[^\\[\\]/?#@:\\s\\u0000-\\u001F\\u007F-\\u009F]+)(?::[0-9]*)?(?:[/?#][^\\s\\u0000-\\u001F\\u007F-\\u009F]*)?$",
+                        "pattern": "^[Hh][Tt][Tt][Pp][Ss]?://(?:[^/?#@\\s\\u0000-\\u001F\\u007F-\\u009F]*@)?(?:\\[[^\\[\\]/?#@\\s\\u0000-\\u001F\\u007F-\\u009F]+\\]|[^\\[\\]/?#@:\\s\\u0000-\\u001F\\u007F-\\u009F]+)(?::[0-9]*)?(?:[/?#][^\\s\\u0000-\\u001F\\u007F-\\u009F]*)?$",
                         "type": "string",
                     },
                 },
@@ -627,6 +627,8 @@ REPORT_SCHEMAS: dict[str, dict[str, object]] = {
                 "properties": {
                     "confidence": {
                         "description": "The confidence of the expected range.",
+                        "exclusiveMaximum": 1,
+                        "exclusiveMinimum": 0,
                         "format": "double",
                         "type": ["number", "null"],
                     },
@@ -644,11 +646,13 @@ REPORT_SCHEMAS: dict[str, dict[str, object]] = {
                     },
                     "min_noise_ratio": {
                         "description": "The smallest shift, in multiples of noise.",
+                        "exclusiveMinimum": 0,
                         "format": "double",
                         "type": ["number", "null"],
                     },
                     "noise_floor_percent": {
                         "description": "The least noise, as a percentage of the mean.",
+                        "exclusiveMinimum": 0,
                         "format": "double",
                         "type": ["number", "null"],
                     },
@@ -2436,7 +2440,7 @@ REPORT_SCHEMAS: dict[str, dict[str, object]] = {
                     "url": {
                         "description": "An http or https address, at most 2,048 characters.",
                         "maxLength": 2048,
-                        "pattern": "^[Hh][Tt][Tt][Pp][Ss]?://(?:[^/?#@\\s\\u0000-\\u001F\\u007F-\\u009F]*@)?(?:\\[[^\\]/?#@\\s\\u0000-\\u001F\\u007F-\\u009F]+\\]|[^\\[\\]/?#@:\\s\\u0000-\\u001F\\u007F-\\u009F]+)(?::[0-9]*)?(?:[/?#][^\\s\\u0000-\\u001F\\u007F-\\u009F]*)?$",
+                        "pattern": "^[Hh][Tt][Tt][Pp][Ss]?://(?:[^/?#@\\s\\u0000-\\u001F\\u007F-\\u009F]*@)?(?:\\[[^\\[\\]/?#@\\s\\u0000-\\u001F\\u007F-\\u009F]+\\]|[^\\[\\]/?#@:\\s\\u0000-\\u001F\\u007F-\\u009F]+)(?::[0-9]*)?(?:[/?#][^\\s\\u0000-\\u001F\\u007F-\\u009F]*)?$",
                         "type": "string",
                     },
                 },
@@ -2462,6 +2466,43 @@ REPORT_SCHEMAS: dict[str, dict[str, object]] = {
         "$defs": {
             "Analysis": {
                 "additionalProperties": False,
+                "dependentSchemas": {
+                    "confidence": {
+                        "properties": {
+                            "confidence": {
+                                "properties": {
+                                    "value": {"exclusiveMaximum": 1, "exclusiveMinimum": 0}
+                                }
+                            }
+                        }
+                    },
+                    "min_measurements": {
+                        "properties": {
+                            "min_measurements": {
+                                "properties": {"value": {"maximum": 4294967295, "minimum": 2}}
+                            }
+                        }
+                    },
+                    "min_measurements_after": {
+                        "properties": {
+                            "min_measurements_after": {
+                                "properties": {"value": {"maximum": 4294967295, "minimum": 2}}
+                            }
+                        }
+                    },
+                    "min_noise_ratio": {
+                        "properties": {
+                            "min_noise_ratio": {"properties": {"value": {"exclusiveMinimum": 0}}}
+                        }
+                    },
+                    "noise_floor_percent": {
+                        "properties": {
+                            "noise_floor_percent": {
+                                "properties": {"value": {"exclusiveMinimum": 0}}
+                            }
+                        }
+                    },
+                },
                 "description": "The `analysis` section, resolved: the numbers history is judged by. Read back only with\nevery value in its key's range.",
                 "properties": {
                     "confidence": {
@@ -2497,6 +2538,11 @@ REPORT_SCHEMAS: dict[str, dict[str, object]] = {
             "CountSetting": {
                 "additionalProperties": False,
                 "description": "A resolved count: its value, its layer, and what stated it, as a `Setting` holds them.",
+                "else": {
+                    "properties": {"name": {"minLength": 1, "type": "string"}},
+                    "required": ["name"],
+                },
+                "if": {"properties": {"layer": {"const": "default"}}},
                 "properties": {
                     "layer": {"$ref": "#/$defs/Layer", "description": "The layer it came from."},
                     "name": {
@@ -2511,6 +2557,7 @@ REPORT_SCHEMAS: dict[str, dict[str, object]] = {
                     },
                 },
                 "required": ["value", "layer"],
+                "then": {"properties": {"name": {"type": "null"}}},
                 "type": "object",
             },
             "Layer": {
@@ -2534,6 +2581,11 @@ REPORT_SCHEMAS: dict[str, dict[str, object]] = {
             "Setting": {
                 "additionalProperties": False,
                 "description": "A resolved number: its value, its layer, and the flag's path, the variable or the file's\nname that stated it.",
+                "else": {
+                    "properties": {"name": {"minLength": 1, "type": "string"}},
+                    "required": ["name"],
+                },
+                "if": {"properties": {"layer": {"const": "default"}}},
                 "properties": {
                     "layer": {"$ref": "#/$defs/Layer", "description": "The layer it came from."},
                     "name": {
@@ -2547,6 +2599,7 @@ REPORT_SCHEMAS: dict[str, dict[str, object]] = {
                     },
                 },
                 "required": ["value", "layer"],
+                "then": {"properties": {"name": {"type": "null"}}},
                 "type": "object",
             },
         },

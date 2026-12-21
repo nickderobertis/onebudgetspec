@@ -44,7 +44,7 @@ class SavedAnalysis(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
     )
-    confidence: float | None = None
+    confidence: float | None = Field(None, gt=0.0, lt=1.0)
     """
     The confidence of the expected range.
     """
@@ -56,11 +56,11 @@ class SavedAnalysis(BaseModel):
     """
     Distinct measurements on the new side of a shift.
     """
-    min_noise_ratio: float | None = None
+    min_noise_ratio: float | None = Field(None, gt=0.0)
     """
     The smallest shift, in multiples of noise.
     """
-    noise_floor_percent: float | None = None
+    noise_floor_percent: float | None = Field(None, gt=0.0)
     """
     The least noise, as a percentage of the mean.
     """
