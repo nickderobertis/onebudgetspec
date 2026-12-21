@@ -57,7 +57,9 @@ such as `2026-12-01`:
   `Promise<HistoryChange>`
 - `historyRefresh({units})` → `Promise<string>`: the text it printed, a line per repository
 - `historyExport({out, units, changes})` → `Promise<HistoryIndex>`: writes the static files
-  under `out`, each of `changes` a `[unit, reference]` or `[unit, reference, head]`
+  under `out`, each of `changes` a `[unit, reference]` or `[unit, reference, head]` held as
+  `historyChange` answers it (with no head, the newest result of the branch `reference`
+  names)
 
 Every call above also takes `config` (a settings file read in place of the project and user
 files) and `set` (settings by dotted path, as `{"analysis.min_noise_ratio": 4}`).

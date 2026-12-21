@@ -845,7 +845,8 @@ fn an_export_replaces_what_an_earlier_one_left_and_names_a_directory_it_cannot_w
 }
 
 /// A limit of 0, a cursor that is no number and one past every row are refused with 2,
-/// naming what to give instead, from `history list` and `history change` alike.
+/// naming what to give instead, from `history list` and `history change` alike; so is a
+/// window that would start after it ends, from every question over a window.
 #[test]
 fn a_page_no_question_gives_is_refused() {
     let history = many();
@@ -876,6 +877,24 @@ fn a_page_no_question_gives_is_refused() {
                 refused.stderr
             );
         }
+    }
+    for verb in [
+        vec!["history", "list"],
+        vec!["history", "tree", "--unit", MANY],
+        vec!["history", "budget", "budget-04", "--unit", MANY],
+        vec!["history", "shifts"],
+    ] {
+        let window = ["--since", "2026-02-01", "--until", "2026-01-01", "--json"];
+        let refused = attempt(&setup, &[&verb[..], &window[..]].concat());
+        assert_eq!(refused.status, 2, "{verb:?}: {}", refused.stderr);
+        assert!(refused.stdout.is_empty(), "{}", refused.stdout);
+        assert!(
+            refused
+                .stderr
+                .contains("give a start no later than its end"),
+            "{verb:?}: {}",
+            refused.stderr
+        );
     }
 }
 

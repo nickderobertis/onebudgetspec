@@ -13,7 +13,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Literal
+from typing import Literal, TypedDict
 
 import pytest
 from conftest import ROOT
@@ -165,10 +165,25 @@ class Question(BaseModel):
         return value
 
 
+class Common(TypedDict):
+    """What every call is given: where it runs, the binary and the question's settings."""
+
+    cwd: Path
+    binary: Path
+    set: dict[str, JsonValue] | None
+
+
+class Window(TypedDict):
+    """The window a question asks over, as it states it."""
+
+    since: str | None
+    until: str | None
+
+
 def _ask(question: Question, reader: Reader, binary: Path) -> JsonValue:
     """The SDK's answer to ``question``, as JSON."""
-    common: dict[str, Any] = {"cwd": reader.path, "binary": binary, "set": question.set}
-    window = {"since": question.since, "until": question.until}
+    common = Common(cwd=reader.path, binary=binary, set=question.set)
+    window = Window(since=question.since, until=question.until)
     unit = question.unit
     match question.verb:
         case "list":

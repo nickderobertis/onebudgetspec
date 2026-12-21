@@ -264,10 +264,21 @@ fn searched(search: Option<&str>, row: &BudgetRow) -> bool {
 }
 
 /// The window from `since` and `until`: by default the [`WINDOW_DAYS`](super::WINDOW_DAYS)
-/// days up to now.
-fn window_of(since: Option<DateTime<Utc>>, until: Option<DateTime<Utc>>) -> Window {
+/// days up to now; refused when it would start after it ends.
+fn window_of(
+    since: Option<DateTime<Utc>>,
+    until: Option<DateTime<Utc>>,
+) -> Result<Window, QueryError> {
     let until = until.unwrap_or_else(Utc::now);
-    since.map_or_else(|| Window::ending(until), |since| Window::new(since, until))
+    match since {
+        Some(since) if since > until => Err(QueryError::Invalid(format!(
+            "the window would start at {} after it ends at {}; give a start no later than its end",
+            since.to_rfc3339(),
+            until.to_rfc3339()
+        ))),
+        Some(since) => Ok(Window::new(since, until)),
+        None => Ok(Window::ending(until)),
+    }
 }
 
 /// `list`'s question.
@@ -640,7 +651,7 @@ pub fn list(reader: &Reader<'_>, query: &ListQuery) -> Result<HistoryList, Query
     let units = reader.units(&query.units)?;
     reader.refreshed(&units, query.refresh)?;
     let loaded = reader.load_all(&units)?;
-    let window = window_of(query.since, query.until);
+    let window = window_of(query.since, query.until)?;
     let mut rows = Vec::new();
     let mut listed = Vec::new();
     for loaded in &loaded {
@@ -686,7 +697,7 @@ pub fn tree(reader: &Reader<'_>, query: &TreeQuery) -> Result<HistoryTree, Query
     let unit = reader.unit(&query.unit)?;
     reader.refreshed(std::slice::from_ref(&unit), query.refresh)?;
     let loaded = reader.load(&unit)?;
-    let window = window_of(query.since, query.until);
+    let window = window_of(query.since, query.until)?;
     let path = query.filter.path().to_owned();
     let kept: Vec<BudgetRow> = overview(&loaded.history, &unit.repository, &window)
         .rows
@@ -791,7 +802,7 @@ pub fn budget(reader: &Reader<'_>, query: &BudgetQuery) -> Result<HistoryBudget,
     let unit = reader.unit(&query.unit)?;
     reader.refreshed(std::slice::from_ref(&unit), query.refresh)?;
     let loaded = reader.load(&unit)?;
-    let window = window_of(query.since, query.until);
+    let window = window_of(query.since, query.until)?;
     let found = find(
         &loaded.history,
         &unit.repository,
@@ -1108,7 +1119,7 @@ pub fn shifts(reader: &Reader<'_>, query: &ShiftsQuery) -> Result<HistoryShifts,
     let units = reader.units(&query.units)?;
     reader.refreshed(&units, query.refresh)?;
     let loaded = reader.load_all(&units)?;
-    let window = window_of(query.since, query.until);
+    let window = window_of(query.since, query.until)?;
     let mut shifts: Vec<Shift> = loaded
         .iter()
         .flat_map(|loaded| shifts_of(loaded, &window))

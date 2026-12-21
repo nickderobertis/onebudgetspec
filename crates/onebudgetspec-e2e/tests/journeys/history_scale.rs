@@ -193,7 +193,8 @@ fn ranked_budgets_over_ten_times_today_s_data_are_listed_from_the_cache_alone() 
         "seconds": total.as_secs_f64(),
         "runs": seconds.iter().map(Duration::as_secs_f64).collect::<Vec<_>>(),
         "read_seconds": read.as_secs_f64(),
-        "analyse_and_write_seconds": total.saturating_sub(read).as_secs_f64(),
+        // What reading the files alone leaves of the run: starting, analysing and writing.
+        "beyond_reading_seconds": total.saturating_sub(read).as_secs_f64(),
         "peak_mib": peak,
         "peak_reading": if cfg!(windows) {
             "GetProcessMemoryInfo PeakWorkingSetSize of the history list process, the largest of its runs"

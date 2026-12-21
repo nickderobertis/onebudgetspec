@@ -25,8 +25,11 @@ const counts = ["repositories", "budgets", "commits", "rows", "cpus"];
 if (
   telemetry?.schema_version !== 1 ||
   !positive.every((key) => Number.isFinite(telemetry[key]) && telemetry[key] > 0) ||
-  !Number.isFinite(telemetry.analyse_and_write_seconds) ||
+  !Number.isFinite(telemetry.beyond_reading_seconds) ||
+  telemetry.beyond_reading_seconds < 0 ||
   !Array.isArray(telemetry.runs) ||
+  telemetry.runs.length === 0 ||
+  !telemetry.runs.every((run) => Number.isFinite(run) && run > 0) ||
   !counts.every((key) => Number.isInteger(telemetry[key]) && telemetry[key] > 0) ||
   typeof telemetry.platform !== "string"
 ) {
@@ -37,7 +40,7 @@ const fixed = (value) => value.toFixed(3);
 const detail = [
   `workload: ${telemetry.repositories} repositories, ${telemetry.budgets} budgets, ${telemetry.commits} commits each, first ${telemetry.rows} rows`,
   `median of ${telemetry.runs.length} runs: ${telemetry.runs.map(fixed).join(", ")} s`,
-  `reading the cache's files: ${fixed(telemetry.read_seconds)} s; analysing and writing the answer: ${fixed(telemetry.analyse_and_write_seconds)} s`,
+  `reading the cache's files alone: ${fixed(telemetry.read_seconds)} s; the rest of the run, starting, analysing and writing the answer: ${fixed(telemetry.beyond_reading_seconds)} s`,
   `peak resident memory: ${telemetry.peak_mib.toFixed(1)} MiB; cache on disk: ${telemetry.cache_mib.toFixed(1)} MiB`,
   `platform: ${telemetry.platform}, ${telemetry.cpus} CPUs`,
 ].join("\n");
