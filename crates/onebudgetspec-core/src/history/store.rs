@@ -394,7 +394,6 @@ pub fn refreshed_at(store: &Store, unit: &Unit) -> Result<Option<DateTime<Utc>>,
     })
 }
 
-/// Whether `run` holds a value for any budget.
 fn measured_anything(run: &MeasuredRun) -> bool {
     run.run
         .results

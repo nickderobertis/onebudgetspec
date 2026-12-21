@@ -747,7 +747,6 @@ impl ReadDoc {
 // part but the readings, then each budget's readings in its order, each as `ReadDoc::write`
 // writes it. A query parses one compact section rather than a million JSON objects.
 impl DerivedFile {
-    /// The file's bytes.
     fn encode(mut self) -> Vec<u8> {
         let mut readings = Vec::new();
         for budget in &mut self.budgets {

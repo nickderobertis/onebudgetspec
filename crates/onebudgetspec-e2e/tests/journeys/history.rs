@@ -10,9 +10,11 @@ use onebudgetspec_core::history::{
     self, BudgetQuery, BudgetState, ChangeQuery, ChangeRowsQuery, ExportChange, ExportQuery,
     ListQuery, Reader, ShiftsQuery, Sort, Store, TreeQuery,
 };
+use onebudgetspec_core::testing::{BudgetScenario, Scenario};
 use onebudgetspec_e2e::biome_formatted;
 use onebudgetspec_e2e::history::{
-    FixtureReader, GADGETS, PULL_HEAD, WIDGETS, conformance_history, steady, write_fixture_host,
+    CacheKind, FixtureReader, GADGETS, Host, PULL_HEAD, Setup, WIDGETS, conformance_history,
+    save_history, steady, write_fixture_host,
 };
 use serde_json::{Value, json};
 
@@ -834,4 +836,88 @@ fn with_no_configuration_file_a_checkout_s_own_repository_is_answered() {
         "the checkout's repository: {list}"
     );
     assert!(list["totals"]["budgets"].as_u64() > Some(0));
+}
+
+fn refused(run: &Run, reason: &str) {
+    run.expect_status(2);
+    assert!(run.stdout.is_empty(), "{}", run.stdout);
+    assert!(run.stderr.contains(reason), "{reason}:\n{}", run.stderr);
+}
+
+/// A date that is not one, and an export's change that is not `UNIT:REF[:HEAD]`, are
+/// refused with 2, the reason on stderr and nothing on stdout.
+#[test]
+fn a_date_or_a_change_the_command_line_cannot_read_is_refused_naming_why() {
+    let fixture = FixtureReader::new();
+    let asked = |args: &[&str]| {
+        let args: Vec<String> = args.iter().map(|arg| (*arg).to_owned()).collect();
+        ask(&fixture, &args)
+    };
+    let undated = asked(&["history", "list", "--since", "yesterday"]);
+    refused(
+        &undated,
+        "\"yesterday\" is not a date such as 2026-12-01 or 2026-12-01T09:00:00Z",
+    );
+    let out = fixture.path().join("refused-export");
+    let out_text = out.to_string_lossy().into_owned();
+    let unnamed = asked(&[
+        "history", "export", "--out", &out_text, "--change", "pull-7",
+    ]);
+    refused(&unnamed, "\"pull-7\" is not UNIT:REF or UNIT:REF:HEAD");
+    assert!(!out.exists());
+}
+
+/// An id two budgets files both declare is refused with 2, naming both files and
+/// `--file`, until `--file` names the one asked about.
+#[test]
+fn an_id_two_files_declare_is_refused_until_file_names_one() {
+    const TWICE: &str = "example.test/owner/twice";
+    let mut scenario = Scenario::new(5, 12);
+    scenario.repository = TWICE.into();
+    let mut first = BudgetScenario::new("build-seconds", 100.0, 1.0);
+    first.file = "apps/one/budgets.yaml".into();
+    let mut second = BudgetScenario::new("build-seconds", 300.0, 1.0);
+    second.file = "apps/two/budgets.yaml".into();
+    scenario.budgets = vec![first, second];
+    let history = scenario.generate();
+    let host = Host::new();
+    let own = Host::new();
+    own.set_commits(&history.base.commits);
+    save_history(&own, &history, 11);
+    host.serve(TWICE, &own);
+    let setup = Setup::new(
+        &host,
+        CacheKind::Host,
+        &format!("  - repository: {TWICE}\n"),
+    );
+    let environment = setup.environment();
+    let environment: Vec<(&str, &str)> = environment
+        .iter()
+        .map(|(name, value)| (name.as_str(), value.as_str()))
+        .collect();
+    let asked = |extra: &[&str]| {
+        let args = [
+            &[
+                "history",
+                "budget",
+                "build-seconds",
+                "--unit",
+                TWICE,
+                "--json",
+            ][..],
+            extra,
+        ]
+        .concat();
+        run_in(setup.path(), &args, &environment)
+    };
+    let twice = asked(&[]);
+    refused(
+        &twice,
+        "holds a budget build-seconds in apps/one/budgets.yaml, apps/two/budgets.yaml; name one with --file",
+    );
+    for file in ["apps/one/budgets.yaml", "apps/two/budgets.yaml"] {
+        let named = asked(&["--file", file]);
+        named.expect_status(0);
+        assert_eq!(named.json()["row"]["file"], file);
+    }
 }

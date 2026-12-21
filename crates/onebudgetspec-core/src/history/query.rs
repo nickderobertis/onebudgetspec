@@ -121,7 +121,6 @@ impl<'a> Reader<'a> {
         Ok(self.store.units(self.setup, named)?)
     }
 
-    /// The one unit `named`.
     fn unit(&self, named: &str) -> Result<Unit, QueryError> {
         self.units(&[named.to_owned()])?
             .pop()
@@ -577,7 +576,6 @@ fn notes(loaded: &[Loaded]) -> Vec<String> {
     notes
 }
 
-/// The order `sort` asks for.
 fn compare(sort: Sort, left: &BudgetRow, right: &BudgetRow) -> Ordering {
     match sort {
         Sort::Change => super::compare_rows(left, right),
