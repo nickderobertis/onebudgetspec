@@ -517,6 +517,9 @@ test("arguments the binary could not read as given are refused before it runs", 
   const { options } = fixtureReader();
   // What a JavaScript caller, unchecked by the compiler, can pass.
   const loose = <T>(value: unknown) => value as T;
+  // A list of `length` with a hole at every index `items` leaves out.
+  const holed = (length: number, items: Record<number, unknown>) =>
+    Object.assign(new Array<unknown>(length), items);
   const cases: [() => Promise<unknown>, ErrorConstructor, RegExp][] = [
     [() => historyList({ ...options, since: "yesterday" }), RangeError, /since must be a Date/],
     [() => historyList({ ...options, until: "2026-02-30" }), RangeError, /until must be a Date/],
@@ -553,12 +556,22 @@ test("arguments the binary could not read as given are refused before it runs", 
     ],
     // A hole in either list is read as `undefined`, never skipped.
     [
-      () => historyExport({ ...options, out: "o", changes: loose([, [WIDGETS, "pull/7"]]) }),
+      () =>
+        historyExport({
+          ...options,
+          out: "o",
+          changes: loose(holed(2, { 1: [WIDGETS, "pull/7"] })),
+        }),
       TypeError,
       /changes\[0\]/,
     ],
     [
-      () => historyExport({ ...options, out: "o", changes: loose([[WIDGETS, , "abc"]]) }),
+      () =>
+        historyExport({
+          ...options,
+          out: "o",
+          changes: loose([holed(3, { 0: WIDGETS, 2: "abc" })]),
+        }),
       TypeError,
       /changes\[0\]/,
     ],

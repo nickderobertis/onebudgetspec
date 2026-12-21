@@ -185,17 +185,14 @@ fn answer(mut stream: TcpStream, root: &Path) {
         .nth(1)
         .unwrap_or("/")
         .trim_start_matches('/');
-    // Only a file under the root is served: a path leaving it is not found. A drive prefix
-    // such as `C:` would make Windows' `join` discard the root, so no part may hold a colon.
-    let inside = path.split('/').all(|part| {
-        !part.is_empty()
-            && part != "."
-            && part != ".."
-            && !part.contains('\\')
-            && !part.contains(':')
-    }) && Path::new(path)
-        .components()
-        .all(|part| matches!(part, std::path::Component::Normal(_)));
+    // Only a file under the root is served: a path leaving it is not found. Each part must
+    // be a plain name, so neither `..` nor a root nor a Windows drive prefix can lead out.
+    let inside = !path.is_empty()
+        && !path.contains('\\')
+        && path.split('/').all(|part| !part.is_empty() && part != ".")
+        && Path::new(path)
+            .components()
+            .all(|part| matches!(part, std::path::Component::Normal(_)));
     let read = if inside {
         std::fs::read(root.join(path))
     } else {
