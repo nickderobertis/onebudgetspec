@@ -1,9 +1,9 @@
-//! The seeded history generator behind the `testing` feature: what each part of a plan
+//! The seeded history generator behind the `testing` feature: what each part of a scenario
 //! leaves in the saved runs it gives.
 
 use onebudgetspec_core::history::{AnalysisSettings, Reading, SavedRuns, analyse};
 use onebudgetspec_core::testing::{
-    BudgetPlan, Event, Generated, Plan, ReplayTimes, Replays, Shape,
+    BudgetScenario, Event, Generated, ReplayTimes, Replays, Scenario, Shape,
 };
 use onebudgetspec_core::{Verdict, comparison::validate_run};
 
@@ -21,31 +21,31 @@ fn value(generated: &Generated, at: usize, id: &str) -> Option<f64> {
 
 #[test]
 fn the_same_plan_gives_the_same_valid_history_and_another_seed_another() {
-    let mut plan = Plan::new(3, 30);
-    plan.budgets.push(BudgetPlan::new("a", 10.0, 1.0));
-    let first = plan.generate();
-    assert_eq!(first, plan.generate());
+    let mut scenario = Scenario::new(3, 30);
+    scenario.budgets.push(BudgetScenario::new("a", 10.0, 1.0));
+    let first = scenario.generate();
+    assert_eq!(first, scenario.generate());
     assert_eq!(first.base.commits.len(), 30);
     assert_eq!(first.base.commits[0], *first.commit(29), "newest first");
     for run in &first.runs {
         validate_run(&run.run).unwrap();
     }
-    plan.seed = 4;
-    assert_ne!(value(&first, 5, "a"), value(&plan.generate(), 5, "a"));
+    scenario.seed = 4;
+    assert_ne!(value(&first, 5, "a"), value(&scenario.generate(), 5, "a"));
 }
 
 #[test]
 fn a_removed_budget_leaves_the_catalog_and_a_renamed_one_takes_its_new_id() {
-    let mut plan = Plan::new(5, 20);
-    let mut removed = BudgetPlan::new("removed", 10.0, 1.0);
+    let mut scenario = Scenario::new(5, 20);
+    let mut removed = BudgetScenario::new("removed", 10.0, 1.0);
     removed.events.push(Event::Remove { at: 10 });
-    let mut renamed = BudgetPlan::new("old-name", 10.0, 1.0);
+    let mut renamed = BudgetScenario::new("old-name", 10.0, 1.0);
     renamed.events.push(Event::Rename {
         at: 12,
         id: "new-name".into(),
     });
-    plan.budgets.extend([removed, renamed]);
-    let generated = plan.generate();
+    scenario.budgets.extend([removed, renamed]);
+    let generated = scenario.generate();
     let ids = |at: usize| -> Vec<String> {
         generated
             .run_at(at)
@@ -82,8 +82,8 @@ fn a_removed_budget_leaves_the_catalog_and_a_renamed_one_takes_its_new_id() {
 
 #[test]
 fn a_fix_undoes_every_move_before_it_and_keeps_those_after() {
-    let mut plan = Plan::new(7, 40);
-    let mut budget = BudgetPlan::new("fixed", 100.0, 0.0);
+    let mut scenario = Scenario::new(7, 40);
+    let mut budget = BudgetScenario::new("fixed", 100.0, 0.0);
     budget.events = vec![
         Event::Shift { at: 10, by: 5.0 },
         Event::Gradual {
@@ -96,10 +96,10 @@ fn a_fix_undoes_every_move_before_it_and_keeps_those_after() {
     ];
     budget.noise_sd = 1.0;
     budget.noise = Shape::Bell;
-    plan.budgets.push(budget);
-    let mut quiet = plan.clone();
+    scenario.budgets.push(budget);
+    let mut quiet = scenario.clone();
     quiet.budgets[0].events.clear();
-    let (moved, still) = (plan.generate(), quiet.generate());
+    let (moved, still) = (scenario.generate(), quiet.generate());
     let offset =
         |at: usize| value(&moved, at, "fixed").unwrap() - value(&still, at, "fixed").unwrap();
     for (at, expected) in [
@@ -121,16 +121,16 @@ fn a_fix_undoes_every_move_before_it_and_keeps_those_after() {
 
 #[test]
 fn random_gaps_never_fall_on_a_commit_an_event_names() {
-    let mut plan = Plan::new(11, 200);
-    plan.gaps = 0.5;
-    let mut budget = BudgetPlan::new("gapped", 10.0, 1.0);
+    let mut scenario = Scenario::new(11, 200);
+    scenario.gaps = 0.5;
+    let mut budget = BudgetScenario::new("gapped", 10.0, 1.0);
     budget.events.push(Event::Shift { at: 77, by: 3.0 });
     budget.events.push(Event::Limit {
         at: 133,
         threshold: 30.0,
     });
-    plan.budgets.push(budget);
-    let generated = plan.generate();
+    scenario.budgets.push(budget);
+    let generated = scenario.generate();
     let measured = generated.measured.len();
     assert!((60..140).contains(&measured), "{measured} of 200 measured");
     assert!(generated.run_at(77).is_some() && generated.run_at(133).is_some());
@@ -138,11 +138,11 @@ fn random_gaps_never_fall_on_a_commit_an_event_names() {
 
 #[test]
 fn fresh_time_replays_copy_the_value_with_new_times_and_go_unnoticed() {
-    let mut plan = Plan::new(13, 60);
-    let mut budget = BudgetPlan::new("cached", 10.0, 1.0);
+    let mut scenario = Scenario::new(13, 60);
+    let mut budget = BudgetScenario::new("cached", 10.0, 1.0);
     budget.replays = Some(Replays::new(0.5, ReplayTimes::Fresh));
-    plan.budgets.push(budget);
-    let generated = plan.generate();
+    scenario.budgets.push(budget);
+    let generated = scenario.generate();
     let repeats: Vec<usize> = (1..60)
         .filter(|at| value(&generated, *at, "cached") == value(&generated, at - 1, "cached"))
         .collect();
@@ -177,13 +177,13 @@ fn fresh_time_replays_copy_the_value_with_new_times_and_go_unnoticed() {
 
 #[test]
 fn failures_save_an_error_and_a_replay_after_one_copies_the_last_success() {
-    let mut plan = Plan::new(17, 120);
-    let mut budget = BudgetPlan::new("flaky", 10.0, 1.0);
+    let mut scenario = Scenario::new(17, 120);
+    let mut budget = BudgetScenario::new("flaky", 10.0, 1.0);
     budget.failures = 0.3;
     budget.replays = Some(Replays::new(0.3, ReplayTimes::Same));
     budget.events.push(Event::Shift { at: 60, by: 4.0 });
-    plan.budgets.push(budget);
-    let generated = plan.generate();
+    scenario.budgets.push(budget);
+    let generated = scenario.generate();
     let results: Vec<_> = (0..120)
         .map(|at| generated.run_at(at).unwrap().run.results.results[0].clone())
         .collect();
@@ -213,13 +213,15 @@ fn failures_save_an_error_and_a_replay_after_one_copies_the_last_success() {
 
 #[test]
 fn samples_and_links_are_saved_as_each_result_s_extras() {
-    let mut plan = Plan::new(19, 10);
-    let mut budget = BudgetPlan::new("sampled", 10.0, 1.0);
+    let mut scenario = Scenario::new(19, 10);
+    let mut budget = BudgetScenario::new("sampled", 10.0, 1.0);
     budget.samples = 5;
     budget.link = true;
-    plan.budgets.push(budget);
-    plan.budgets.push(BudgetPlan::new("plain", 10.0, 1.0));
-    let generated = plan.generate();
+    scenario.budgets.push(budget);
+    scenario
+        .budgets
+        .push(BudgetScenario::new("plain", 10.0, 1.0));
+    let generated = scenario.generate();
     let mut saved = SavedRuns::new();
     for (name, bytes) in generated.documents() {
         saved.read(name, &bytes);

@@ -9,19 +9,19 @@ use onebudgetspec_core::history::{
     Standing, analyse,
 };
 use onebudgetspec_core::testing::{
-    BudgetPlan, Event, Generated, Plan, ReplayTimes, Replays, Shape,
+    BudgetScenario, Event, Generated, ReplayTimes, Replays, Scenario, Shape,
 };
 
 /// `count` budgets of mean 1000 and noise 50, each given `events`, over `commits` commits.
-fn plan(seed: u64, commits: usize, count: usize, shape: Shape, events: &[Event]) -> Plan {
-    let mut plan = Plan::new(seed, commits);
+fn scenario(seed: u64, commits: usize, count: usize, shape: Shape, events: &[Event]) -> Scenario {
+    let mut scenario = Scenario::new(seed, commits);
     for index in 0..count {
-        let mut budget = BudgetPlan::new(format!("budget-{index}"), 1000.0, 50.0);
+        let mut budget = BudgetScenario::new(format!("budget-{index}"), 1000.0, 50.0);
         budget.noise = shape;
         budget.events = events.to_vec();
-        plan.budgets.push(budget);
+        scenario.budgets.push(budget);
     }
-    plan
+    scenario
 }
 
 fn analysed(generated: &Generated) -> History {
@@ -68,12 +68,12 @@ fn reported_changed_at(
     })
 }
 
-/// Over 1,000 budgets of `shape`, ten seeded plans of 100 each made by `make`, how many
+/// Over 1,000 budgets of `shape`, ten seeded scenarios of 100 each made by `make`, how many
 /// `hit` says yes to. Each bar holds the share the criterion states for 100 budgets over ten
-/// times as many, so that one plan's luck does not decide it.
+/// times as many, so that one scenario's luck does not decide it.
 fn over_1000(
     shape: Shape,
-    make: impl Fn(u64, Shape) -> Plan,
+    make: impl Fn(u64, Shape) -> Scenario,
     hit: impl Fn(&BudgetHistory, &Generated) -> bool,
 ) -> usize {
     (0..10)
@@ -95,7 +95,7 @@ fn a_shift_of_4_noises_is_found(shape: Shape, after_100: usize) {
         let found = over_1000(
             shape,
             |seed, shape| {
-                plan(
+                scenario(
                     seed,
                     200,
                     100,
@@ -137,9 +137,10 @@ fn named_exactly(shape: Shape, unmeasured: &[usize], named: &[usize]) -> usize {
     over_1000(
         shape,
         |seed, shape| {
-            let mut plan = plan(seed, 200, 100, shape, &[Event::Shift { at: 100, by: 6.0 }]);
-            plan.unmeasured.extend(unmeasured);
-            plan
+            let mut scenario =
+                scenario(seed, 200, 100, shape, &[Event::Shift { at: 100, by: 6.0 }]);
+            scenario.unmeasured.extend(unmeasured);
+            scenario
         },
         |budget, generated| {
             let changes = &budget.newest().unwrap().changes;
@@ -198,7 +199,7 @@ fn a_gradual_move_of_2_noises_over_100_commits_is_found_and_names_no_suspect(sha
                 commits: 100,
                 by: 2.0,
             };
-            plan(seed, 200, 100, shape, &[gradual])
+            scenario(seed, 200, 100, shape, &[gradual])
         },
         |budget, _| {
             let changes = &budget.newest().unwrap().changes;
@@ -235,7 +236,7 @@ fn fewer_than_1_in_100_unchanged_budgets_is_ever_called_changed(shape: Shape) {
     // reported, a shift or a gradual move, whether or not it still stands at the end.
     let called = over_1000(
         shape,
-        |seed, shape| plan(seed, 200, 100, shape, &[]),
+        |seed, shape| scenario(seed, 200, 100, shape, &[]),
         |budget, _| {
             let stretch = budget.newest().unwrap();
             stretch.steps.len() > 1 || !stretch.changes.is_empty()
@@ -263,7 +264,7 @@ fn fewer_than_1_in_100_unchanged_budgets_is_ever_called_changed_over_200_commits
 /// commits: whether it is inside the expected range, and the range's width. The new result
 /// is drawn like the others, or, given `away`, lies exactly that many noises above the mean.
 fn single_results(measurements: usize, away: Option<f64>) -> Vec<(bool, f64)> {
-    let mut generated = plan(53, measurements + 1, 100, Shape::Bell, &[]).generate();
+    let mut generated = scenario(53, measurements + 1, 100, Shape::Bell, &[]).generate();
     if let Some(away) = away {
         for result in &mut generated.runs[measurements].run.results.results {
             set_value(result, 1000.0 + away * 50.0);
@@ -319,15 +320,15 @@ fn the_expected_range_holds_99_in_100_new_results_after_5_and_after_100_and_is_w
 
 #[test]
 fn a_constant_count_is_measured_by_the_floor_and_a_move_from_0_is_100_noises() {
-    let mut plan = Plan::new(5, 40);
+    let mut scenario = Scenario::new(5, 40);
     // A count that never varied, then rose 5 percent: 100 to 105 requests.
-    let mut constant = BudgetPlan::new("requests", 100.0, 0.0);
+    let mut constant = BudgetScenario::new("requests", 100.0, 0.0);
     constant.unit = "requests".into();
     // Sat at 0, then 3.
-    let mut zero = BudgetPlan::new("errors", 0.0, 0.0);
+    let mut zero = BudgetScenario::new("errors", 0.0, 0.0);
     zero.unit = "errors".into();
-    plan.budgets.extend([constant, zero]);
-    let mut generated = plan.generate();
+    scenario.budgets.extend([constant, zero]);
+    let mut generated = scenario.generate();
     for (index, run) in generated.runs.iter_mut().enumerate() {
         let moved = index >= 20;
         for result in &mut run.run.results.results {
@@ -386,9 +387,9 @@ fn set_value(result: &mut onebudgetspec_core::CheckResult, value: f64) {
 
 #[test]
 fn a_ratio_or_position_past_a_million_is_given_as_a_million() {
-    let mut plan = Plan::new(9, 30);
-    plan.budgets.push(BudgetPlan::new("tiny", 1.0, 0.0));
-    let mut generated = plan.generate();
+    let mut scenario = Scenario::new(9, 30);
+    scenario.budgets.push(BudgetScenario::new("tiny", 1.0, 0.0));
+    let mut generated = scenario.generate();
     for (index, run) in generated.runs.iter_mut().enumerate() {
         // 1e-9 apart for 20 commits, then a jump of 1,000.
         let value = if index < 20 {
@@ -420,9 +421,11 @@ fn a_ratio_or_position_past_a_million_is_given_as_a_million() {
     assert!(change.is_some());
 
     // Spread of 1e-9 around 0 has no floor to take, so a jump of 1,000 is 1e12 noises.
-    let mut plan = Plan::new(9, 30);
-    plan.budgets.push(BudgetPlan::new("spread", 0.0, 0.0));
-    let mut spread = plan.generate();
+    let mut scenario = Scenario::new(9, 30);
+    scenario
+        .budgets
+        .push(BudgetScenario::new("spread", 0.0, 0.0));
+    let mut spread = scenario.generate();
     for (index, run) in spread.runs.iter_mut().enumerate() {
         let value = match index {
             0..20 if index % 2 == 0 => -1e-9,
@@ -459,7 +462,7 @@ fn a_ratio_or_position_past_a_million_is_given_as_a_million() {
 #[test]
 fn a_replay_neither_narrows_the_noise_nor_is_suspected() {
     for times in [ReplayTimes::Same, ReplayTimes::MeasuredAt] {
-        let mut replayed = plan(
+        let mut replayed = scenario(
             61,
             120,
             20,
@@ -523,8 +526,10 @@ fn a_replay_neither_narrows_the_noise_nor_is_suspected() {
 
 #[test]
 fn equal_values_with_fresh_times_are_not_replays() {
-    let mut constant = Plan::new(3, 10);
-    constant.budgets.push(BudgetPlan::new("count", 7.0, 0.0));
+    let mut constant = Scenario::new(3, 10);
+    constant
+        .budgets
+        .push(BudgetScenario::new("count", 7.0, 0.0));
     let history = analysed(&constant.generate());
     let stretch = history.budgets[0].newest().unwrap();
     assert!(stretch.points.iter().all(|point| matches!(
@@ -539,7 +544,7 @@ fn equal_values_with_fresh_times_are_not_replays() {
 
 #[test]
 fn fewer_than_5_distinct_measurements_have_no_baseline_and_claim_no_change() {
-    let generated = plan(67, 4, 1, Shape::Bell, &[]).generate();
+    let generated = scenario(67, 4, 1, Shape::Bell, &[]).generate();
     let mut saved = onebudgetspec_core::history::SavedRuns::new();
     for run in &generated.runs[..4] {
         saved.add(run.run.head_sha.clone(), run.clone());
@@ -566,9 +571,11 @@ fn fewer_than_5_distinct_measurements_have_no_baseline_and_claim_no_change() {
 /// One budget steady at 100, its noise the floor of 1; then 105 three times, accepted as a
 /// 5-noise shift at commit 20; then, from commit 23, `after` with a little spread.
 fn settling(after: f64) -> Generated {
-    let mut plan = Plan::new(71, 60);
-    plan.budgets.push(BudgetPlan::new("settles", 100.0, 1.0));
-    let mut generated = plan.generate();
+    let mut scenario = Scenario::new(71, 60);
+    scenario
+        .budgets
+        .push(BudgetScenario::new("settles", 100.0, 1.0));
+    let mut generated = scenario.generate();
     let pattern = [-1.0, 1.0, 0.0, -1.0, 1.0, 0.5, -0.5, 0.0, 1.0, -1.0];
     for (index, run) in generated.runs.iter_mut().enumerate() {
         let value = match index {
@@ -617,7 +624,7 @@ fn a_step_that_settles_under_the_smallest_size_is_not_detected_as_a_change() {
 
 #[test]
 fn more_than_200_commits_out_of_order_give_the_steps_and_levels_of_the_newest_200() {
-    let generated = plan(
+    let generated = scenario(
         73,
         260,
         5,
@@ -659,7 +666,7 @@ fn one_budget(
     saved: usize,
     settings: &AnalysisSettings,
 ) -> (Generated, BudgetHistory) {
-    let generated = plan(83, commits, 1, Shape::Bell, events).generate();
+    let generated = scenario(83, commits, 1, Shape::Bell, events).generate();
     let mut runs = onebudgetspec_core::history::SavedRuns::new();
     for run in &generated.runs[..saved] {
         runs.add(run.run.head_sha.clone(), run.clone());

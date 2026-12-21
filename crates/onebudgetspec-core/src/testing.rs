@@ -1,24 +1,24 @@
 //! One seeded generator of saved base-branch histories, for tests of anything that reads
 //! them: this crate's and its dependents'. Built only with the `testing` feature.
 //!
-//! A [`Plan`] names a repository, its commits and its budgets; each [`BudgetPlan`] says
+//! A [`Scenario`] names a repository, its commits and its budgets; each [`BudgetScenario`] says
 //! how its figure behaves (its level, its noise, and [`Event`]s such as shifts, gradual
 //! moves, fixes, limit and timeout changes, changes of what is measured, removals and
-//! renames) and how it is saved (replays, failures, samples, links). [`Plan::generate`]
-//! gives the same [`Generated`] history for the same plan on every machine.
+//! renames) and how it is saved (replays, failures, samples, links). [`Scenario::generate`]
+//! gives the same [`Generated`] history for the same scenario on every machine.
 //!
 //! Every figure is drawn from its budget's own random stream whatever the events, so two
-//! plans that differ only in a limit or a timeout give the same values.
+//! scenarios that differ only in a limit or a timeout give the same values.
 //!
 //! ```
 //! use onebudgetspec_core::history::{AnalysisSettings, analyse};
-//! use onebudgetspec_core::testing::{BudgetPlan, Event, Plan};
+//! use onebudgetspec_core::testing::{BudgetScenario, Event, Scenario};
 //!
-//! let mut plan = Plan::new(7, 120);
-//! let mut budget = BudgetPlan::new("build-seconds", 100.0, 5.0);
+//! let mut scenario = Scenario::new(7, 120);
+//! let mut budget = BudgetScenario::new("build-seconds", 100.0, 5.0);
 //! budget.events.push(Event::Shift { at: 60, by: 6.0 });
-//! plan.budgets.push(budget);
-//! let generated = plan.generate();
+//! scenario.budgets.push(budget);
+//! let generated = scenario.generate();
 //! let history = analyse(&generated.base, &generated.saved(), None, &AnalysisSettings::default());
 //! let stretch = history.budgets[0].newest().unwrap();
 //! assert_eq!(stretch.changes[0].suspects.commits[0], *generated.commit(60));
@@ -124,7 +124,7 @@ pub enum Event {
         /// The new timeout.
         seconds: Option<u64>,
     },
-    /// Its unit becomes `unit`, and its figures are `factor` times what they were planned.
+    /// Its unit becomes `unit`, and its figures are `factor` times what they would otherwise be.
     Unit {
         /// The commit that changes it.
         at: usize,
@@ -199,10 +199,10 @@ impl Replays {
     }
 }
 
-/// One budget of a [`Plan`].
+/// One budget of a [`Scenario`].
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq)]
-pub struct BudgetPlan {
+pub struct BudgetScenario {
     /// Its id until a rename.
     pub id: String,
     /// Its budgets file.
@@ -237,7 +237,7 @@ pub struct BudgetPlan {
     pub link: bool,
 }
 
-impl BudgetPlan {
+impl BudgetScenario {
     /// A `reported` budget `id` in `budgets.yaml`, in seconds under `max`, at `mean` with
     /// bell-shaped noise of deviation `noise_sd`, its limit twice its mean, nothing
     /// happening to it.
@@ -312,7 +312,7 @@ impl BudgetPlan {
         Some((budget, factor))
     }
 
-    /// The planned level at commit `at`, before noise, in multiples of noise from the mean.
+    /// The intended level at commit `at`, before noise, in multiples of noise from the mean.
     fn offset(&self, at: usize) -> f64 {
         let fixed = self
             .events
@@ -370,7 +370,7 @@ fn ratio(part: usize, whole: usize) -> f64 {
 /// A repository's base branch and its budgets.
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq)]
-pub struct Plan {
+pub struct Scenario {
     /// What every random draw follows from.
     pub seed: u64,
     /// The repository every run states.
@@ -380,7 +380,7 @@ pub struct Plan {
     /// How many commits the branch has.
     pub commits: usize,
     /// Its budgets.
-    pub budgets: Vec<BudgetPlan>,
+    pub budgets: Vec<BudgetScenario>,
     /// Commits with no saved run.
     pub unmeasured: BTreeSet<usize>,
     /// The share of other commits with no saved run, from 0 to 1; never a commit an event
@@ -388,7 +388,7 @@ pub struct Plan {
     pub gaps: f64,
 }
 
-impl Plan {
+impl Scenario {
     /// `commits` commits of `owner/repo`'s `main`, every one measured, with no budgets yet.
     #[must_use]
     pub fn new(seed: u64, commits: usize) -> Self {
@@ -403,7 +403,7 @@ impl Plan {
         }
     }
 
-    /// The history this plan gives.
+    /// The history this scenario gives.
     #[must_use]
     pub fn generate(&self) -> Generated {
         let commits = self.branch();
@@ -469,7 +469,7 @@ impl Plan {
         let named: BTreeSet<usize> = self
             .budgets
             .iter()
-            .flat_map(BudgetPlan::event_commits)
+            .flat_map(BudgetScenario::event_commits)
             .collect();
         let mut gaps = Random(self.seed ^ 0x6A95);
         (0..self.commits)
@@ -484,7 +484,7 @@ impl Plan {
     /// once it is removed. `last` is its last saved measurement, which a replay copies.
     fn measure(
         &self,
-        budget: &BudgetPlan,
+        budget: &BudgetScenario,
         index: usize,
         at: usize,
         commit: &Commit,
@@ -621,7 +621,7 @@ impl Streams {
         }
     }
 
-    fn draw(&mut self, budget: &BudgetPlan) -> Draws {
+    fn draw(&mut self, budget: &BudgetScenario) -> Draws {
         Draws {
             noise: budget.noise.draw(&mut self.noise),
             replay: self.replay.unit(),

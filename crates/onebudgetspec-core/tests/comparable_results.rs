@@ -7,7 +7,7 @@ use onebudgetspec_core::history::{
     SavedRuns, Standing, Stretch, analyse,
 };
 use onebudgetspec_core::measured::MeasuredRun;
-use onebudgetspec_core::testing::{BudgetPlan, Event, Generated, Invalid, Plan};
+use onebudgetspec_core::testing::{BudgetScenario, Event, Generated, Invalid, Scenario};
 use onebudgetspec_core::{CheckResult, Direction, Measure, Verdict, judge};
 
 fn settings() -> AnalysisSettings {
@@ -65,12 +65,12 @@ fn measured(
 /// `undo`, with a 6-noise shift at 110 inside the changed stretch; `unmeasured` commits
 /// save no run.
 fn changed(change: Event, undo: Event, unmeasured: &[usize]) -> Generated {
-    let mut plan = Plan::new(17, 200);
-    let mut budget = BudgetPlan::new("measured", 100.0, 5.0);
+    let mut scenario = Scenario::new(17, 200);
+    let mut budget = BudgetScenario::new("measured", 100.0, 5.0);
     budget.events = vec![change, Event::Shift { at: 110, by: 6.0 }, undo];
-    plan.budgets.push(budget);
-    plan.unmeasured.extend(unmeasured);
-    plan.generate()
+    scenario.budgets.push(budget);
+    scenario.unmeasured.extend(unmeasured);
+    scenario.generate()
 }
 
 fn every_change_of_what_is_measured() -> Vec<(&'static str, Event, Event)> {
@@ -258,15 +258,15 @@ fn a_current_result_that_measures_something_else_is_not_judged() {
 
 #[test]
 fn a_limit_or_timeout_change_alone_separates_nothing() {
-    let plan = |event: Option<Event>| {
-        let mut plan = Plan::new(23, 160);
-        let mut budget = BudgetPlan::new("held", 100.0, 5.0);
+    let scenario = |event: Option<Event>| {
+        let mut scenario = Scenario::new(23, 160);
+        let mut budget = BudgetScenario::new("held", 100.0, 5.0);
         budget.events.push(Event::Shift { at: 70, by: 5.0 });
         budget.events.extend(event);
-        plan.budgets.push(budget);
-        plan.generate()
+        scenario.budgets.push(budget);
+        scenario.generate()
     };
-    let unchanged = analysed(&plan(None));
+    let unchanged = analysed(&scenario(None));
     let unchanged = one(&unchanged);
     assert_eq!(unchanged.stretches[0].changes.len(), 1);
     for event in [
@@ -279,7 +279,7 @@ fn a_limit_or_timeout_change_alone_separates_nothing() {
             seconds: Some(30),
         },
     ] {
-        let history = analysed(&plan(Some(event.clone())));
+        let history = analysed(&scenario(Some(event.clone())));
         let changed = one(&history);
         assert_eq!(changed.stretches.len(), 1, "{event:?}");
         assert_eq!(
@@ -292,16 +292,16 @@ fn a_limit_or_timeout_change_alone_separates_nothing() {
 
 /// A known history: three budgets, one shifting, over 80 commits.
 fn known() -> Generated {
-    let mut plan = Plan::new(29, 80);
+    let mut scenario = Scenario::new(29, 80);
     for (index, events) in [vec![Event::Shift { at: 40, by: 6.0 }], vec![], vec![]]
         .into_iter()
         .enumerate()
     {
-        let mut budget = BudgetPlan::new(format!("known-{index}"), 50.0, 2.0);
+        let mut budget = BudgetScenario::new(format!("known-{index}"), 50.0, 2.0);
         budget.events = events;
-        plan.budgets.push(budget);
+        scenario.budgets.push(budget);
     }
-    plan.generate()
+    scenario.generate()
 }
 
 /// A file of many runs, the 20-commit file's shape: the sound run of commit `first`, then
@@ -654,14 +654,16 @@ fn except(generated: &Generated, left_out: usize) -> SavedRuns {
 /// Two budgets beside a steady one: `spread` whose values alternate `low` and `high`, and
 /// `steady`, constant at `level`, whose current result is `current`.
 fn extremes(low: f64, high: f64, level: f64, current: f64) -> (Generated, MeasuredRun) {
-    let mut plan = Plan::new(31, 12);
-    plan.budgets.push(BudgetPlan::new("ordinary", 50.0, 2.0));
+    let mut scenario = Scenario::new(31, 12);
+    scenario
+        .budgets
+        .push(BudgetScenario::new("ordinary", 50.0, 2.0));
     for id in ["spread", "steady"] {
-        let mut budget = BudgetPlan::new(id, 1.0, 0.0);
+        let mut budget = BudgetScenario::new(id, 1.0, 0.0);
         budget.threshold = 1e300;
-        plan.budgets.push(budget);
+        scenario.budgets.push(budget);
     }
-    let mut generated = plan.generate();
+    let mut generated = scenario.generate();
     for (index, run) in generated.runs.iter_mut().enumerate() {
         let results = &mut run.run.results.results;
         set_value(&mut results[1], if index % 2 == 0 { low } else { high });
@@ -713,8 +715,10 @@ fn finite_values_whose_statistics_are_not_finite_claim_nothing() {
     );
 
     // The other budget is judged as without these.
-    let mut alone = Plan::new(31, 12);
-    alone.budgets.push(BudgetPlan::new("ordinary", 50.0, 2.0));
+    let mut alone = Scenario::new(31, 12);
+    alone
+        .budgets
+        .push(BudgetScenario::new("ordinary", 50.0, 2.0));
     let mut alone = alone.generate();
     let alone_current = alone.runs.pop().unwrap();
     alone.measured.pop();
@@ -835,10 +839,14 @@ fn a_current_result_that_failed_was_unavailable_or_is_missing_keeps_its_reason_u
 #[test]
 fn a_budget_only_the_current_run_catalogs_has_no_history_and_is_not_judged() {
     let generated = known();
-    let mut plan = Plan::new(29, 80);
-    plan.budgets.push(BudgetPlan::new("known-0", 50.0, 2.0));
-    plan.budgets.push(BudgetPlan::new("brand-new", 5.0, 1.0));
-    let mut current = plan.generate().runs.pop().unwrap();
+    let mut scenario = Scenario::new(29, 80);
+    scenario
+        .budgets
+        .push(BudgetScenario::new("known-0", 50.0, 2.0));
+    scenario
+        .budgets
+        .push(BudgetScenario::new("brand-new", 5.0, 1.0));
+    let mut current = scenario.generate().runs.pop().unwrap();
     current.run.head_sha = "pull-request-head".into();
     let history = analyse(
         &generated.base,
@@ -940,13 +948,13 @@ fn a_replay_is_known_by_start_and_end_where_only_one_result_states_measured_at()
 
 #[test]
 fn more_than_20_suspects_list_the_newest_20_oldest_first_and_count_them_all() {
-    let mut plan = Plan::new(37, 90);
-    let mut budget = BudgetPlan::new("long-gap", 100.0, 1.0);
+    let mut scenario = Scenario::new(37, 90);
+    let mut budget = BudgetScenario::new("long-gap", 100.0, 1.0);
     budget.events.push(Event::Shift { at: 50, by: 10.0 });
-    plan.budgets.push(budget);
+    scenario.budgets.push(budget);
     // Commits 20 to 50 saved no run, so 51 is the first to show the new level.
-    plan.unmeasured.extend(20..=50);
-    let generated = plan.generate();
+    scenario.unmeasured.extend(20..=50);
+    let generated = scenario.generate();
     let history = analysed(&generated);
     let found = &history.budgets[0].newest().unwrap().changes[0];
     assert_eq!(found.suspects.total, 32);
