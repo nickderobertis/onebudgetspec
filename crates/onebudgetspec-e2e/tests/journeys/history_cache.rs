@@ -464,6 +464,16 @@ fn a_provider_that_cannot_be_started_is_named_with_its_setting() {
     }
     let homeless = Run::from(crate::common::output(&mut command));
     homeless.expect_status(2);
+    let blank = refresh(&setup, &["--unit", " "]);
+    blank.expect_status(2);
+    assert!(
+        blank
+            .stderr
+            .contains("--unit: a unit names an empty repository"),
+        "{}",
+        blank.stderr
+    );
+    unreadable_cache_directory(&setup);
     assert!(
         homeless.stderr.contains("the host cache has no directory"),
         "{}",
@@ -590,3 +600,31 @@ fn the_readme_states_the_wait_and_claim_this_library_keeps() {
     assert!(readme.contains(&wait), "the README says {wait:?}");
     assert!(readme.contains(&claim), "the README says {claim:?}");
 }
+
+/// A cache directory named in text that is not UTF-8 is refused by name, not passed over.
+#[cfg(unix)]
+fn unreadable_cache_directory(setup: &Setup) {
+    use std::os::unix::ffi::OsStringExt as _;
+
+    let mut command = std::process::Command::new(crate::common::binary());
+    command
+        .args(["history", "refresh", "--unit", REPOSITORY])
+        .current_dir(setup.path())
+        .env(
+            "ONEBUDGETSPEC_CACHE_DIR",
+            std::ffi::OsString::from_vec(vec![b'/', 0xff, b'x']),
+        );
+    let refused = Run::from(crate::common::output(&mut command));
+    refused.expect_status(2);
+    assert!(
+        refused
+            .stderr
+            .contains("ONEBUDGETSPEC_CACHE_DIR holds text that is not UTF-8"),
+        "{}",
+        refused.stderr
+    );
+}
+
+// Windows keeps its environment as UTF-16, where no such value can be set to test with.
+#[cfg(not(unix))]
+fn unreadable_cache_directory(_: &Setup) {}

@@ -548,7 +548,11 @@ impl ReadDoc {
     /// The reading, when it names a declaration and commit there are and every figure it
     /// holds is finite, a sample range's lowest no higher than its highest.
     fn held(self, versions: usize, commits: usize) -> Option<HeldRead> {
-        if self.version >= versions || self.position >= commits {
+        let backwards = matches!(
+            (self.started_at, self.ended_at),
+            (Some(start), Some(end)) if end < start
+        );
+        if self.version >= versions || self.position >= commits || backwards {
             return None;
         }
         let reading = match self.reading {
@@ -622,7 +626,7 @@ mod tests {
         assert_eq!(read(&written, &built_from), Some(held));
         assert_eq!(read(&written, &[]), None, "behind what is held");
         let nan = f64::NAN.to_bits();
-        let damages: [(&str, Damage); 9] = [
+        let damages: [(&str, Damage); 10] = [
             ("another layout", Box::new(|file| file["layout"] = json!(0))),
             (
                 "runs out of order",
@@ -653,6 +657,16 @@ mod tests {
                         .as_array_mut()
                         .unwrap()
                         .reverse();
+                }),
+            ),
+            (
+                "a measurement ending before it began",
+                Box::new(|file| {
+                    let read = &mut file["budgets"][0]["reads"][0];
+                    let (start, end) = (read["started_at"].clone(), read["ended_at"].clone());
+                    assert_ne!(start, end);
+                    read["started_at"] = end;
+                    read["ended_at"] = start;
                 }),
             ),
             (

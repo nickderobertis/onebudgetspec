@@ -228,18 +228,46 @@ fn run_record(
 }
 
 /// The process's environment, for the cache's directory and the load's source.
-fn environment() -> Vec<(String, String)> {
-    std::env::vars_os()
-        .filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?)))
-        .collect()
+/// The process's environment, for the cache's directory and the load's source; a variable
+/// either reads that is not UTF-8 is refused by name rather than passed over.
+fn environment() -> Result<Vec<(String, String)>, Error> {
+    let mut environment = Vec::new();
+    for (name, value) in std::env::vars_os() {
+        // A variable whose name is not UTF-8 is none of ours.
+        let Ok(name) = name.into_string() else {
+            continue;
+        };
+        match value.into_string() {
+            Ok(value) => environment.push((name, value)),
+            Err(_) if READ_FROM_ENVIRONMENT.contains(&name.as_str()) => {
+                return Err(Error::Invocation {
+                    message: format!(
+                        "the environment variable {name} holds text that is not UTF-8"
+                    ),
+                    next: format!("set {name} to a UTF-8 path, or unset it"),
+                });
+            }
+            Err(_) => {}
+        }
+    }
+    Ok(environment)
 }
+
+/// The variables the history commands read paths from.
+const READ_FROM_ENVIRONMENT: [&str; 5] = [
+    history::cache::CACHE_DIR_ENV,
+    history::LOAD_FROM_ENV,
+    "XDG_CACHE_HOME",
+    "HOME",
+    "LOCALAPPDATA",
+];
 
 fn history_store(configuration: &Configuration) -> Result<Store, Error> {
     let directory = std::env::current_dir().map_err(|error| Error::Invocation {
         message: format!("the working directory cannot be read: {error}"),
         next: "run from a directory that exists".into(),
     })?;
-    Store::open(configuration.history(), &environment(), directory).map_err(|error| {
+    Store::open(configuration.history(), &environment()?, directory).map_err(|error| {
         Error::Invocation {
             message: error.reason,
             next: "fix the `provider` or `cache` setting; `onebudgetspec config show` prints the settings file in force".into(),
@@ -319,7 +347,7 @@ fn wait_for_quiet(args: &cli::QuietArgs) -> Result<Option<i32>, Error> {
     let Some(below) = args.when_load_below else {
         return Ok(None);
     };
-    let environment = environment();
+    let environment = environment()?;
     let mut said = false;
     let outcome = history::wait_until_quiet(
         below,
@@ -370,6 +398,15 @@ fn run_refresh(
         return Err(Error::Invocation {
             message: "history refresh prints text only".into(),
             next: "drop --json and --output".into(),
+        });
+    }
+    if let Some(problem) = named
+        .iter()
+        .find_map(|name| history::Unit::new(name.clone()).problem())
+    {
+        return Err(Error::Invocation {
+            message: format!("--unit: {problem}"),
+            next: "name a repository, such as --unit github.com/owner/name".into(),
         });
     }
     let store = history_store(configuration)?;

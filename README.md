@@ -538,12 +538,13 @@ import { join } from "node:path";
 const root = process.argv[2];
 const request = JSON.parse(readFileSync(0, "utf8"));
 const text = (value) => typeof value === "string" && value !== "";
-const valid = text(request.key) && {
+const checks = {
   get: true,
   put: typeof request.value === "string",
   claim: Number.isFinite(request.seconds) && request.seconds >= 0 && (request.claim === undefined || text(request.claim)),
   release: text(request.claim),
-}[request.op];
+};
+const valid = text(request.key) && Object.hasOwn(checks, request.op) && checks[request.op];
 if (!valid) {
   process.stderr.write(`budget-cache: not a request: ${JSON.stringify(request)}\n`);
   process.exit(1);

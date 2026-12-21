@@ -1268,3 +1268,26 @@ fn a_damaged_list_of_commits_is_listed_again() {
     assert_eq!(history::held(&store, &unit).unwrap(), held);
     assert_eq!(store.spent().since(spent).requests(), 1, "listed once more");
 }
+
+#[test]
+fn the_user_file_states_history_keys_the_project_file_does_not() {
+    let dir = tempfile::tempdir().unwrap();
+    let user = dir.path().join("user");
+    fs::create_dir_all(user.join("onebudgetspec")).unwrap();
+    fs::write(
+        user.join("onebudgetspec/config.yaml"),
+        "provider: [from-user]\ncache: {command: [user-cache]}\n",
+    )
+    .unwrap();
+    let project = dir.path().join("project");
+    fs::create_dir_all(&project).unwrap();
+    fs::write(project.join("onebudgetspec.yaml"), "cache: {from: host}\n").unwrap();
+    let environment = [("XDG_CONFIG_HOME", user.to_str().unwrap())];
+    let resolved = config::resolve(&sources(&project, &environment, &[])).unwrap();
+    assert_eq!(resolved.history().provider.program(), "from-user");
+    assert_eq!(
+        resolved.history().cache,
+        CacheChoice::Host,
+        "the project file wins"
+    );
+}
