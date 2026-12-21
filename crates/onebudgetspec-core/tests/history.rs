@@ -980,3 +980,48 @@ fn a_current_result_under_its_expected_range_is_judged_with_a_negative_sign() {
     assert!((change.noise_ratio - 50.0).abs() < 1e-9);
     assert!(!change.from_zero);
 }
+
+#[test]
+fn a_replay_keeps_the_step_of_the_measurement_it_replays_across_failures() {
+    for times in [ReplayTimes::Same, ReplayTimes::MeasuredAt] {
+        let mut replayed = scenario(67, 160, 4, Shape::Bell, &[Event::Shift { at: 80, by: 8.0 }]);
+        for budget in &mut replayed.budgets {
+            budget.replays = Some(Replays::new(0.4, times));
+            budget.failures = 0.25;
+        }
+        let generated = replayed.generate();
+        let history = analysed(&generated);
+        let mut across_failure = 0;
+        let mut steps_replayed = std::collections::BTreeSet::new();
+        for budget in &history.budgets {
+            let stretch = budget.newest().unwrap();
+            assert!(stretch.steps.len() >= 2, "{times:?}: {:?}", stretch.steps);
+            let mut source = None;
+            let mut failed_since = false;
+            for point in &stretch.points {
+                match point.reading {
+                    Reading::Value {
+                        replayed: false, ..
+                    } => {
+                        source = Some(point.step);
+                        failed_since = false;
+                    }
+                    Reading::Value { replayed: true, .. } => {
+                        let replays = source.expect("a replay follows a measurement");
+                        assert_eq!(point.step, replays, "{times:?}: {point:?}");
+                        assert!(point.step.is_some(), "{times:?}: {point:?}");
+                        steps_replayed.insert(point.step);
+                        across_failure += usize::from(failed_since);
+                    }
+                    _ => {
+                        assert!(point.value().is_none(), "{times:?}: {point:?}");
+                        assert!(point.step.is_none(), "{times:?}: {point:?}");
+                        failed_since = true;
+                    }
+                }
+            }
+        }
+        assert!(across_failure > 0, "{times:?}: no replay after a failure");
+        assert!(steps_replayed.len() >= 2, "{times:?}: {steps_replayed:?}");
+    }
+}

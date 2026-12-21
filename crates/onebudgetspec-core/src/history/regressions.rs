@@ -394,6 +394,9 @@ pub(super) fn follow(timeline: &Timeline<'_>) -> Followed {
     let mut normal = 0;
     let mut current = 0;
     let mut open: Option<Open> = None;
+    // The first point whose loosening is still unspent: one that accepted a regression
+    // accepts no later one.
+    let mut unspent = 0;
     for point in 0..timeline.points.len() {
         if timeline.first_points.get(current + 1) == Some(&point) {
             current += 1;
@@ -420,15 +423,25 @@ pub(super) fn follow(timeline: &Timeline<'_>) -> Followed {
                 limit_unseen |= opened.point == 0;
                 // A loosening since it opened, before this step showed it, counts too.
                 let mut held = Some(opened);
-                for earlier in held.as_ref().map_or(point, |held| held.point)..point {
+                let since = held.as_ref().map_or(point, |held| held.point).max(unspent);
+                for earlier in since..point {
                     held = accept(timeline, held, earlier, current, &mut followed, &mut normal);
+                    if held.is_none() {
+                        unspent = earlier + 1;
+                        break;
+                    }
                 }
                 open = held;
             } else if beyond_normal <= -least {
                 normal = current;
             }
         }
-        open = accept(timeline, open, point, current, &mut followed, &mut normal);
+        if open.is_some() {
+            open = accept(timeline, open, point, current, &mut followed, &mut normal);
+            if open.is_none() {
+                unspent = point + 1;
+            }
+        }
     }
     if let Some(held) = open {
         followed.push(held.regression);

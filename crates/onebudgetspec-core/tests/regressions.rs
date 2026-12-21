@@ -1393,3 +1393,81 @@ fn a_budget_only_the_current_run_holds_is_judged_and_has_no_row() {
     assert_eq!(shown.totals.budgets, 1);
     assert!(row(&history, UNIT, "budgets.yaml", "held", &window).is_some());
 }
+
+#[test]
+fn a_limit_loosened_after_a_gradual_regression_began_and_before_the_step_showing_it_accepts_it() {
+    let generated = one(
+        13,
+        200,
+        budget(
+            "gradual",
+            vec![
+                Event::Gradual {
+                    from: 60,
+                    commits: 40,
+                    by: 5.0,
+                },
+                Event::Limit {
+                    at: 50,
+                    threshold: 145.0,
+                },
+            ],
+        ),
+    );
+    let history = analysed(&generated);
+    let stretch = only(&history).newest().unwrap();
+    let loosened = generated.commit(50).committed_at;
+    // The step that shows it begins after the loosening.
+    assert!(stretch.steps[1].from > loosened, "{:?}", stretch.steps);
+    let [accepted, again] = &stretch.regressions[..] else {
+        panic!("{:?}", stretch.regressions);
+    };
+    assert_eq!(accepted.state, RegressionState::Accepted, "{accepted:?}");
+    assert!(accepted.gradual, "{accepted:?}");
+    assert!(accepted.opened_at <= loosened, "{accepted:?}");
+    assert!(names(accepted.closed_by.as_ref(), generated.commit(50)));
+    assert_eq!(accepted.closed_at, Some(loosened));
+    let limit = accepted.limit.unwrap();
+    assert_eq!((limit.from, limit.to), (120.0, 145.0));
+    // The move goes on past the accepted level, so that one loosening accepts no more.
+    assert_eq!(again.state, RegressionState::Open, "{again:?}");
+    assert!(again.normal.mean > accepted.normal.mean, "{again:?}");
+    assert!(
+        again.limit.is_none() && again.closed_by.is_none(),
+        "{again:?}"
+    );
+}
+
+#[test]
+fn one_loosening_accepts_one_regression_and_not_the_next_from_the_accepted_level() {
+    let generated = one(
+        13,
+        200,
+        budget(
+            "twice",
+            vec![
+                Event::Shift { at: 60, by: 2.0 },
+                Event::Limit {
+                    at: 90,
+                    threshold: 145.0,
+                },
+                Event::Shift { at: 120, by: 2.0 },
+            ],
+        ),
+    );
+    let history = analysed(&generated);
+    let [accepted, again] = regressions(&history) else {
+        panic!("{:?}", regressions(&history));
+    };
+    assert_eq!(accepted.state, RegressionState::Accepted, "{accepted:?}");
+    assert!(names(accepted.closed_by.as_ref(), generated.commit(90)));
+    // Its span reaches back before the loosening, which it has already spent.
+    let span = again.suspects.as_ref().unwrap().span.as_ref().unwrap();
+    assert!(span.first.committed_at < generated.commit(90).committed_at);
+    assert_eq!(again.state, RegressionState::Open, "{again:?}");
+    assert!(
+        again.limit.is_none() && again.closed_by.is_none(),
+        "{again:?}"
+    );
+    assert!(again.normal.mean > accepted.normal.mean, "{again:?}");
+}
