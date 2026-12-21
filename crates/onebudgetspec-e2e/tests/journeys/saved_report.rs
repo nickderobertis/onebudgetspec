@@ -378,6 +378,16 @@ fn a_document_saved_without_notes_renders_without_them_and_stays_without_them() 
     let report = json.expect_status(0).json();
     crate::common::validate("comparison-report", &report);
     assert!(report["current"].get("result_notes").is_none());
+    // An earlier release saved no regression details, and every output says so.
+    assert!(
+        report["diagnostics"]
+            .as_array()
+            .unwrap()
+            .contains(&json!(REGRESSIONS_NOT_SAVED))
+    );
+    assert_eq!(report["analysis"]["regressions_saved"], false);
+    let text = fixture.run(["report", "--input", "input.json"]);
+    assert!(text.expect_status(0).stdout.contains(REGRESSIONS_NOT_SAVED));
 }
 
 #[test]
@@ -587,5 +597,209 @@ fn the_history_of_those_base_runs_holds_the_results_of_another_timeout_in_one_st
         assert_eq!(budget.stretches.len(), 1, "{id}");
         assert_eq!(budget.stretches[0].points.len(), 8, "{id}");
         assert_eq!(budget.stretches[0].steps[0].measurements, 8, "{id}");
+    }
+}
+
+/// When `run` completed.
+fn completed(run: &onebudgetspec_core::measured::MeasuredRun) -> chrono::DateTime<chrono::Utc> {
+    run.run.completed_at.parse().unwrap()
+}
+
+#[test]
+fn a_saved_comparison_replays_with_nothing_but_its_own_file() {
+    use crate::comparison::{Alone, judgement, shared};
+    use onebudgetspec_core::history::RegressionState;
+    use onebudgetspec_core::measured::{render_markdown, render_text};
+
+    let judged = shared();
+    // Its open, fixed and accepted regressions, and the removed budget's, all opened before
+    // every run the input keeps.
+    let oldest = judged.input.baseline.iter().map(completed).min().unwrap();
+    let regressions = [
+        ("open-old", RegressionState::Open),
+        ("fixed-old", RegressionState::Fixed),
+        ("accepted-old", RegressionState::Accepted),
+    ];
+    for (id, state) in regressions {
+        let regression = judged.row(id).regression.as_ref().unwrap();
+        assert_eq!(regression.state, state, "{id}");
+        assert!(regression.opened_at < oldest, "{id}: {regression:?}");
+    }
+    let [removed] = judged.change.removed.as_slice() else {
+        panic!("{:?}", judged.change.removed);
+    };
+    assert!(removed.regression.opened_at < oldest);
+
+    // What the library gives before saving.
+    let before = compare(&judged.input, &judged.settings);
+    // Written out, and read again by the binary in a directory holding nothing else.
+    let alone = Alone::new();
+    alone.input(&judged.input);
+    let entries: Vec<_> = std::fs::read_dir(alone.path()).unwrap().collect();
+    assert_eq!(entries.len(), 2, "only the input and an empty home");
+    let json = alone.report("json", &[], &[]).expect_status(1).json();
+    assert_eq!(json, serde_json::to_value(&before).unwrap());
+    for (id, _) in regressions {
+        assert_eq!(
+            judgement(&json, id)["regression"],
+            serde_json::to_value(judged.row(id).regression.as_ref().unwrap()).unwrap(),
+            "{id}"
+        );
+    }
+    assert_eq!(
+        json["analysis"]["removed"][0]["regression"],
+        serde_json::to_value(&removed.regression).unwrap()
+    );
+    assert_eq!(json["analysis"]["regressions_saved"], true);
+    assert_eq!(
+        alone.report("markdown", &[], &[]).stdout,
+        render_markdown(&before)
+    );
+    assert_eq!(alone.report("text", &[], &[]).stdout, render_text(&before));
+}
+
+/// What a replay says when other settings are in force than its judgement was made with.
+const SAVED_JUDGEMENT: &str = "This shows the judgement saved with this comparison, made with";
+
+#[test]
+fn other_settings_change_nothing_in_a_replay_and_the_report_says_so() {
+    use crate::comparison::{Alone, Judged, shared};
+    use onebudgetspec_core::history::BaseHistory;
+
+    // A change whose project file states nothing, so a user file can state a setting too.
+    let shared = shared();
+    let mut pr = shared.pr.clone();
+    pr.analysis = None;
+    let judged = Judged::new(shared.generated.clone(), shared.saved.clone(), pr);
+    let alone = Alone::new();
+    alone.input(&judged.input);
+    let same = alone.report("json", &[], &[]).expect_status(1).json();
+    for output in ["markdown", "text", "json"] {
+        let shown = alone.report(output, &[], &[]).stdout.clone();
+        assert!(!shown.contains(SAVED_JUDGEMENT), "{output}: {shown}");
+    }
+
+    let user = alone
+        .path()
+        .join("home")
+        .join(".config")
+        .join("onebudgetspec");
+    let otherwise: [(&str, &[&str], &[(&str, &str)]); 3] = [
+        ("a flag", &["--set", "analysis.min_noise_ratio=9"], &[]),
+        (
+            "a variable",
+            &[],
+            &[("ONEBUDGETSPEC_ANALYSIS__CONFIDENCE", "0.9")],
+        ),
+        ("a user file", &[], &[]),
+    ];
+    for (how, args, env) in otherwise {
+        if how == "a user file" {
+            std::fs::create_dir_all(&user).unwrap();
+            std::fs::write(
+                user.join("config.yaml"),
+                "analysis:\n  noise_floor_percent: 5\n",
+            )
+            .unwrap();
+        }
+        let mut shown = vec!["config", "show", "--json"];
+        shown.extend_from_slice(args);
+        let settings: onebudgetspec_core::config::Configuration =
+            serde_json::from_str(&alone.run(&shown, env).expect_status(0).stdout).unwrap();
+        // These settings would judge it otherwise.
+        let rejudged = MeasuredInput::from_history_with(
+            judged.pr.clone(),
+            &BaseHistory::new(judged.generated.base.clone(), judged.saved.clone()),
+            &settings.analysis,
+        );
+        assert_ne!(rejudged.analysis, judged.input.analysis, "{how}");
+
+        let json = alone.report("json", args, env).expect_status(1).json();
+        assert_eq!(json["analysis"], same["analysis"], "{how}");
+        assert_eq!(json["rows"], same["rows"], "{how}");
+        let said: Vec<&str> = json["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_str)
+            .filter(|note| note.starts_with(SAVED_JUDGEMENT))
+            .collect();
+        assert_eq!(said.len(), 1, "{how}: {json}");
+        assert!(
+            said[0].contains("analysis.min_noise_ratio = 3 (default)")
+                && said[0].contains("analysis.noise_floor_percent = 1 (default)"),
+            "{how}: {}",
+            said[0]
+        );
+        for output in ["markdown", "text"] {
+            let shown = alone.report(output, args, env).stdout.clone();
+            assert!(shown.contains(said[0]), "{how}, {output}: {shown}");
+        }
+    }
+}
+
+#[test]
+fn an_input_without_regression_details_shows_its_saved_flags_and_says_so_once() {
+    use crate::comparison::{Alone, Judged, budget, pull_request, quarters, set, shared};
+    use onebudgetspec_core::testing::Scenario;
+
+    let judged = shared();
+    let alone = Alone::new();
+    alone.input(&judged.input);
+    let whole = alone.report("json", &[], &[]).expect_status(1).json();
+    let mut saved = serde_json::to_value(&judged.input).unwrap();
+    for budget in saved["analysis"]["budgets"].as_array_mut().unwrap() {
+        budget.as_object_mut().unwrap().remove("regression");
+    }
+    for regressions_saved in [Some(false), None] {
+        let analysis = saved["analysis"].as_object_mut().unwrap();
+        match regressions_saved {
+            Some(value) => analysis.insert("regressions_saved".into(), json!(value)),
+            None => analysis.remove("regressions_saved"),
+        };
+        alone.fixture.write("input.json", &saved.to_string());
+        let json = alone.report("json", &[], &[]).expect_status(1).json();
+        // The saved flags and ranges, as they are; no regression worked out.
+        assert_eq!(json["rows"], whole["rows"]);
+        for (shown, kept) in json["analysis"]["budgets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .zip(saved["analysis"]["budgets"].as_array().unwrap())
+        {
+            assert_eq!(shown, kept);
+            assert!(shown.get("regression").is_none());
+        }
+        let said = json["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|note| **note == json!(REGRESSIONS_NOT_SAVED))
+            .count();
+        assert_eq!(said, 1, "{json}");
+        for output in ["markdown", "text"] {
+            let shown = alone.report(output, &[], &[]).stdout.clone();
+            assert_eq!(shown.matches(REGRESSIONS_NOT_SAVED).count(), 1, "{shown}");
+        }
+    }
+
+    // One saved with them, for budgets that never had a regression, does not say it.
+    let mut scenario = Scenario::new(59, 30);
+    scenario.budgets = vec![budget("steady", 100.0, 2.0, Vec::new())];
+    let mut generated = scenario.generate();
+    quarters(&mut generated);
+    let mut pr = pull_request(&generated, 29, "steady-head");
+    set(&mut pr, "steady", 100.0);
+    let saved = generated.saved();
+    let steady = Judged::new(generated, saved, pr);
+    assert!(steady.input.analysis.as_ref().unwrap().regressions_saved);
+    alone.input(&steady.input);
+    for output in ["json", "markdown", "text"] {
+        let shown = alone
+            .report(output, &[], &[])
+            .expect_status(0)
+            .stdout
+            .clone();
+        assert!(!shown.contains(REGRESSIONS_NOT_SAVED), "{output}: {shown}");
     }
 }
