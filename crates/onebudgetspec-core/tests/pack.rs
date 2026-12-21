@@ -1544,7 +1544,7 @@ fn a_run_not_valid_or_not_of_this_branch_is_refused_and_nothing_is_packed() {
     let generated = thirty();
     let commits = oldest_first(&generated);
     let first = pack_append(None, &generated.runs[..5], &commits).unwrap();
-    let spoils: [(Spoil, &str); 4] = [
+    let spoils: [(Spoil, &str); 7] = [
         (|run| run.run.attempt = 0, "is not valid: "),
         (
             |run| run.run.repository = "other/repo".into(),
@@ -1557,6 +1557,30 @@ fn a_run_not_valid_or_not_of_this_branch_is_refused_and_nothing_is_packed() {
         (
             |run| run.run.head_sha = "f".repeat(40),
             "is of a commit the base branch's commits do not list",
+        ),
+        (
+            |run| {
+                let mut analysis = onebudgetspec_core::measured::SavedAnalysis::default();
+                analysis.confidence = Some(2.0);
+                run.analysis = Some(analysis);
+            },
+            "is not valid: analysis.confidence ",
+        ),
+        (
+            |run| {
+                let result = run.run.results.results[0].clone();
+                let mut extras = onebudgetspec_core::measured::Extras::default();
+                extras.samples = vec![1.0, f64::NAN];
+                run.set_extras(&result.file, &result.id, extras);
+            },
+            "states a sample of a that is not finite",
+        ),
+        (
+            |run| {
+                let result = &mut run.run.results.results[0];
+                result.started_at -= chrono::Duration::days(300 * 366);
+            },
+            "holds a time too far from its completion",
         ),
     ];
     for (spoil, said) in spoils {
@@ -1575,6 +1599,14 @@ fn a_run_not_valid_or_not_of_this_branch_is_refused_and_nothing_is_packed() {
             assert!(error.to_string().contains(said), "{error}");
         }
     }
+    // A branch listing a commit twice is refused.
+    let mut twice = commits.clone();
+    twice.insert(3, commits[2].clone());
+    let error = pack_append(None, &generated.runs[..5], &twice).unwrap_err();
+    assert_eq!(
+        error.reason,
+        format!("the base branch's commits list {} twice", commits[2].sha)
+    );
     // No run and no file before would leave a file of no repository.
     let error = pack_append(None, &[], &commits).unwrap_err();
     assert_eq!(
@@ -1798,24 +1830,10 @@ fn a_compact_file_with_a_malformed_carried_history_is_refused_whole() {
 /// A change to a written compact file that the reader must refuse.
 type FileSpoil = Box<dyn Fn(&mut serde_json::Value)>;
 
-#[test]
-fn a_compact_file_malformed_in_any_other_way_is_refused_whole() {
-    let (_, file) = every_member();
-    let written = serde_json::to_value(&file).unwrap();
-    let (stepped, ()) = carried_where(&written, |item| {
-        (item["steps"].as_array().unwrap().len() >= 2).then_some(())
-    });
-    let (remeasured, ()) = carried_where(&written, |item| {
-        (!item["remeasured"].as_array().unwrap().is_empty()).then_some(())
-    });
-    let earlier = written["earlier"].as_array().unwrap().len();
-    let (spanned, span_step) = carried_where(&written, |item| {
-        item["steps"].as_array().unwrap().iter().position(|step| {
-            step.get(10)
-                .is_some_and(|into| into.get(3).is_some_and(|span| !span.is_null()))
-        })
-    });
-    let spoils: Vec<(&str, FileSpoil)> = vec![
+/// Changes to a written compact file outside its carried histories that the reader must
+/// refuse.
+fn outside_carried() -> Vec<(&'static str, FileSpoil)> {
+    vec![
         (
             "another schema version",
             Box::new(|w| w["schema_version"] = 2.into()),
@@ -1856,6 +1874,52 @@ fn a_compact_file_malformed_in_any_other_way_is_refused_whole() {
             }),
         ),
         (
+            "more runs than a file holds",
+            Box::new(|w| {
+                let runs = w["runs"].as_array_mut().unwrap();
+                let first = runs[0].clone();
+                runs.resize(201, first);
+            }),
+        ),
+        (
+            "a catalog naming no budget",
+            Box::new(|w| w["catalogs"][0][0] = 99_999.into()),
+        ),
+        (
+            "a budget unavailable for no reason listed",
+            Box::new(|w| w["runs"][0]["unavailable"] = serde_json::json!([[0, 99_999]])),
+        ),
+        (
+            "a result missing a member",
+            Box::new(|w| {
+                w["runs"][0]["results"][0]
+                    .as_array_mut()
+                    .unwrap()
+                    .truncate(3);
+            }),
+        ),
+    ]
+}
+
+#[test]
+fn a_compact_file_malformed_in_any_other_way_is_refused_whole() {
+    let (_, file) = every_member();
+    let written = serde_json::to_value(&file).unwrap();
+    let (stepped, ()) = carried_where(&written, |item| {
+        (item["steps"].as_array().unwrap().len() >= 2).then_some(())
+    });
+    let (remeasured, ()) = carried_where(&written, |item| {
+        (!item["remeasured"].as_array().unwrap().is_empty()).then_some(())
+    });
+    let earlier = written["earlier"].as_array().unwrap().len();
+    let (spanned, span_step) = carried_where(&written, |item| {
+        item["steps"].as_array().unwrap().iter().position(|step| {
+            step.get(10)
+                .is_some_and(|into| into.get(3).is_some_and(|span| !span.is_null()))
+        })
+    });
+    let spoils: Vec<(&str, FileSpoil)> = vec![
+        (
             "a carried history of no budget",
             Box::new(|w| w["carried"][0]["budget"] = 99_999.into()),
         ),
@@ -1894,7 +1958,7 @@ fn a_compact_file_malformed_in_any_other_way_is_refused_whole() {
             }),
         ),
     ];
-    for (what, spoil) in spoils {
+    for (what, spoil) in outside_carried().into_iter().chain(spoils) {
         assert_refused(&file, spoil, what);
     }
 }
@@ -2118,4 +2182,34 @@ fn a_budget_whose_held_runs_all_failed_is_judged_from_what_it_carries() {
     let shown = row(&history, UNIT, "budgets.yaml", "old", &window).unwrap();
     assert_ne!(shown.state, BudgetState::Unmeasured, "{shown:?}");
     assert_eq!(shown.state, BudgetState::Worse, "{shown:?}");
+}
+
+#[test]
+fn a_folder_says_when_its_older_runs_cannot_be_carried_and_judges_the_newest_200() {
+    let total = 230;
+    let mut scenario = Scenario::new(5, total);
+    scenario.budgets.push(shaped("a", total, |_| 100.0));
+    let generated = scenario.generate();
+    let mut folder = SavedRuns::new();
+    for (index, run) in generated.runs.iter().enumerate() {
+        let mut run = run.clone();
+        if index == 3 {
+            // A time a compact history cannot hold: 300 years before its run completed.
+            run.run.results.results[0].started_at -= chrono::Duration::days(300 * 366);
+        }
+        folder.add(run.run.head_sha.clone(), run);
+    }
+    let history = analyse(&generated.base, &folder, None, &AnalysisSettings::default());
+    assert_eq!(history.rejected.len(), 1, "{:?}", history.rejected);
+    let rejected = &history.rejected[0];
+    assert_eq!(rejected.name, "the saved runs older than the newest 200");
+    assert!(
+        rejected
+            .reason
+            .ends_with("holds a time too far from its completion"),
+        "{}",
+        rejected.reason
+    );
+    assert_eq!(history.commits.len(), 200);
+    assert!(only(&history).newest().is_some());
 }

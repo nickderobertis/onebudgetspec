@@ -855,9 +855,10 @@ impl Decoding<'_> {
 /// `commits` does not list is taken to be older than every one it does.
 ///
 /// # Errors
-/// A run that is not valid, states another repository or base branch, or whose commit
-/// `commits` does not list, or no run and no file before, which would leave a file of no
-/// repository; nothing is packed.
+/// A run that is not valid, states settings out of range or a sample that is not finite,
+/// states another repository or base branch, holds a time more than 292 years from its
+/// completion, or whose commit `commits` does not list; a commit `commits` lists twice; or
+/// no run and no file before, which would leave a file of no repository. Nothing is packed.
 pub fn pack_append(
     previous: Option<&HistoryPack>,
     runs: &[MeasuredRun],
@@ -876,6 +877,16 @@ pub fn pack_append_within(
     commits: &[Commit],
     limit: usize,
 ) -> Result<Packed, PackError> {
+    let mut listed = HashSet::with_capacity(commits.len());
+    if let Some(twice) = commits
+        .iter()
+        .find(|commit| !listed.insert(commit.sha.as_str()))
+    {
+        return Err(refused(format!(
+            "the base branch's commits list {} twice",
+            twice.sha
+        )));
+    }
     if previous.is_none() && runs.is_empty() {
         return Err(refused("there is no run to pack and no file before it"));
     }
@@ -1136,12 +1147,17 @@ impl Model {
     /// Add `run`, refusing one that is not valid or not of this branch.
     fn add(&mut self, run: &MeasuredRun) -> Result<(), PackError> {
         let stated = &run.run;
-        comparison::validate_run(stated).map_err(|reason| {
-            refused(format!(
-                "the run of {} is not valid: {reason}",
-                stated.head_sha
-            ))
-        })?;
+        comparison::validate_run(stated)
+            .and_then(|()| match &run.analysis {
+                Some(analysis) => analysis.range_problem().map_or(Ok(()), Err),
+                None => Ok(()),
+            })
+            .map_err(|reason| {
+                refused(format!(
+                    "the run of {} is not valid: {reason}",
+                    stated.head_sha
+                ))
+            })?;
         let repository = self
             .repository
             .get_or_insert_with(|| stated.repository.clone());
@@ -1648,6 +1664,12 @@ fn model_results(
                 .extras(&result.file, &result.id)
                 .cloned()
                 .unwrap_or_default();
+            if extras.samples.iter().any(|sample| !sample.is_finite()) {
+                return Err(refused(format!(
+                    "the run of {} states a sample of {} that is not finite",
+                    stated.head_sha, result.id
+                )));
+            }
             let value = (result.verdict != Verdict::Error)
                 .then_some(result.actual)
                 .flatten();
