@@ -418,6 +418,83 @@ def test_refresh_names_each_repository_and_fills_the_cache(
     assert fixture.requests() > asked
 
 
+PULL_7 = "7777777777777777777777777777777777777777"
+
+
+def test_each_question_with_refresh_looks_again_and_without_it_asks_nothing(
+    fixture: Reader, built_binary: Path
+) -> None:
+    """With ``refresh=True`` a question asks the provider; without it, nothing.
+
+    Each is asked once first, so the cache holds what it reads.
+    """
+    history_refresh(fixture.path, binary=built_binary)
+    common = Common(cwd=fixture.path, binary=built_binary, set=None)
+    calls: dict[str, Callable[[bool], object]] = {
+        "history_list": lambda refresh: history_list(**common, refresh=refresh),
+        "history_tree": lambda refresh: history_tree(**common, unit=WIDGETS, refresh=refresh),
+        "history_budget": lambda refresh: history_budget(
+            "build-seconds", **common, unit=WIDGETS, refresh=refresh
+        ),
+        "history_shifts": lambda refresh: history_shifts(**common, refresh=refresh),
+        "history_change": lambda refresh: history_change(
+            "pull/7", **common, unit=WIDGETS, head=PULL_7, refresh=refresh
+        ),
+        "history_export": lambda refresh: history_export(
+            fixture.path / f"out-{refresh}", **common, refresh=refresh
+        ),
+    }
+    for name, call in calls.items():
+        call(False)
+        asked = fixture.requests()
+        call(False)
+        assert fixture.requests() == asked, f"{name} asked over a filled cache"
+        call(True)
+        assert fixture.requests() > asked, f"{name} did not look again"
+
+
+def test_a_change_s_states_narrow_its_rows_and_leave_its_totals(
+    fixture: Reader, built_binary: Path
+) -> None:
+    """Each state keeps only its rows, as many as its total; the totals stay the change's."""
+    whole = history_change("pull/7", fixture.path, unit=WIDGETS, head=PULL_7, binary=built_binary)
+    totals = whole.totals.model_dump()
+    assert totals["budgets"] == len(whole.rows) > 0
+    for state in STATES:
+        kept = history_change(
+            "pull/7",
+            fixture.path,
+            unit=WIDGETS,
+            head=PULL_7,
+            states=[state],
+            binary=built_binary,
+        )
+        assert {row.state for row in kept.rows} <= {state}
+        assert len(kept.rows) == totals[state], state
+        assert kept.totals == whole.totals, state
+
+
+def test_a_provider_that_cannot_start_fails_settings_and_refresh_with_status_3(
+    fixture: Reader, built_binary: Path
+) -> None:
+    """``config_show`` for an unheld repository and ``history_refresh`` raise with status 3.
+
+    The message is the binary's, naming the provider.
+    """
+    missing: dict[str, JsonValue] = {"provider": [str(fixture.path / "missing")]}
+    calls: dict[str, Callable[[], object]] = {
+        "config_show": lambda: config_show(
+            cwd=fixture.path, unit=WIDGETS, set=missing, binary=built_binary
+        ),
+        "history_refresh": lambda: history_refresh(fixture.path, set=missing, binary=built_binary),
+    }
+    for name, call in calls.items():
+        with pytest.raises(OnebudgetspecError) as failed:
+            call()
+        assert failed.value.exit_code == 3, (name, failed.value)
+        assert "missing" in str(failed.value), name
+
+
 @pytest.mark.parametrize(
     ("call", "error", "match"),
     # The wrong types are the point: a caller with no type checker can pass them.

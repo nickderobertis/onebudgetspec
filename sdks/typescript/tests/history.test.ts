@@ -207,26 +207,49 @@ function text(question: Question, key: string): string | undefined {
   throw new Error(`question ${question.name}'s ${key} is not text`);
 }
 
+/** `key`'s text, which the question's verb needs it to state. */
+function required(question: Question, key: string): string {
+  const value = text(question, key);
+  if (value === undefined) throw new Error(`question ${question.name} states no ${key}`);
+  return value;
+}
+
+function states(question: Question): HistoryState[] | undefined {
+  const given = list(question, "states");
+  if (given === undefined) return undefined;
+  return given.map((state) => {
+    const known = STATES.find((each) => each === state);
+    if (known === undefined) throw new Error(`question ${question.name}'s state ${state}`);
+    return known;
+  });
+}
+
+function sort(question: Question): HistorySort | undefined {
+  const given = text(question, "sort");
+  if (given === undefined) return undefined;
+  const known = HISTORY_SORTS.find((each) => each === given);
+  if (known === undefined) throw new Error(`question ${question.name}'s sort ${given}`);
+  return known;
+}
+
 function count(question: Question, key: string): number | undefined {
   const value = question[key];
-  if (value === undefined || Number.isInteger(value)) return value as number | undefined;
+  if (value === undefined || (typeof value === "number" && Number.isInteger(value))) return value;
   throw new Error(`question ${question.name}'s ${key} is not a whole number`);
+}
+
+function isExportChange(change: unknown): change is HistoryExportChange {
+  return (
+    Array.isArray(change) &&
+    (change.length === 2 || change.length === 3) &&
+    change.every((part) => typeof part === "string")
+  );
 }
 
 function exportChanges(question: Question): HistoryExportChange[] | undefined {
   const value = question.changes;
   if (value === undefined) return undefined;
-  if (
-    Array.isArray(value) &&
-    value.every(
-      (change) =>
-        Array.isArray(change) &&
-        (change.length === 2 || change.length === 3) &&
-        change.every((part) => typeof part === "string"),
-    )
-  ) {
-    return value as HistoryExportChange[];
-  }
+  if (Array.isArray(value) && value.every(isExportChange)) return value;
   throw new Error(`question ${question.name}'s changes are not [unit, reference, head?] lists`);
 }
 
@@ -245,15 +268,15 @@ async function ask(
 ): Promise<unknown> {
   const given = { ...options, set: question.set };
   const window = { since: text(question, "since"), until: text(question, "until") };
-  const unit = text(question, "unit") as string;
+  const unit = () => required(question, "unit");
   const filter = {
     path: text(question, "path"),
     labels: list(question, "labels"),
     search: text(question, "search"),
   };
   const page = {
-    states: list(question, "states") as HistoryState[] | undefined,
-    sort: text(question, "sort") as HistorySort | undefined,
+    states: states(question),
+    sort: sort(question),
     limit: count(question, "limit"),
     cursor: text(question, "cursor"),
   };
@@ -267,27 +290,27 @@ async function ask(
         units: list(question, "units"),
       });
     case "tree":
-      return historyTree({ ...given, ...window, ...filter, unit });
+      return historyTree({ ...given, ...window, ...filter, unit: unit() });
     case "budget":
-      return historyBudget(text(question, "id") as string, {
+      return historyBudget(required(question, "id"), {
         ...given,
         ...window,
-        unit,
+        unit: unit(),
         file: text(question, "file"),
       });
     case "shifts":
       return historyShifts({ ...given, ...window, units: list(question, "units") });
     case "change":
-      return historyChange(text(question, "reference") as string, {
+      return historyChange(required(question, "reference"), {
         ...given,
         ...page,
-        unit,
+        unit: unit(),
         head: text(question, "head"),
         commit: text(question, "commit"),
         search: text(question, "search"),
       });
     case "config":
-      return (await configShow({ ...given, unit })).analysis;
+      return (await configShow({ ...given, unit: unit() })).analysis;
     case "export": {
       const index = await historyExport({
         ...given,
@@ -343,6 +366,47 @@ test("each state's total is the number of rows that state lists", async () => {
   }
   expect(counted).toBe(all.totals.budgets);
   expect(counted).toBeGreaterThan(0);
+});
+
+const PULL_7 = "7777777777777777777777777777777777777777";
+
+test("a change's states narrow its rows and leave its totals the whole change's", async () => {
+  const { options } = fixtureReader();
+  const change = { ...options, unit: WIDGETS, head: PULL_7 };
+  const whole = await historyChange("pull/7", change);
+  expect(whole.rows.length).toBe(whole.totals.budgets);
+  expect(whole.rows.length).toBeGreaterThan(0);
+  for (const state of STATES) {
+    const kept = await historyChange("pull/7", { ...change, states: [state] });
+    expect(kept.rows.every((row) => row.state === state)).toBe(true);
+    expect({ state, rows: kept.rows.length }).toEqual({ state, rows: whole.totals[state] });
+    expect(kept.totals).toEqual(whole.totals);
+  }
+});
+
+test("with refresh a question asks the provider, and without it asks nothing", async () => {
+  const reader = fixtureReader();
+  const { options } = reader;
+  const calls: Record<string, (refresh: boolean) => Promise<unknown>> = {
+    historyList: (refresh) => historyList({ ...options, refresh }),
+    historyTree: (refresh) => historyTree({ ...options, unit: WIDGETS, refresh }),
+    historyBudget: (refresh) =>
+      historyBudget("build-seconds", { ...options, unit: WIDGETS, refresh }),
+    historyShifts: (refresh) => historyShifts({ ...options, refresh }),
+    historyChange: (refresh) =>
+      historyChange("pull/7", { ...options, unit: WIDGETS, head: PULL_7, refresh }),
+    historyExport: (refresh) =>
+      historyExport({ ...options, out: join(reader.cwd, `out-${refresh}`), refresh }),
+  };
+  for (const [name, call] of Object.entries(calls)) {
+    // Asked once first, so the cache holds what the question reads.
+    await call(false);
+    const asked = reader.requests();
+    await call(false);
+    expect({ name, requests: reader.requests() }).toEqual({ name, requests: asked });
+    await call(true);
+    expect({ name, more: reader.requests() > asked }).toEqual({ name, more: true });
+  }
 });
 
 test("paging by name through next_cursor gives every row once, alphabetically", async () => {
