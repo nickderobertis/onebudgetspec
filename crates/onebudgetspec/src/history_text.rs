@@ -158,7 +158,7 @@ fn suspects(suspects: &Suspects) -> String {
 }
 
 fn state(state: BudgetState) -> String {
-    format!("{:<10}", state.name())
+    format!("{:<11}", state.name())
 }
 
 /// How many of `totals` are in each state that has any, worse first.
