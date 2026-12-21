@@ -183,7 +183,8 @@ const NAN_BITS: u64 = 0x7ff8_0000_0000_0000;
 /// The derived file `current`, each time changed in one way that leaves it JSON of the
 /// right shape but not one this cache could have written: another layout, runs or budgets
 /// out of order, a run beyond the commits, a reading out of order, a limit that is not a
-/// number, a declaration of another budget, a reading of a declaration there is not, that
+/// number, a declaration of another budget, a budget with nothing declared or read, a
+/// declaration no reading uses, a reading of a declaration there is not, that
 /// ended before it started or is not a number, samples out of order, empty or not numbers,
 /// and a compact history of another repository or branch.
 fn semantic_damages(current: &Value) -> Vec<Value> {
@@ -214,6 +215,27 @@ fn semantic_damages(current: &Value) -> Vec<Value> {
                 .expect("versions")
                 .len();
             file["budgets"][0]["reads"][0]["version"] = json!(versions);
+        }),
+        // A budget with no declaration and no reading, held last in file and id order: a
+        // phantom no run measured.
+        changed(&|file| {
+            file["budgets"]
+                .as_array_mut()
+                .expect("budgets")
+                .push(json!({
+                    "file": "~phantom.yaml",
+                    "id": "phantom",
+                    "versions": [],
+                    "reads": [],
+                }));
+        }),
+        // A budget's declaration no reading uses.
+        changed(&|file| {
+            let versions = file["budgets"][0]["versions"]
+                .as_array_mut()
+                .expect("versions");
+            let unused = versions[0].clone();
+            versions.push(unused);
         }),
         // A reading that ended before it started.
         changed(&|file| {

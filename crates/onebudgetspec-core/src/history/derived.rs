@@ -407,7 +407,21 @@ impl Held {
                     && reads
                         .iter()
                         .all(|read| file.positions.contains(&read.position));
-                if !own || !ordered {
+                // It was built from its readings, so it has one at least, and a version is
+                // added only where a read changes it: the first read takes the first, and
+                // each next read keeps its version or takes the next, ending at the last.
+                // An empty budget would otherwise pass every check above.
+                let versioned = reads.first().is_some_and(|read| read.version == 0)
+                    && reads.windows(2).all(|pair| {
+                        pair[1]
+                            .version
+                            .checked_sub(pair[0].version)
+                            .is_some_and(|step| step <= 1)
+                    })
+                    && reads
+                        .last()
+                        .is_some_and(|read| read.version + 1 == versions.len());
+                if !own || !ordered || !versioned {
                     return None;
                 }
                 let carried = carried.remove(&(doc.file.clone(), doc.id.clone()));
