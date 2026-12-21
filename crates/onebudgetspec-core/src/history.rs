@@ -133,9 +133,11 @@ pub mod cache;
 mod carried;
 mod change;
 mod derived;
+mod documents;
 mod folder;
 mod pack;
 pub mod provider;
+pub mod query;
 mod regressions;
 mod rows;
 pub(crate) mod setup;
@@ -145,7 +147,16 @@ mod store;
 pub use carried::EarlierLeftOut;
 pub use change::{ChangeQuery, ChangeState, HistoryChange, RemovedBudget, change};
 pub(crate) use change::{Judgement, judge_change};
-pub use derived::{Held, HeldBudget, Measurement};
+pub use derived::{Held, HeldBudget, Measurement, NewestRun};
+pub use documents::{
+    BudgetLeftOut, BudgetLimit, BudgetPoint, BudgetStep, BudgetStretch, ExportedChange,
+    HistoryBudget, HistoryIndex, HistoryList, HistoryShifts, HistoryTree, IndexChange,
+    IndexRemoved, IndexRow, ListedUnit, Shift, ShiftsUnit, TreeChild, TreeKind,
+};
+pub use query::{
+    BudgetQuery, ChangeRowsQuery, ExportChange, ExportQuery, Filter, ListQuery, PAGE_ROWS,
+    QueryError, Reader, ShiftsQuery, Sort, TreeQuery, budget, export, list, shifts, tree,
+};
 pub use folder::{
     LOAD_FROM_ENV, LOAD_POLL, LoadLimit, QUIET_WAIT_DEFAULT, Quiet, folder_run, one_minute_load,
     record, wait_until_quiet,
@@ -160,7 +171,7 @@ pub use setup::{
 };
 pub use store::{
     HistoryError, KEY_LAYOUT, RENEW_EVERY, ROLLING_FILE, RUN_FILE, Refreshed, Store, change_result,
-    held, refresh,
+    held, refresh, refreshed_at,
 };
 
 pub use regressions::{
@@ -649,6 +660,10 @@ pub struct Point {
     pub link: Option<Link>,
     /// The range of its result's samples, when it states any.
     pub samples: Option<SampleRange>,
+    /// Its result's samples, in the order they were taken; empty when it states none.
+    pub sample_values: Vec<f64>,
+    /// Where its run's results are shown, when the run states it.
+    pub run_url: Option<String>,
 }
 
 impl Point {
@@ -1198,6 +1213,10 @@ pub(in crate::history) struct Taken {
     pub ended_at: Option<DateTime<Utc>>,
     pub link: Option<Link>,
     pub samples: Option<SampleRange>,
+    /// Every sample, in the order the measurement took them.
+    pub sample_values: Vec<f64>,
+    /// Where its run's results are shown.
+    pub run_url: Option<String>,
 }
 
 /// One run's results and unavailable budgets by budget, so each is found once.
@@ -1238,6 +1257,8 @@ impl<'a> Index<'a> {
             ended_at: result.map(|r| r.ended_at),
             link: extras.and_then(|extras| extras.link.clone()),
             samples: extras.and_then(sample_range),
+            sample_values: extras.map(|extras| extras.samples.clone()).unwrap_or_default(),
+            run_url: Some(self.run.run.run_url.clone()).filter(|url| !url.is_empty()),
         }
     }
 }
@@ -1268,7 +1289,7 @@ pub(in crate::history) fn replays(before: &Taken, after: &Taken) -> bool {
 
 /// The commits after base position `older` up to and including `newer`, newest first in
 /// `base`.
-fn between(base: &Base, older: Option<usize>, newer: usize) -> Suspects {
+pub(in crate::history) fn between(base: &Base, older: Option<usize>, newer: usize) -> Suspects {
     // Positions out of commit order, or past the branch, suspect nothing rather than panic.
     let end = older.unwrap_or(newer + 1).min(base.commits.len());
     let total = end.saturating_sub(newer);
@@ -1545,6 +1566,8 @@ fn gather(base: &Base, stretch: &Gathering, start: Option<f64>) -> Gathered {
             step: None,
             link: taken.link.clone(),
             samples: taken.samples,
+            sample_values: taken.sample_values.clone(),
+            run_url: taken.run_url.clone(),
         });
         gathered.positions.push(*position);
         gathered.replayed.push(replayed);

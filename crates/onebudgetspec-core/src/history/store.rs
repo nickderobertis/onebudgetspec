@@ -313,6 +313,21 @@ pub fn change_result(
     Ok(None)
 }
 
+/// When the cache last looked for `unit`'s newer results: when its stored listing of
+/// compact histories, or for a folder its list of commits, was made; `None` when it never
+/// looked. Reads the cache alone.
+///
+/// # Errors
+/// When the cache fails.
+pub fn refreshed_at(store: &Store, unit: &Unit) -> Result<Option<DateTime<Utc>>, HistoryError> {
+    checked(unit)?;
+    let reader = Reader { store, unit };
+    Ok(match &unit.measurements {
+        Measurements::Ci { history, .. } => reader.listing(history)?.and_then(|l| l.made_at),
+        Measurements::Folder { .. } => reader.commits()?.and_then(|c| c.made_at),
+    })
+}
+
 /// A unit that names something a provider can be asked about, or why not.
 fn checked(unit: &Unit) -> Result<(), HistoryError> {
     unit.problem()

@@ -29,7 +29,8 @@ pub const TREND_POINTS: usize = 60;
 /// What a row shows, sends and counts: `since` to `until`, both included. It never limits
 /// what is analysed.
 #[non_exhaustive]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct Window {
     /// Its start.
     pub since: DateTime<Utc>,

@@ -1405,6 +1405,8 @@ impl Model {
                 ended_at: ended,
                 link: result.and_then(|result| result.link.clone()),
                 samples: sample_range(&extra),
+                sample_values: extra.samples,
+                run_url: Some(run.run_url.clone()).filter(|url| !url.is_empty()),
             },
         }
     }

@@ -276,6 +276,79 @@ pub(crate) fn judge_change(
     analysis: &Analysis,
     unit: &str,
 ) -> Judgement {
+    judge_change_over(&Runs { base, saved }, result, query, analysis, unit)
+}
+
+/// What a change is judged over: a base branch's history, analysed as it stood before a base
+/// position or whole.
+pub(crate) trait BaseHistoryOf {
+    /// The base branch.
+    fn base(&self) -> &Base;
+    /// The history as it stood before base position `landed` (or whole, for `None`), with
+    /// `current` judged against it.
+    fn analysed(
+        &self,
+        landed: Option<usize>,
+        current: Option<&MeasuredRun>,
+        settings: &super::AnalysisSettings,
+    ) -> History;
+}
+
+/// A base branch's commits and the saved runs.
+struct Runs<'a> {
+    base: &'a Base,
+    saved: &'a SavedRuns,
+}
+
+impl BaseHistoryOf for Runs<'_> {
+    fn base(&self) -> &Base {
+        self.base
+    }
+
+    fn analysed(
+        &self,
+        landed: Option<usize>,
+        current: Option<&MeasuredRun>,
+        settings: &super::AnalysisSettings,
+    ) -> History {
+        match landed {
+            Some(position) => {
+                let before = Base {
+                    repository: self.base.repository.clone(),
+                    base_ref: self.base.base_ref.clone(),
+                    commits: self.base.commits[position + 1..].to_vec(),
+                };
+                analyse(&before, self.saved, current, settings)
+            }
+            None => analyse(self.base, self.saved, current, settings),
+        }
+    }
+}
+
+impl BaseHistoryOf for super::Held {
+    fn base(&self) -> &Base {
+        &self.base
+    }
+
+    fn analysed(
+        &self,
+        landed: Option<usize>,
+        current: Option<&MeasuredRun>,
+        settings: &super::AnalysisSettings,
+    ) -> History {
+        self.analyse_before(landed, current, settings)
+    }
+}
+
+/// [`judge_change`] over any [`BaseHistoryOf`], such as what a cache holds.
+pub(crate) fn judge_change_over(
+    history: &impl BaseHistoryOf,
+    result: Result<Option<&MeasuredRun>, String>,
+    query: &ChangeQuery,
+    analysis: &Analysis,
+    unit: &str,
+) -> Judgement {
+    let base = history.base();
     let mut document = HistoryChange {
         analysis: analysis.clone(),
         unit: unit.to_owned(),
@@ -322,16 +395,8 @@ pub(crate) fn judge_change(
         return unavailable(document, format!("its result is not valid: {reason}"));
     }
     // The base as it stood before the change landed, so its reading never moves later.
-    let before_base = match landed {
-        Some(position) => Base {
-            repository: base.repository.clone(),
-            base_ref: base.base_ref.clone(),
-            commits: base.commits[position + 1..].to_vec(),
-        },
-        None => base.clone(),
-    };
     let settings = analysis.values();
-    let before = analyse(&before_base, saved, Some(current), &settings);
+    let before = history.analysed(landed, Some(current), &settings);
     let closer = closer(current, document.commit.as_ref());
     let reading = BeforeLanding {
         history: &before,
@@ -352,7 +417,8 @@ pub(crate) fn judge_change(
         .collect();
     document.removed = removed(&before, current);
     if let (Some(position), Some(commit)) = (landed, &document.commit) {
-        follow_landed(base, saved, &settings, (position, commit), &mut judged);
+        let after = history.analysed(None, None, &settings);
+        follow_landed(base, &after, &settings, (position, commit), &mut judged);
     }
     document.state = if judged.iter().any(|judged| judged.row.current.is_some()) {
         ChangeState::Measured
@@ -370,12 +436,11 @@ pub(crate) fn judge_change(
 /// commit, over the whole base's history.
 fn follow_landed(
     base: &Base,
-    saved: &SavedRuns,
+    after: &History,
     settings: &super::AnalysisSettings,
     (position, commit): (usize, &Commit),
     judged: &mut [Judged],
 ) {
-    let after = analyse(base, saved, None, settings);
     let positions: HashMap<&str, usize> = base
         .commits
         .iter()
@@ -383,7 +448,7 @@ fn follow_landed(
         .map(|(at, commit)| (commit.sha.as_str(), at))
         .collect();
     let following = Following {
-        history: &after,
+        history: after,
         positions: &positions,
         landed: position,
         commit,

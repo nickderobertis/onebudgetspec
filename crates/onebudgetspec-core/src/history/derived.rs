@@ -12,6 +12,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 use super::pack::Dropped;
+use crate::measured::SavedAnalysis;
 use super::{
     AnalysisSettings, Base, CarriedCounts, Commit, HISTORY_COMMITS, History, HistoryPack, Judged,
     Reach, Read, Reading, Rejected, SampleRange, SavedRuns, Taken, judge_held, readings, replays,
@@ -21,7 +22,7 @@ use crate::ListedBudget;
 use crate::measured::{BudgetExtras, Link, ListedWire, MeasuredRun};
 
 /// The version of the derived file's layout; a file of another is rebuilt.
-pub(super) const LAYOUT: u32 = 1;
+pub(super) const LAYOUT: u32 = 2;
 
 /// What the cache holds of one repository's base branch.
 #[non_exhaustive]
@@ -37,10 +38,25 @@ pub struct Held {
     pub rejected: Vec<Rejected>,
     /// What the compact history left out for size, when it left out anything.
     pub dropped: Option<Dropped>,
+    /// The newest run held: its id, and the `analysis` its project file stated, which is
+    /// the repository's own settings wherever its history is read.
+    pub newest: Option<NewestRun>,
     /// The base position of each run held, oldest first.
     positions: Vec<usize>,
+    /// Where each run held shows its results, as `positions`.
+    run_urls: Vec<Option<String>>,
     /// The compact history the analysis starts from, without its runs.
     pack: Option<HistoryPack>,
+}
+
+/// The newest run a repository's history holds, which states its own settings.
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct NewestRun {
+    /// Its id.
+    pub run_id: String,
+    /// What its project file stated of `analysis`; `None` when it stated none.
+    pub analysis: Option<SavedAnalysis>,
 }
 
 /// One budget's readings in the runs held.
@@ -70,10 +86,11 @@ struct HeldRead {
     ended_at: Option<DateTime<Utc>>,
     link: Option<Link>,
     samples: Option<SampleRange>,
+    sample_values: Vec<f64>,
 }
 
 impl HeldRead {
-    fn taken(&self) -> Taken {
+    fn taken(&self, run_url: Option<&String>) -> Taken {
         Taken {
             reading: self.reading.clone(),
             measured_at: self.measured_at,
@@ -81,6 +98,8 @@ impl HeldRead {
             ended_at: self.ended_at,
             link: self.link.clone(),
             samples: self.samples,
+            sample_values: self.sample_values.clone(),
+            run_url: run_url.cloned(),
         }
     }
 }
@@ -123,6 +142,15 @@ impl Held {
             .iter()
             .map(|(position, _)| *position)
             .collect();
+        let run_urls: Vec<Option<String>> = windowed
+            .runs
+            .iter()
+            .map(|(_, run)| Some(run.run.run_url.clone()).filter(|url| !url.is_empty()))
+            .collect();
+        let newest = windowed.runs.last().map(|(_, run)| NewestRun {
+            run_id: run.run.run_id.clone(),
+            analysis: run.analysis.clone(),
+        });
         let pack = windowed.pack.as_deref().map(HistoryPack::without_runs);
         let mut carried = pack
             .as_ref()
@@ -150,6 +178,7 @@ impl Held {
                             ended_at: read.taken.ended_at,
                             link: read.taken.link,
                             samples: read.taken.samples,
+                            sample_values: read.taken.sample_values,
                         }
                     })
                     .collect();
@@ -168,9 +197,21 @@ impl Held {
             base,
             budgets,
             rejected,
+            newest,
             positions,
+            run_urls,
             pack,
         }
+    }
+
+    /// Where the run held at base position `position` shows its results.
+    fn run_url(&self, position: usize) -> Option<&String> {
+        // Positions fall, oldest run first.
+        self.positions
+            .binary_search_by(|held| position.cmp(held))
+            .ok()
+            .and_then(|index| self.run_urls.get(index))
+            .and_then(Option::as_ref)
     }
 
     /// The commits of the runs held, oldest first.
@@ -200,7 +241,7 @@ impl Held {
             let Some(commit) = self.base.commits.get(read.position) else {
                 continue;
             };
-            let taken = read.taken();
+            let taken = read.taken(self.run_url(read.position));
             let (measured_as, _) = &budget.versions[read.version];
             let replay = read.reading.is_ok()
                 && before
@@ -259,6 +300,17 @@ impl Held {
     /// already folded with it among them.
     #[must_use]
     pub fn analyse(&self, current: Option<&MeasuredRun>, settings: &AnalysisSettings) -> History {
+        self.analyse_before(None, current, settings)
+    }
+
+    /// [`Held::analyse`] over the runs older than base position `landed` alone: the history
+    /// as it stood before that commit; every run held for `None`.
+    pub(super) fn analyse_before(
+        &self,
+        landed: Option<usize>,
+        current: Option<&MeasuredRun>,
+        settings: &AnalysisSettings,
+    ) -> History {
         let own = current.and_then(|current| {
             self.base
                 .commits
@@ -270,6 +322,7 @@ impl Held {
             .iter()
             .copied()
             .filter(|position| Some(*position) != own)
+            .filter(|position| landed.is_none_or(|landed| *position > landed))
             .collect();
         let mut reads: BTreeMap<(&str, &str), Vec<Read<'_>>> = BTreeMap::new();
         let mut newest_catalog: HashSet<(&str, &str)> = HashSet::new();
@@ -279,13 +332,14 @@ impl Held {
                 .reads
                 .iter()
                 .filter(|read| Some(read.position) != own)
+                .filter(|read| landed.is_none_or(|landed| read.position > landed))
                 .map(|read| {
                     let (declared, extras) = &budget.versions[read.version];
                     Read {
                         position: read.position,
                         budget: declared,
                         extras: extras.clone(),
-                        taken: read.taken(),
+                        taken: read.taken(self.run_url(read.position)),
                     }
                 })
                 .collect();
@@ -330,6 +384,8 @@ impl Held {
                 .map(|rejected| [rejected.name.clone(), rejected.reason.clone()])
                 .collect(),
             positions: self.positions.clone(),
+            run_urls: self.run_urls.clone(),
+            newest: self.newest.clone(),
             pack: self.pack.clone(),
             budgets: self
                 .budgets
@@ -359,11 +415,11 @@ impl Held {
     /// them.
     pub(super) fn from_file(bytes: &[u8], base_ref: &str, built_from: &[String]) -> Option<Self> {
         let file: DerivedFile = serde_json::from_slice(bytes).ok()?;
-        if file.layout != LAYOUT || file.built_from != built_from {
+        if file.layout != LAYOUT || file.built_from != built_from || !file.runs_hold_together() {
             return None;
         }
-        // It names a repository and the branch it is kept under, with or without a compact
-        // history: a blank repository or another branch is no history this cache built.
+        // It names a repository and the branch it is kept under: a blank repository or another
+        // branch is no history this cache built.
         if file.repository.trim().is_empty() || file.base_ref != base_ref {
             return None;
         }
@@ -443,14 +499,10 @@ impl Held {
             .collect::<Option<_>>()?;
         // Runs are held oldest first, so their positions, counted from the newest commit,
         // fall; budgets are held once each, by file then id.
-        let runs_ordered = file.positions.windows(2).all(|pair| pair[0] > pair[1]);
         let budgets_ordered = budgets
             .windows(2)
             .all(|pair: &[HeldBudget]| (&pair[0].file, &pair[0].id) < (&pair[1].file, &pair[1].id));
-        if !runs_ordered
-            || !budgets_ordered
-            || file.positions.iter().any(|position| *position >= count)
-        {
+        if !budgets_ordered || file.positions.iter().any(|position| *position >= count) {
             return None;
         }
         Some(Self {
@@ -466,7 +518,9 @@ impl Held {
                 .map(|[name, reason]| Rejected { name, reason })
                 .collect(),
             dropped: file.pack.as_ref().and_then(HistoryPack::dropped),
+            newest: file.newest,
             positions: file.positions,
+            run_urls: file.run_urls,
             pack: file.pack,
         })
     }
@@ -482,9 +536,24 @@ struct DerivedFile {
     reach: ReachDoc,
     rejected: Vec<[String; 2]>,
     positions: Vec<usize>,
+    run_urls: Vec<Option<String>>,
+    newest: Option<NewestRun>,
     pack: Option<HistoryPack>,
     budgets: Vec<BudgetDoc>,
 }
+
+impl DerivedFile {
+    /// Whether its runs are held oldest first, their positions, counted from the newest
+    /// commit, falling, each with its address, and its newest run named exactly when it
+    /// holds one.
+    fn runs_hold_together(&self) -> bool {
+        self.positions.windows(2).all(|pair| pair[0] > pair[1])
+            && self.run_urls.len() == self.positions.len()
+            && self.newest.is_some() != self.positions.is_empty()
+    }
+}
+
+
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -555,6 +624,8 @@ struct ReadDoc {
     link: Option<Link>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     samples: Option<(u32, u64, u64)>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    sample_values: Vec<u64>,
 }
 
 impl ReadDoc {
@@ -573,6 +644,7 @@ impl ReadDoc {
             samples: read
                 .samples
                 .map(|range| (range.count, range.low.to_bits(), range.high.to_bits())),
+            sample_values: read.sample_values.iter().map(|value| value.to_bits()).collect(),
         }
     }
 
@@ -600,6 +672,14 @@ impl ReadDoc {
             }
             None => None,
         };
+        let sample_values: Vec<f64> = self
+            .sample_values
+            .into_iter()
+            .map(finite)
+            .collect::<Option<_>>()?;
+        if sample_values.len() != samples.map_or(0, |range| range.count as usize) {
+            return None;
+        }
         Some(HeldRead {
             position: self.position,
             version: self.version,
@@ -609,6 +689,7 @@ impl ReadDoc {
             ended_at: self.ended_at,
             link: self.link,
             samples,
+            sample_values,
         })
     }
 }
