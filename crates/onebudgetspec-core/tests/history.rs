@@ -890,3 +890,93 @@ fn a_current_result_is_placed_at_its_stated_measured_at_rather_than_when_it_ende
     };
     assert_eq!(change.began_at, stated);
 }
+
+#[test]
+fn a_replay_after_a_failed_measurement_is_known_and_counts_once() {
+    let mut scenario = Scenario::new(53, 40);
+    scenario
+        .budgets
+        .push(BudgetScenario::new("cached", 1000.0, 50.0));
+    let mut generated = scenario.generate();
+    let measured = generated.runs[30].run.results.results[0].clone();
+    let failed = &mut generated.runs[31].run.results.results[0];
+    failed.verdict = onebudgetspec_core::Verdict::Error;
+    failed.actual = None;
+    failed.headroom = None;
+    failed.headroom_percent = None;
+    failed.error = Some("it failed".into());
+    // Commit 32 replays commit 30's measurement across the failed one between them.
+    let replay = &mut generated.runs[32].run.results.results[0];
+    replay.started_at = measured.started_at;
+    replay.ended_at = measured.ended_at;
+    set_value(replay, measured.actual.unwrap());
+    let stretch = analysed(&generated).budgets[0].newest().unwrap().clone();
+    assert!(matches!(stretch.points[31].reading, Reading::Absent { .. }));
+    let Reading::Value { replayed, .. } = stretch.points[32].reading else {
+        panic!("no value at 32");
+    };
+    assert!(replayed);
+    let counted: u32 = stretch.steps.iter().map(|step| step.measurements).sum();
+    // 40 commits, less the failed one and the replay.
+    assert_eq!(counted, 38, "{:?}", stretch.steps);
+}
+
+#[test]
+fn a_base_measurement_is_placed_at_its_stated_measured_at_and_bounds_its_step_by_it() {
+    use onebudgetspec_core::measured::Extras;
+    let mut scenario = Scenario::new(59, 30);
+    scenario
+        .budgets
+        .push(BudgetScenario::new("stated", 1000.0, 50.0));
+    let mut generated = scenario.generate();
+    let mut stated = Vec::new();
+    for at in [0, 15, 29] {
+        let result = &generated.runs[at].run.results.results[0];
+        let time = result.started_at - chrono::Duration::hours(5);
+        assert_ne!(time, result.ended_at);
+        let mut extras = Extras::default();
+        extras.measured_at = Some(time);
+        generated.runs[at].set_extras("budgets.yaml", "stated", extras);
+        stated.push(time);
+    }
+    let stretch = analysed(&generated).budgets[0].newest().unwrap().clone();
+    for (at, time) in [0, 15, 29].into_iter().zip(&stated) {
+        let Reading::Value { at: placed, .. } = stretch.points[at].reading else {
+            panic!("no value at {at}");
+        };
+        assert_eq!(placed, *time, "commit {at}");
+    }
+    // Commit 16 states none: it is placed when it ended.
+    let Reading::Value { at: placed, .. } = stretch.points[16].reading else {
+        panic!("no value at 16");
+    };
+    assert_eq!(placed, generated.runs[16].run.results.results[0].ended_at);
+    assert_eq!(stretch.steps.len(), 1, "{:?}", stretch.steps);
+    assert_eq!(stretch.steps[0].from, stated[0]);
+    assert_eq!(stretch.steps[0].to, stated[2]);
+}
+
+#[test]
+fn a_current_result_under_its_expected_range_is_judged_with_a_negative_sign() {
+    let (generated, current) = current_against(100.0, 50.0);
+    let history = analyse(
+        &generated.base,
+        &generated.saved(),
+        Some(&current),
+        &AnalysisSettings::default(),
+    );
+    let budget = &history.budgets[0];
+    let step = &budget.newest().unwrap().steps[0];
+    assert!(50.0 < step.low, "{step:?}");
+    let Standing::Judged { position, change } = &budget.current.as_ref().unwrap().standing else {
+        panic!("not judged: {budget:?}");
+    };
+    // The floor, 1 percent of 100, is its noise.
+    assert!((position + 50.0).abs() < 1e-9, "{position}");
+    let change = change.as_ref().unwrap();
+    assert_eq!(change.kind, ChangeKind::Result);
+    assert!((change.amount + 50.0).abs() < 1e-12);
+    assert!((change.percent.unwrap() + 50.0).abs() < 1e-9);
+    assert!((change.noise_ratio - 50.0).abs() < 1e-9);
+    assert!(!change.from_zero);
+}
