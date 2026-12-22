@@ -1249,7 +1249,7 @@ struct Met {
     /// Changes behind an open regression, which every row shows instead.
     behind: usize,
     /// Of those, the ones no regression opened at, whose suspects no view states but for
-    /// the commit `history shifts` gives a shift.
+    /// the commit `history shifts` gives a shift, each named as `unit file id began`.
     unstated: Vec<String>,
     older: usize,
     gradual: usize,
@@ -1328,17 +1328,23 @@ fn exported_as_the_cli_says(asked: &Asked, every_point: bool) -> Met {
                 // `history budget` gives opening there names the same commits.
                 met.behind += 1;
                 assert_eq!(shown["regression"]["state"], "open", "{id}: {shown}");
-                match budget["regressions"]
+                if let Some(opened) = budget["regressions"]
                     .as_array()
                     .expect("regressions")
                     .iter()
                     .find(|regression| regression["opened_at"] == begins)
                 {
-                    Some(opened) => {
-                        assert_eq!(&opened["suspects"], suspects, "{id}: opened {begins}");
-                    }
-                    // No view states it: only the shift's commit above is checked.
-                    None => met.unstated.push(format!("{unit} {file} {id} {begins}")),
+                    assert_eq!(&opened["suspects"], suspects, "{id}: opened {begins}");
+                } else {
+                    // No view states it: the row over its instant shows the regression that
+                    // opened before it, and no regression opened at it. Only the shift's
+                    // commit above is the binary's; the test names each such change.
+                    let opened = shown["change"]["began_at"].as_str().expect("a time");
+                    assert!(
+                        opened < begins,
+                        "{id}: the regression shown opened at {opened}"
+                    );
+                    met.unstated.push(format!("{unit} {file} {id} {begins}"));
                 }
             }
             match named {
@@ -1427,13 +1433,9 @@ fn every_exported_change_names_the_suspects_the_cli_gives_it() {
         },
         true,
     );
+    assert_eq!(met.unstated, Vec::<String>::new());
     assert!(
-        met.shown >= 4
-            && met.behind >= 5
-            && met.unstated.is_empty()
-            && met.older >= 1
-            && met.gradual >= 1
-            && met.placed > 300,
+        met.shown >= 4 && met.behind >= 5 && met.older >= 1 && met.gradual >= 1 && met.placed > 300,
         "{met:?}"
     );
 
@@ -1451,6 +1453,24 @@ fn every_exported_change_names_the_suspects_the_cli_gives_it() {
         &format!("  - repository: {}\n", onebudgetspec_e2e::history::JUDGED),
     );
     let met = exported_as_the_cli_says(&Asked::of(&setup), false);
+    // The changes no view states, each behind a regression of its budget opened earlier:
+    // the steps after `old`'s opened at commit 30, and a gradual move of `gradual`.
+    let judged = |id: &str, began: &str| {
+        let unit = onebudgetspec_e2e::history::JUDGED;
+        format!("{unit} budgets.yaml {id} 2026-01-{began}")
+    };
+    assert_eq!(
+        met.unstated,
+        [
+            ["03T12", "04T03", "04T18", "05T09", "06T00", "06T15"].as_slice(),
+            &["07T06", "07T21", "08T12", "09T03", "09T18"],
+        ]
+        .concat()
+        .iter()
+        .map(|began| judged("old", &format!("{began}:00:00Z")))
+        .chain([judged("gradual", "08T23:00:00Z")])
+        .collect::<Vec<_>>()
+    );
     assert!(
         met.behind >= 1
             && met.older >= 10
@@ -1470,6 +1490,12 @@ fn every_exported_change_names_the_suspects_the_cli_gives_it() {
         &format!("  - repository: {SUSPECTED}\n"),
     );
     let met = exported_as_the_cli_says(&Asked::of(&setup), true);
+    // The changes no view states: two steps of the drift behind a regression it opened earlier.
+    assert_eq!(
+        met.unstated,
+        ["2026-01-01T22:00:00Z", "2026-01-02T08:00:00Z"]
+            .map(|began| format!("{SUSPECTED} budgets.yaml drifting {began}"))
+    );
     assert!(
         met.shown >= 3
             && met.unmeasured >= 1
