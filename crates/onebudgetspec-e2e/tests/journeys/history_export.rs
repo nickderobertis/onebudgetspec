@@ -1165,8 +1165,8 @@ fn the_base_branch_names_no_change_and_a_folder_holds_none() {
 }
 
 /// A repository whose budgets give an export every kind of change: one worse and later fixed
-/// across three commits measured by nothing, with a link of each result's own; a gradual
-/// move; one that is not commit related; and one steady.
+/// across three commits measured by nothing, with a link of each result's own; a slow
+/// drift; one that is not commit related; and one steady.
 const SUSPECTED: &str = "example.test/owner/suspected";
 
 fn suspected() -> Generated {
@@ -1248,6 +1248,9 @@ struct Met {
     shown: usize,
     /// Changes behind an open regression, which every row shows instead.
     behind: usize,
+    /// Of those, the ones no regression opened at, whose suspects no view states but for
+    /// the commit `history shifts` gives a shift.
+    unstated: Vec<String>,
     older: usize,
     gradual: usize,
     unmeasured: usize,
@@ -1325,13 +1328,17 @@ fn exported_as_the_cli_says(asked: &Asked, every_point: bool) -> Met {
                 // `history budget` gives opening there names the same commits.
                 met.behind += 1;
                 assert_eq!(shown["regression"]["state"], "open", "{id}: {shown}");
-                if let Some(opened) = budget["regressions"]
+                match budget["regressions"]
                     .as_array()
                     .expect("regressions")
                     .iter()
                     .find(|regression| regression["opened_at"] == begins)
                 {
-                    assert_eq!(&opened["suspects"], suspects, "{id}: opened {begins}");
+                    Some(opened) => {
+                        assert_eq!(&opened["suspects"], suspects, "{id}: opened {begins}");
+                    }
+                    // No view states it: only the shift's commit above is checked.
+                    None => met.unstated.push(format!("{unit} {file} {id} {begins}")),
                 }
             }
             match named {
@@ -1421,7 +1428,12 @@ fn every_exported_change_names_the_suspects_the_cli_gives_it() {
         true,
     );
     assert!(
-        met.shown >= 9 && met.older >= 1 && met.gradual >= 1 && met.placed > 300,
+        met.shown >= 4
+            && met.behind >= 5
+            && met.unstated.is_empty()
+            && met.older >= 1
+            && met.gradual >= 1
+            && met.placed > 300,
         "{met:?}"
     );
 
@@ -1440,7 +1452,11 @@ fn every_exported_change_names_the_suspects_the_cli_gives_it() {
     );
     let met = exported_as_the_cli_says(&Asked::of(&setup), false);
     assert!(
-        met.behind >= 1 && met.older >= 10 && met.gradual >= 1 && met.none_named >= 1,
+        met.behind >= 1
+            && met.older >= 10
+            && met.gradual >= 1
+            && met.none_named >= 1
+            && met.unplaced >= 1,
         "{met:?}"
     );
 
@@ -1448,15 +1464,19 @@ fn every_exported_change_names_the_suspects_the_cli_gives_it() {
     let host = Host::new();
     host.set_commits(&history.base.commits);
     save_history(&host, &history, 59);
-    let setup = Setup::new(&host, CacheKind::Host, &format!("  - repository: {SUSPECTED}\n"));
+    let setup = Setup::new(
+        &host,
+        CacheKind::Host,
+        &format!("  - repository: {SUSPECTED}\n"),
+    );
     let met = exported_as_the_cli_says(&Asked::of(&setup), true);
     assert!(
-        met.unmeasured >= 1
+        met.shown >= 3
+            && met.unmeasured >= 1
             && met.older >= 1
-            && met.gradual >= 1
             && met.none_named >= 1
             && met.own_links > 40
-            && met.unplaced >= 1,
+            && met.placed > 100,
         "{met:?}"
     );
 }

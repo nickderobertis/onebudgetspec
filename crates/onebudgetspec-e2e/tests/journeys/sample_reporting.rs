@@ -317,6 +317,11 @@ fn reported_runs(fixture: &Fixture) -> Vec<MeasuredRun> {
     linked["link"] = json!({"url": BUDGET_LINK, "label": "Budget"});
     let mut budget_linked = budget("budget-linked", &reporter(&["9"]));
     budget_linked["link"] = json!({"url": BUDGET_LINK, "label": "Budget"});
+    let mut same_linked = budget(
+        "same-linked",
+        &reporter(&["9", "--link", BUDGET_LINK, "Budget"]),
+    );
+    same_linked["link"] = json!({"url": BUDGET_LINK, "label": "Budget"});
     fixture.budgets(
         "budgets.yaml",
         &file(&[
@@ -336,6 +341,7 @@ fn reported_runs(fixture: &Fixture) -> Vec<MeasuredRun> {
             budget("plain", &reporter(&["10"])),
             linked,
             budget_linked,
+            same_linked,
         ]),
     );
     let list = fixture
@@ -453,14 +459,23 @@ fn reported_samples_time_and_link_are_read_back_from_history() {
     assert_eq!(row("linked")["result_link"]["url"], RESULT_LINK);
     assert!(row("budget-linked").get("result_link").is_none());
     assert_eq!(row("budget-linked")["link"]["url"], BUDGET_LINK);
+    assert_eq!(row("same-linked")["result_link"]["url"], BUDGET_LINK);
 
     exported_points_are_the_budgets_own(&ask, &setup.path().join("export"));
 }
 
-/// The points of each budget's exported file are those `history budget` gives.
+/// The points of each budget's exported file are those `history budget` gives, each stating
+/// its result's own link exactly where its result carried one: beside the budget's link,
+/// equal to it, or with none of the budget's.
 fn exported_points_are_the_budgets_own(ask: &dyn Fn(&[&str]) -> Value, out: &std::path::Path) {
     let index = ask(&["history", "export", "--out", &out.to_string_lossy()]);
-    for id in ["p95", "plain", "linked", "budget-linked"] {
+    for (id, own) in [
+        ("p95", Some(LINK)),
+        ("plain", None),
+        ("linked", Some(RESULT_LINK)),
+        ("budget-linked", None),
+        ("same-linked", Some(BUDGET_LINK)),
+    ] {
         let key = index["rows"]
             .as_array()
             .expect("rows")
@@ -478,5 +493,12 @@ fn exported_points_are_the_budgets_own(ask: &dyn Fn(&[&str]) -> Value, out: &std
         let shown: Vec<Value> = points(&asked).iter().map(reported).collect();
         let written: Vec<Value> = points(&exported).iter().map(reported).collect();
         assert_eq!(written, shown, "{id}");
+        for point in points(&exported) {
+            assert_eq!(
+                point.get("result_link").map(|link| &link["url"]),
+                own.map(|url| json!(url)).as_ref(),
+                "{id}: {point}"
+            );
+        }
     }
 }
