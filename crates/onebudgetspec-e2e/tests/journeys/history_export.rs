@@ -1391,7 +1391,7 @@ fn points_as_the_cli_says(
             continue;
         }
         let at = point["measured_at"].as_str().expect("a time");
-        if times[at] > 1 || !(every_point || !asked_one) {
+        if times[at] > 1 || (asked_one && !every_point) {
             continue;
         }
         asked_one = true;
