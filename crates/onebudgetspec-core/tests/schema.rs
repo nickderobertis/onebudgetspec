@@ -277,7 +277,10 @@ fn a_budget_s_steps_and_an_index_s_changes_hold_every_member_of_a_step_and_a_cha
     // A change's suspects are written as a row showing it gives them.
     let suspects = |schema: Value| {
         let mut member = schema["properties"]["suspects"].clone();
-        member.as_object_mut().expect("a member").remove("description");
+        member
+            .as_object_mut()
+            .expect("a member")
+            .remove("description");
         member
     };
     assert_eq!(
