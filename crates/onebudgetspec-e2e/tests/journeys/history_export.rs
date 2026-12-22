@@ -1313,6 +1313,12 @@ fn exported_as_the_cli_says(asked: &Asked, every_point: bool) -> Met {
                     .and_then(<[Value]>::last),
                 "{id}: the shift's commit is the change's last suspect"
             );
+            let spanned = if change["kind"] == "gradual" {
+                met.gradual += 1;
+                gradual_as_the_cli_says(&budget, id, begins, suspects)
+            } else {
+                String::new()
+            };
             let same = ["amount", "noise_ratio", "kind", "began_at"]
                 .iter()
                 .all(|member| shown["change"][member] == change[member]);
@@ -1344,16 +1350,14 @@ fn exported_as_the_cli_says(asked: &Asked, every_point: bool) -> Met {
                         opened < begins,
                         "{id}: the regression shown opened at {opened}"
                     );
-                    met.unstated.push(format!("{unit} {file} {id} {begins}"));
+                    // A gradual move's span is named too, so that a change of it fails.
+                    met.unstated
+                        .push(format!("{unit} {file} {id} {begins}{spanned}"));
                 }
             }
             match named {
                 None => met.none_named += 1,
-                Some([]) => {
-                    assert_eq!(change["kind"], "gradual", "{id}: {change}");
-                    assert!(suspects["span"].is_object(), "{id}: {suspects}");
-                    met.gradual += 1;
-                }
+                Some([]) => assert_eq!(change["kind"], "gradual", "{id}: {change}"),
                 Some(commits) => {
                     assert_eq!(suspects["total"], json!(commits.len()), "{id}");
                     met.unmeasured += usize::from(commits.len() > 1);
@@ -1363,6 +1367,38 @@ fn exported_as_the_cli_says(asked: &Asked, every_point: bool) -> Met {
         points_as_the_cli_says(asked, &budget, (unit, file, id), every_point, &mut met);
     }
     met
+}
+
+/// A gradual move names no commit, whatever view states it: its suspects are none of
+/// `total` 0 and a span from the commit at which `history shifts` says it began to a later
+/// commit `history budget` measured it at. Gives the span as a no-view name ends.
+fn gradual_as_the_cli_says(budget: &Value, id: &str, begins: &str, suspects: &Value) -> String {
+    assert_eq!(
+        suspects["commits"],
+        json!([]),
+        "{id} at {begins}: {suspects}"
+    );
+    assert_eq!(suspects["total"], json!(0), "{id} at {begins}: {suspects}");
+    let span = &suspects["span"];
+    assert_eq!(span["first"]["committed_at"], begins, "{id}: {span}");
+    let measured = |end: &str| {
+        budget["points"]
+            .as_array()
+            .expect("points")
+            .iter()
+            .any(|point| point["commit"] == span[end])
+    };
+    assert!(measured("first") && measured("last"), "{id}: {span}");
+    let (first, last) = (
+        span["first"]["committed_at"].as_str().expect("a time"),
+        span["last"]["committed_at"].as_str().expect("a time"),
+    );
+    assert!(first < last, "{id}: {span}");
+    format!(
+        " from {} to {}",
+        span["first"]["summary"].as_str().expect("a summary"),
+        span["last"]["summary"].as_str().expect("a summary"),
+    )
 }
 
 /// Each point of the newest stretch states the position `history list` gives it shown as a
@@ -1468,7 +1504,10 @@ fn every_exported_change_names_the_suspects_the_cli_gives_it() {
         .concat()
         .iter()
         .map(|began| judged("old", &format!("{began}:00:00Z")))
-        .chain([judged("gradual", "08T23:00:00Z")])
+        .chain([judged(
+            "gradual",
+            "08T23:00:00Z from commit 191 to commit 235"
+        )])
         .collect::<Vec<_>>()
     );
     assert!(
