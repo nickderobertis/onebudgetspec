@@ -143,6 +143,15 @@ pub struct BudgetPoint {
     /// Its result's own link, else its budget's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub link: Option<Link>,
+    /// Its result's own link alone; absent where its result carried none, even when its
+    /// budget has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result_link: Option<Link>,
+    /// Its figure from its stretch's newest baseline in signed multiples of the noise,
+    /// positive meaning worse, as a row whose `current` it is gives `position`; absent for
+    /// a point of an earlier stretch, one with no baseline yet, and past the finite range.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub position: Option<f64>,
     /// The budget's limit then.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<f64>,
@@ -357,6 +366,26 @@ pub struct IndexChange {
     pub from_zero: bool,
     /// What became of it, as a shift's `state`.
     pub state: BudgetState,
+    /// The commits suspected of it, as a row showing it gives its `suspects`: `null` where
+    /// none are named, for a budget that is not commit related. Only an export written
+    /// before changes carried them leaves the key out, which reads as `None`.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "stated"
+    )]
+    #[schemars(with = "Option<Suspects>")]
+    pub suspects: Option<Option<Suspects>>,
+}
+
+/// A key that is present, its value `null` or not: `Some` of what it holds, so that a key
+/// left out, which takes the default, stays apart from one stated as `null`.
+fn stated<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    T::deserialize(deserializer).map(Some)
 }
 
 /// A row of an export's index, naming the file its budget is written to.
@@ -435,7 +464,7 @@ pub struct HistoryIndex {
 }
 
 impl IndexChange {
-    pub(super) fn new(change: &Change, state: BudgetState) -> Self {
+    pub(super) fn new(change: &Change, state: BudgetState, suspects: Option<Suspects>) -> Self {
         Self {
             amount: change.amount,
             percent: change.percent,
@@ -444,6 +473,7 @@ impl IndexChange {
             began_at: change.began_at,
             from_zero: change.from_zero,
             state,
+            suspects: Some(suspects),
         }
     }
 }

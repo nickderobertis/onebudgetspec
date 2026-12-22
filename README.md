@@ -613,7 +613,11 @@ analysed history), `shifts.json`, and `changes/<key>.json` for each `--change UN
 `UNIT:REF:HEAD`; the `.json` files an earlier export left in `budgets` and `changes` are
 removed first. A static reader, such as a page served from `DIR`, answers any window inside
 the analysed history from those files alone. `removed` lists the budgets the history holds
-that the newest base run no longer declares.
+that the newest base run no longer declares. Each row's `changes` state their `suspects` as
+a row showing that change does, `null` for a budget that is not commit related; an export
+by 0.3.3 or earlier leaves the key out. Each point states its `position` from its newest
+stretch's baseline, as a row whose latest it is does, and `result_link`, its result's own
+link, apart from `link`, which falls back to its budget's.
 
 The SDKs ask the same questions: Python's `history_list`, `history_tree`,
 `history_budget`, `history_shifts`, `history_change`, `history_export` and

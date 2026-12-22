@@ -114,9 +114,20 @@ class BudgetPoint(BaseModel):
     """
     Its time: its stated `measured_at`, else when it ended.
     """
+    position: float | None = None
+    """
+    Its figure from its stretch's newest baseline in signed multiples of the noise,
+    positive meaning worse, as a row whose `current` it is gives `position`; absent for
+    a point of an earlier stretch, one with no baseline yet, and past the finite range.
+    """
     replayed: bool
     """
     Whether it is the measurement of the commit before, replayed.
+    """
+    result_link: Link | None = None
+    """
+    Its result's own link alone; absent where its result carried none, even when its
+    budget has one.
     """
     run_url: str | None = None
     """

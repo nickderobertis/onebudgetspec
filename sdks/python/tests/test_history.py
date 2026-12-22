@@ -16,13 +16,15 @@ from pathlib import Path
 from typing import Literal, TypedDict, get_args
 
 import pytest
-from conftest import ROOT
+from conftest import ROOT, printing
 from pydantic import BaseModel, ConfigDict, JsonValue, field_validator
 
 from onebudgetspec_sdk import (
     BudgetRow,
     BudgetState,
     ExportChange,
+    HistoryBudget,
+    HistoryIndex,
     HistoryList,
     OnebudgetspecError,
     Sort,
@@ -320,6 +322,63 @@ def test_paging_by_name_gives_every_row_once_in_order(fixture: Reader, built_bin
     assert paged == whole.rows
     names = [(row.id.lower(), row.unit, row.file) for row in paged]
     assert names == sorted(set(names))
+
+
+#: What 0.3.3, the release before an export's changes stated their suspects and its points
+#: their position and own link, wrote over the fixture host.
+RELEASED = HISTORY / "released" / "0.3.3"
+
+
+def _suspects_stated(index: HistoryIndex) -> list[bool]:
+    """Whether each change of ``index`` states its suspects, ``null`` among them."""
+    return ["suspects" in change.model_fields_set for row in index.rows for change in row.changes]
+
+
+def test_an_export_the_previous_release_wrote_reads_apart_from_one_stating_no_suspects(
+    fixture: Reader, built_binary: Path, tmp_path: Path
+) -> None:
+    """0.3.3's export reads, no change stating suspects and no point a position or own link.
+
+    A change stated as ``suspects: null`` reads as stated with none, a change left without
+    the key as not stated; and every change this binary exports states them.
+    """
+    written = (RELEASED / "index.json").read_text()
+    old = history_export(tmp_path / "old", binary=printing(tmp_path / "index", written))
+    assert len(_suspects_stated(old)) == 9
+    assert not any(_suspects_stated(old))
+    budget = history_budget(
+        "bundle-kib",
+        unit=WIDGETS,
+        binary=printing(
+            tmp_path / "budget", (RELEASED / "budgets" / "5d30202a3b5f78296df7.json").read_text()
+        ),
+    )
+    assert len(budget.points) == 60
+    assert all(point.position is None and point.result_link is None for point in budget.points)
+    assert not any({"position", "result_link"} & point.model_fields_set for point in budget.points)
+
+    stated = json.loads(written)
+    at = next(at for at, row in enumerate(stated["rows"]) if row["id"] == "bundle-kib")
+    commits = budget.limits[0].commits.model_dump(mode="json", exclude_unset=True)
+    stated["rows"][at]["changes"][0]["suspects"] = None
+    stated["rows"][at]["changes"][1]["suspects"] = commits
+    new = history_export(tmp_path / "new", binary=printing(tmp_path / "stated", json.dumps(stated)))
+    none, named = new.rows[at].changes
+    assert "suspects" in none.model_fields_set and none.suspects is None
+    assert named.suspects is not None and named.suspects.total == commits["total"]
+    assert none.model_dump(mode="json", exclude_unset=True)["suspects"] is None
+    assert "suspects" not in new.rows[0].changes[0].model_dump(mode="json", exclude_unset=True)
+
+    exported = history_export(fixture.path / "export", fixture.path, binary=built_binary)
+    assert _suspects_stated(exported) and all(_suspects_stated(exported))
+    files = _exported(fixture.path / "export")
+    points = [
+        point
+        for path, file in files.items()
+        if path.startswith("budgets/")
+        for point in HistoryBudget.model_validate(file).points
+    ]
+    assert any(point.position is not None for point in points)
 
 
 def test_an_export_holds_each_change_it_is_told_to_as_history_change_answers_it(

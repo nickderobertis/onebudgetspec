@@ -1163,3 +1163,385 @@ fn the_base_branch_names_no_change_and_a_folder_holds_none() {
         );
     }
 }
+
+/// A repository whose budgets give an export every kind of change: one worse and later fixed
+/// across three commits measured by nothing, with a link of each result's own; a slow
+/// drift; one that is not commit related; and one steady.
+const SUSPECTED: &str = "example.test/owner/suspected";
+
+fn suspected() -> Generated {
+    let mut scenario = Scenario::new(23, 60);
+    scenario.repository = SUSPECTED.into();
+    scenario.unmeasured = [33, 34, 35].into();
+    let mut fixed = BudgetScenario::new("fixed-unmeasured", 100.0, 2.0);
+    fixed.events.push(Event::Shift { at: 20, by: 10.0 });
+    fixed.events.push(Event::Fix { at: 35 });
+    fixed.link = true;
+    let mut drifting = BudgetScenario::new("drifting", 100.0, 1.0);
+    drifting.events.push(Event::Gradual {
+        from: 10,
+        commits: 30,
+        by: 12.0,
+    });
+    let mut host_bound = BudgetScenario::new("host-bound", 100.0, 2.0);
+    host_bound.commit_related = false;
+    host_bound.events.push(Event::Shift { at: 40, by: 10.0 });
+    let steady = BudgetScenario::new("steady", 50.0, 1.0);
+    scenario.budgets = vec![fixed, drifting, host_bound, steady];
+    scenario.generate()
+}
+
+/// Where the binary is asked: a working directory reading a host's history, and the
+/// environment it runs with.
+struct Asked {
+    path: PathBuf,
+    environment: Vec<(String, String)>,
+}
+
+impl Asked {
+    fn of(setup: &Setup) -> Self {
+        let xdg = setup.path().join("xdg");
+        std::fs::create_dir_all(&xdg).expect("a directory");
+        let xdg = xdg.to_string_lossy().into_owned();
+        let mut environment = setup.environment();
+        environment.push(("XDG_CONFIG_HOME".into(), xdg.clone()));
+        environment.push(("APPDATA".into(), xdg));
+        Self {
+            path: setup.path().to_path_buf(),
+            environment,
+        }
+    }
+
+    fn json(&self, args: &[&str]) -> Value {
+        let environment: Vec<(&str, &str)> = self
+            .environment
+            .iter()
+            .map(|(name, value)| (name.as_str(), value.as_str()))
+            .collect();
+        let mut all = args.to_vec();
+        all.push("--json");
+        let run = run_in(&self.path, &all, &environment);
+        assert_eq!(run.status, 0, "{args:?}: {}", run.stderr);
+        run.json()
+    }
+
+    /// The row `history list` gives budget `id` of `file` of `unit` over `since`..`until`.
+    fn row(&self, unit: &str, file: &str, id: &str, since: &str, until: &str) -> Value {
+        let listed = self.json(&[
+            "history", "list", "--unit", unit, "--limit", "1000", "--since", since, "--until",
+            until,
+        ]);
+        listed["rows"]
+            .as_array()
+            .expect("rows")
+            .iter()
+            .find(|row| row["file"] == file && row["id"] == id)
+            .unwrap_or_else(|| panic!("{unit} {file} {id}: no row"))
+            .clone()
+    }
+}
+
+/// What an export's checks met, so that each kind of change and point is seen checked.
+#[derive(Debug, Default)]
+struct Met {
+    /// Changes whose suspects a row of `history list` showed.
+    shown: usize,
+    /// Changes behind an open regression, which every row shows instead.
+    behind: usize,
+    /// Of those, the ones no regression opened at, whose suspects no view states but for
+    /// the commit `history shifts` gives a shift, each named as `unit file id began`.
+    unstated: Vec<String>,
+    older: usize,
+    gradual: usize,
+    unmeasured: usize,
+    none_named: usize,
+    placed: usize,
+    unplaced: usize,
+    own_links: usize,
+}
+
+/// Export the history `asked` reads, and hold each change's suspects to what the binary
+/// says of that change, and each point's position and own link to what `history list` says
+/// of it shown as the latest, `every_point` or one a budget.
+fn exported_as_the_cli_says(asked: &Asked, every_point: bool) -> Met {
+    let out = asked.path.join("held-export");
+    let out_text = out.to_string_lossy().into_owned();
+    let index = asked.json(&["history", "export", "--out", &out_text]);
+    validate("history-index", &index);
+    let (since, until) = (
+        index["window"]["since"].as_str().expect("a time"),
+        index["window"]["until"].as_str().expect("a time"),
+    );
+    let shifts = asked.json(&["history", "shifts", "--since", since, "--until", until]);
+    let shifts = shifts["shifts"].as_array().expect("shifts");
+    let mut met = Met::default();
+    for row in index["rows"].as_array().expect("rows") {
+        let (unit, file, id) = (
+            row["unit"].as_str().expect("a unit"),
+            row["file"].as_str().expect("a file"),
+            row["id"].as_str().expect("an id"),
+        );
+        let key = row["key"].as_str().expect("a key");
+        let budget: Value = serde_json::from_slice(
+            &std::fs::read(out.join("budgets").join(format!("{key}.json"))).expect("its file"),
+        )
+        .expect("JSON");
+        let changes = row["changes"].as_array().expect("changes");
+        for (at, change) in changes.iter().enumerate() {
+            let suspects = change
+                .get("suspects")
+                .unwrap_or_else(|| panic!("{id}: a change states its suspects: {change}"));
+            met.older += usize::from(at + 1 < changes.len());
+            // `history shifts` names when each change began, and its commit.
+            let shift = shifts
+                .iter()
+                .find(|shift| {
+                    shift["unit"] == unit
+                        && shift["file"] == file
+                        && shift["id"] == id
+                        && shift["noise_ratio"] == change["noise_ratio"]
+                        && shift["gradual"] == json!(change["kind"] == "gradual")
+                })
+                .unwrap_or_else(|| panic!("{id}: no shift for {change}"));
+            let begins = shift["at"].as_str().expect("a time");
+            let shown = asked.row(unit, file, id, begins, begins);
+            let named = suspects["commits"].as_array().map(Vec::as_slice);
+            assert_eq!(
+                shift.get("commit"),
+                named
+                    .filter(|_| change["kind"] == "shift")
+                    .and_then(<[Value]>::last),
+                "{id}: the shift's commit is the change's last suspect"
+            );
+            let spanned = if change["kind"] == "gradual" {
+                met.gradual += 1;
+                gradual_as_the_cli_says(&budget, id, begins, suspects)
+            } else {
+                String::new()
+            };
+            let same = ["amount", "noise_ratio", "kind", "began_at"]
+                .iter()
+                .all(|member| shown["change"][member] == change[member]);
+            if same {
+                met.shown += 1;
+                assert_eq!(
+                    shown.get("suspects").unwrap_or(&Value::Null),
+                    suspects,
+                    "{id}: the change beginning {begins}"
+                );
+            } else {
+                // A row shows its open regression whatever the window; the regression
+                // `history budget` gives opening there names the same commits.
+                met.behind += 1;
+                assert_eq!(shown["regression"]["state"], "open", "{id}: {shown}");
+                if let Some(opened) = budget["regressions"]
+                    .as_array()
+                    .expect("regressions")
+                    .iter()
+                    .find(|regression| regression["opened_at"] == begins)
+                {
+                    assert_eq!(&opened["suspects"], suspects, "{id}: opened {begins}");
+                } else {
+                    // No view states it: the row over its instant shows the regression that
+                    // opened before it, and no regression opened at it. Only the shift's
+                    // commit above is the binary's; the test names each such change.
+                    let opened = shown["change"]["began_at"].as_str().expect("a time");
+                    assert!(
+                        opened < begins,
+                        "{id}: the regression shown opened at {opened}"
+                    );
+                    // A gradual move's span is named too, so that a change of it fails.
+                    met.unstated
+                        .push(format!("{unit} {file} {id} {begins}{spanned}"));
+                }
+            }
+            match named {
+                None => met.none_named += 1,
+                Some([]) => assert_eq!(change["kind"], "gradual", "{id}: {change}"),
+                Some(commits) => {
+                    assert_eq!(suspects["total"], json!(commits.len()), "{id}");
+                    met.unmeasured += usize::from(commits.len() > 1);
+                }
+            }
+        }
+        points_as_the_cli_says(asked, &budget, (unit, file, id), every_point, &mut met);
+    }
+    met
+}
+
+/// A gradual move names no commit, whatever view states it: its suspects are none of
+/// `total` 0 and a span from the commit at which `history shifts` says it began to a later
+/// commit `history budget` measured it at. Gives the span as a no-view name ends.
+fn gradual_as_the_cli_says(budget: &Value, id: &str, begins: &str, suspects: &Value) -> String {
+    assert_eq!(
+        suspects["commits"],
+        json!([]),
+        "{id} at {begins}: {suspects}"
+    );
+    assert_eq!(suspects["total"], json!(0), "{id} at {begins}: {suspects}");
+    let span = &suspects["span"];
+    assert_eq!(span["first"]["committed_at"], begins, "{id}: {span}");
+    let measured = |end: &str| {
+        budget["points"]
+            .as_array()
+            .expect("points")
+            .iter()
+            .any(|point| point["commit"] == span[end])
+    };
+    assert!(measured("first") && measured("last"), "{id}: {span}");
+    let (first, last) = (
+        span["first"]["committed_at"].as_str().expect("a time"),
+        span["last"]["committed_at"].as_str().expect("a time"),
+    );
+    assert!(first < last, "{id}: {span}");
+    format!(
+        " from {} to {}",
+        span["first"]["summary"].as_str().expect("a summary"),
+        span["last"]["summary"].as_str().expect("a summary"),
+    )
+}
+
+/// Each point of the newest stretch states the position `history list` gives it shown as a
+/// row's latest, and its own link exactly when its result carried one; a point of an earlier
+/// stretch states no position.
+fn points_as_the_cli_says(
+    asked: &Asked,
+    budget: &Value,
+    (unit, file, id): (&str, &str, &str),
+    every_point: bool,
+    met: &mut Met,
+) {
+    let newest = budget["stretches"].as_array().expect("stretches").len() - 1;
+    let points = budget["points"].as_array().expect("points");
+    let mut times: BTreeMap<&str, usize> = BTreeMap::new();
+    for point in points {
+        *times
+            .entry(point["measured_at"].as_str().expect("a time"))
+            .or_default() += 1;
+    }
+    let mut asked_one = false;
+    for point in points {
+        match point.get("result_link") {
+            Some(own) => {
+                assert_eq!(own, &point["link"], "{id}: the link shown is its own");
+                met.own_links += 1;
+            }
+            None => assert_eq!(point.get("link"), budget["row"].get("link"), "{id}"),
+        }
+        if point["stretch"] != json!(newest) {
+            assert!(point.get("position").is_none(), "{id}: {point}");
+            continue;
+        }
+        let at = point["measured_at"].as_str().expect("a time");
+        if times[at] > 1 || (asked_one && !every_point) {
+            continue;
+        }
+        asked_one = true;
+        let shown = asked.row(unit, file, id, at, at);
+        assert_eq!(
+            (&shown["current"], &shown["measured_at"]),
+            (&point["value"], &point["measured_at"]),
+            "{id}: the row shows the point"
+        );
+        assert_eq!(shown.get("position"), point.get("position"), "{id} at {at}");
+        assert_eq!(shown.get("result_link"), point.get("result_link"), "{id}");
+        if point.get("position").is_some() {
+            met.placed += 1;
+        } else {
+            met.unplaced += 1;
+        }
+    }
+}
+
+/// Over the fixture host every layer asks, the library's own hard cases and a history of
+/// every kind of change, each exported change's suspects are what the binary says of that
+/// change: the row of `history list` over the instant it began, the commit of `history
+/// shifts`, and behind an open regression the commits `history budget` gives it; older
+/// changes, gradual moves naming none, commits measured by nothing and a budget that is not
+/// commit related among them. Each point's position and own link is the row's showing it.
+#[test]
+fn every_exported_change_names_the_suspects_the_cli_gives_it() {
+    let fixture = onebudgetspec_e2e::history::FixtureReader::new();
+    let met = exported_as_the_cli_says(
+        &Asked {
+            path: fixture.path().to_path_buf(),
+            environment: fixture.environment(),
+        },
+        true,
+    );
+    assert_eq!(met.unstated, Vec::<String>::new());
+    assert!(
+        met.shown >= 4 && met.behind >= 5 && met.older >= 1 && met.gradual >= 1 && met.placed > 300,
+        "{met:?}"
+    );
+
+    let judged = onebudgetspec_e2e::history::judged_history();
+    let host = Host::new();
+    host.set_commits(&judged.base.commits);
+    save_history(
+        &host,
+        &judged,
+        onebudgetspec_e2e::history::JUDGED_COMMITS - 1,
+    );
+    let setup = Setup::new(
+        &host,
+        CacheKind::Host,
+        &format!("  - repository: {}\n", onebudgetspec_e2e::history::JUDGED),
+    );
+    let met = exported_as_the_cli_says(&Asked::of(&setup), false);
+    // The changes no view states, each behind a regression of its budget opened earlier:
+    // the steps after `old`'s opened at commit 30, and a gradual move of `gradual`.
+    let judged = |id: &str, began: &str| {
+        let unit = onebudgetspec_e2e::history::JUDGED;
+        format!("{unit} budgets.yaml {id} 2026-01-{began}")
+    };
+    assert_eq!(
+        met.unstated,
+        [
+            ["03T12", "04T03", "04T18", "05T09", "06T00", "06T15"].as_slice(),
+            &["07T06", "07T21", "08T12", "09T03", "09T18"],
+        ]
+        .concat()
+        .iter()
+        .map(|began| judged("old", &format!("{began}:00:00Z")))
+        .chain([judged(
+            "gradual",
+            "08T23:00:00Z from commit 191 to commit 235"
+        )])
+        .collect::<Vec<_>>()
+    );
+    assert!(
+        met.behind >= 1
+            && met.older >= 10
+            && met.gradual >= 1
+            && met.none_named >= 1
+            && met.unplaced >= 1,
+        "{met:?}"
+    );
+
+    let history = suspected();
+    let host = Host::new();
+    host.set_commits(&history.base.commits);
+    save_history(&host, &history, 59);
+    let setup = Setup::new(
+        &host,
+        CacheKind::Host,
+        &format!("  - repository: {SUSPECTED}\n"),
+    );
+    let met = exported_as_the_cli_says(&Asked::of(&setup), true);
+    // The changes no view states: two steps of the drift behind a regression it opened earlier.
+    assert_eq!(
+        met.unstated,
+        ["2026-01-01T22:00:00Z", "2026-01-02T08:00:00Z"]
+            .map(|began| format!("{SUSPECTED} budgets.yaml drifting {began}"))
+    );
+    assert!(
+        met.shown >= 3
+            && met.unmeasured >= 1
+            && met.older >= 1
+            && met.none_named >= 1
+            && met.own_links > 40
+            && met.placed > 100,
+        "{met:?}"
+    );
+}

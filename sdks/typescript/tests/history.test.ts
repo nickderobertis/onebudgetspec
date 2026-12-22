@@ -20,7 +20,9 @@ import { HISTORY_LIMIT_MAX, HISTORY_SORTS } from "../src/client.ts";
 import { reportSchemas } from "../src/generated/schemas.ts";
 import {
   configShow,
+  type HistoryBudget,
   type HistoryExportChange,
+  type HistoryIndex,
   type HistorySort,
   type HistoryState,
   historyBudget,
@@ -32,7 +34,15 @@ import {
   historyTree,
   OnebudgetspecError,
 } from "../src/index.ts";
-import { builtBinary, cleanScratch, ROOT, rejection, runCli, scratch } from "./helpers.ts";
+import {
+  builtBinary,
+  cleanScratch,
+  printing,
+  ROOT,
+  rejection,
+  runCli,
+  scratch,
+} from "./helpers.ts";
 
 const HISTORY = join(ROOT, "conformance", "history");
 const PROVIDER = join(
@@ -492,6 +502,61 @@ test("an export holds each change it is told to as historyChange answers it", as
   const plain = join(cwd, "plain");
   expect((await historyExport({ ...options, out: plain })).exported_changes).toEqual([]);
   expect(Object.keys(exported(plain)).filter((path) => path.startsWith("changes/"))).toEqual([]);
+});
+
+/** What 0.3.3, the release before an export's changes stated their suspects and its points
+ * their position and own link, wrote over the fixture host. */
+const RELEASED = join(HISTORY, "released", "0.3.3");
+
+/** Whether each change of `index` states its suspects, `null` among them. */
+function suspectsStated(index: HistoryIndex): boolean[] {
+  return index.rows.flatMap((row) => row.changes.map((change) => "suspects" in change));
+}
+
+test("an export the previous release wrote reads apart from one stating no suspects", async () => {
+  const { options, cwd } = fixtureReader();
+  const written = readFileSync(join(RELEASED, "index.json"), "utf8");
+  const old = await historyExport({ out: "old", binary: printing(join(cwd, "index"), written) });
+  expect(suspectsStated(old)).toEqual(Array(9).fill(false));
+  const budget = await historyBudget("bundle-kib", {
+    unit: WIDGETS,
+    binary: printing(
+      join(cwd, "budget"),
+      readFileSync(join(RELEASED, "budgets", "5d30202a3b5f78296df7.json"), "utf8"),
+    ),
+  });
+  expect(budget.points).toHaveLength(60);
+  for (const point of budget.points) {
+    expect("position" in point || "result_link" in point).toBe(false);
+  }
+
+  const stated = JSON.parse(written) as HistoryIndex;
+  const at = stated.rows.findIndex((row) => row.id === "bundle-kib");
+  const commits = budget.limits[0]?.commits;
+  const [none, named] = stated.rows[at]?.changes ?? [];
+  if (none === undefined || named === undefined || commits === undefined) {
+    throw new Error("bundle-kib holds two changes and a limit");
+  }
+  none.suspects = null;
+  named.suspects = commits;
+  const read = await historyExport({
+    out: "new",
+    binary: printing(join(cwd, "stated"), JSON.stringify(stated)),
+  });
+  const [noneRead, namedRead] = read.rows[at]?.changes ?? [];
+  expect(noneRead !== undefined && "suspects" in noneRead).toBe(true);
+  expect(noneRead?.suspects).toBeNull();
+  expect(namedRead?.suspects).toEqual(commits);
+  expect(suspectsStated(read).filter(Boolean)).toHaveLength(2);
+
+  const out = join(cwd, "export");
+  const index = await historyExport({ ...options, out });
+  expect(suspectsStated(index).length).toBeGreaterThan(0);
+  expect(suspectsStated(index).every(Boolean)).toBe(true);
+  const points = Object.entries(exported(out))
+    .filter(([path]) => path.startsWith("budgets/"))
+    .flatMap(([, file]) => (file as HistoryBudget).points);
+  expect(points.some((point) => typeof point.position === "number")).toBe(true);
 });
 
 test("a budget the history does not hold rejects with the binary's message and status 2", async () => {
