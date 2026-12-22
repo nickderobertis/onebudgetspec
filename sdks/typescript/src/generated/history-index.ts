@@ -347,75 +347,10 @@ export interface IndexChange {
    * What became of it, as a shift's `state`.
    */
   state: "worse" | "fixed" | "accepted" | "better" | "normal" | "learning" | "unmeasured";
-}
-/**
- * Something to open other than the commit and time, such as a dashboard: an http or https `url` and a short `label`.
- */
-export interface Link {
   /**
-   * What the link is shown as, at most 40 characters.
-   */
-  label: string;
-  /**
-   * An http or https address, at most 2,048 characters.
-   */
-  url: string;
-}
-/**
- * A regression: a time its budget was worse than its normal level by a substantial
- * change, followed to its end.
- */
-export interface Regression {
-  /**
-   * Its signed size, in the budget's unit.
-   */
-  amount: number;
-  /**
-   * When it closed; `None` while open.
-   */
-  closed_at?: string | null;
-  /**
-   * What closed it: the step that fixed it, the commits that loosened its limit, or the
-   * commits that changed what is measured. A fix names none for a budget that is not
-   * commit related.
-   */
-  closed_by?: Suspects | null;
-  /**
-   * Whether no one step explains it: a gradual move, or worsening steps each too small
-   * to count alone.
-   */
-  gradual: boolean;
-  /**
-   * The limits it was accepted under.
-   */
-  limit?: LimitChange | null;
-  /**
-   * Its size in multiples of the normal level's noise, at most
-   * [`LARGEST_RATIO`](super::LARGEST_RATIO).
-   */
-  noise_ratio: number;
-  normal: Level;
-  /**
-   * When it began: the commit time of its first commit, or, for a budget that is not
-   * commit related, the time of its first measurement.
-   */
-  opened_at: string;
-  /**
-   * Its size as a percentage of the normal level; `None` from 0 or past the finite range.
-   */
-  percent?: number | null;
-  /**
-   * Whether it opened before the oldest saved run while the reader's settings differ;
-   * filled in by a later part, `None` here.
-   */
-  saved_steps?: boolean | null;
-  /**
-   * Where it stands.
-   */
-  state: "open" | "fixed" | "accepted" | "measured_differently";
-  /**
-   * The commits suspected of opening it, or a gradual one's span; `None` for a budget
-   * that is not commit related.
+   * The commits suspected of it, as a row showing it gives its `suspects`: `null` where
+   * none are named, for a budget that is not commit related. Only an export written
+   * before changes carried them leaves the key out, which reads as `None`.
    */
   suspects?: Suspects | null;
 }
@@ -493,6 +428,77 @@ export interface Commit2 {
    * Where its host shows it, when it has one.
    */
   url?: string | null;
+}
+/**
+ * Something to open other than the commit and time, such as a dashboard: an http or https `url` and a short `label`.
+ */
+export interface Link {
+  /**
+   * What the link is shown as, at most 40 characters.
+   */
+  label: string;
+  /**
+   * An http or https address, at most 2,048 characters.
+   */
+  url: string;
+}
+/**
+ * A regression: a time its budget was worse than its normal level by a substantial
+ * change, followed to its end.
+ */
+export interface Regression {
+  /**
+   * Its signed size, in the budget's unit.
+   */
+  amount: number;
+  /**
+   * When it closed; `None` while open.
+   */
+  closed_at?: string | null;
+  /**
+   * What closed it: the step that fixed it, the commits that loosened its limit, or the
+   * commits that changed what is measured. A fix names none for a budget that is not
+   * commit related.
+   */
+  closed_by?: Suspects | null;
+  /**
+   * Whether no one step explains it: a gradual move, or worsening steps each too small
+   * to count alone.
+   */
+  gradual: boolean;
+  /**
+   * The limits it was accepted under.
+   */
+  limit?: LimitChange | null;
+  /**
+   * Its size in multiples of the normal level's noise, at most
+   * [`LARGEST_RATIO`](super::LARGEST_RATIO).
+   */
+  noise_ratio: number;
+  normal: Level;
+  /**
+   * When it began: the commit time of its first commit, or, for a budget that is not
+   * commit related, the time of its first measurement.
+   */
+  opened_at: string;
+  /**
+   * Its size as a percentage of the normal level; `None` from 0 or past the finite range.
+   */
+  percent?: number | null;
+  /**
+   * Whether it opened before the oldest saved run while the reader's settings differ;
+   * filled in by a later part, `None` here.
+   */
+  saved_steps?: boolean | null;
+  /**
+   * Where it stands.
+   */
+  state: "open" | "fixed" | "accepted" | "measured_differently";
+  /**
+   * The commits suspected of opening it, or a gradual one's span; `None` for a budget
+   * that is not commit related.
+   */
+  suspects?: Suspects | null;
 }
 /**
  * The limit a regression was accepted under: the one before and the loosened one.

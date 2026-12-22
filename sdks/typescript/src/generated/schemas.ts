@@ -2,7 +2,7 @@
 // Do not edit: re-run the generator. The client validates every report against these.
 
 /** The version of the schema bundle these types were generated from. */
-export const SCHEMA_BUNDLE_VERSION = 10;
+export const SCHEMA_BUNDLE_VERSION = 11;
 
 /** Every root the schema bundle carries, which the client requires of one. */
 export const BUNDLE_ROOTS: readonly string[] = [
@@ -5338,9 +5338,20 @@ export const reportSchemas = {
             format: "date-time",
             type: "string",
           },
+          position: {
+            description:
+              "Its figure from its stretch's newest baseline in signed multiples of the noise,\npositive meaning worse, as a row whose `current` it is gives `position`; absent for\na point of an earlier stretch, one with no baseline yet, and past the finite range.",
+            format: "double",
+            type: ["number", "null"],
+          },
           replayed: {
             description: "Whether it is the measurement of the commit before, replayed.",
             type: "boolean",
+          },
+          result_link: {
+            anyOf: [{ $ref: "#/$defs/Link" }, { type: "null" }],
+            description:
+              "Its result's own link alone; absent where its result carried none, even when its\nbudget has one.",
           },
           run_url: { description: "Where its run's results are shown.", type: ["string", "null"] },
           samples: {
@@ -7698,6 +7709,11 @@ export const reportSchemas = {
           state: {
             $ref: "#/$defs/BudgetState",
             description: "What became of it, as a shift's `state`.",
+          },
+          suspects: {
+            anyOf: [{ $ref: "#/$defs/Suspects" }, { type: "null" }],
+            description:
+              "The commits suspected of it, as a row showing it gives its `suspects`: `null` where\nnone are named, for a budget that is not commit related. Only an export written\nbefore changes carried them leaves the key out, which reads as `None`.",
           },
         },
         required: ["amount", "noise_ratio", "kind", "began_at", "from_zero", "state"],

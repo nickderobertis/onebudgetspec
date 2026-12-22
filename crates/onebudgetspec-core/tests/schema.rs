@@ -271,8 +271,18 @@ fn a_budget_s_steps_and_an_index_s_changes_hold_every_member_of_a_step_and_a_cha
     holds_every_member_of(
         &value(schema_for!(IndexChange)),
         &value(schema_for!(Change)),
-        &["state"],
+        &["state", "suspects"],
         "IndexChange",
+    );
+    // A change's suspects are written as a row showing it gives them.
+    let suspects = |schema: Value| {
+        let mut member = schema["properties"]["suspects"].clone();
+        member.as_object_mut().expect("a member").remove("description");
+        member
+    };
+    assert_eq!(
+        suspects(value(schema_for!(IndexChange))),
+        suspects(value(schema_for!(onebudgetspec_core::history::BudgetRow)))
     );
 }
 
@@ -342,4 +352,65 @@ fn a_stretch_states_everything_whose_change_remeasures_a_budget() {
             "a stretch may leave out {member}"
         );
     }
+}
+
+/// What 0.3.3, the release before changes carried their suspects and points their position
+/// and own link, wrote over the fixture host: `index.json` and `bundle-kib`'s budget file.
+fn released(path: &str) -> Value {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../conformance/history/released/0.3.3")
+        .join(path);
+    let text = std::fs::read_to_string(&path).expect("the released export is readable");
+    serde_json::from_str(&text).expect("JSON")
+}
+
+/// An export the previous release wrote still reads, none of its changes or points holding a
+/// field added since; a change stating `suspects: null`, as an export now writes one naming
+/// none, reads apart from it and is written back as `null`, and one naming commits reads them.
+#[test]
+fn an_export_the_previous_release_wrote_reads_apart_from_one_stating_no_suspects() {
+    use onebudgetspec_core::history::{HistoryBudget, HistoryIndex};
+    let written = released("index.json");
+    let index: HistoryIndex = serde_json::from_value(written.clone()).expect("an index");
+    let changes: Vec<_> = index.rows.iter().flat_map(|row| &row.changes).collect();
+    assert_eq!(changes.len(), 9);
+    assert!(changes.iter().all(|change| change.suspects.is_none()));
+    let budget: HistoryBudget =
+        serde_json::from_value(released("budgets/5d30202a3b5f78296df7.json")).expect("a budget");
+    assert_eq!(budget.points.len(), 60);
+    assert!(
+        budget
+            .points
+            .iter()
+            .all(|point| point.position.is_none() && point.result_link.is_none())
+    );
+
+    let commit = budget.limits[0].commits.clone();
+    let at = index
+        .rows
+        .iter()
+        .position(|row| row.row.id == "bundle-kib")
+        .expect("bundle-kib's row, with two changes");
+    let mut stated = written;
+    stated["rows"][at]["changes"][0]["suspects"] = Value::Null;
+    stated["rows"][at]["changes"][1]["suspects"] = serde_json::to_value(&commit).expect("JSON");
+    let index: HistoryIndex = serde_json::from_value(stated).expect("an index");
+    let changes = &index.rows[at].changes;
+    assert_eq!(changes[0].suspects, Some(None), "null is no suspects");
+    assert_eq!(changes[1].suspects, Some(Some(commit)));
+    let again = serde_json::to_value(&index).expect("JSON");
+    assert_eq!(again["rows"][at]["changes"][0]["suspects"], Value::Null);
+    assert!(
+        again["rows"][at]["changes"][0]
+            .as_object()
+            .expect("a change")
+            .contains_key("suspects")
+    );
+    assert!(
+        !again["rows"][0]["changes"][0]
+            .as_object()
+            .expect("a change")
+            .contains_key("suspects"),
+        "a change read without suspects is written without them"
+    );
 }

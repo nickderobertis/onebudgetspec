@@ -36,11 +36,13 @@ use super::documents::{
     HistoryBudget, HistoryIndex, HistoryList, HistoryShifts, HistoryTree, IndexChange,
     IndexRemoved, IndexRow, ListedUnit, Shift, ShiftsUnit, TreeChild, TreeKind,
 };
+use super::rows::position_of;
 use super::{
-    Baseline, BudgetHistory, BudgetRow, BudgetState, ChangeKind, ChangeQuery, Commit, Dropped,
-    EarlierLeftOut, Found, Held, History, HistoryChange, HistoryError, HistorySetup, Measurements,
-    Reach, RegressionState, Rejected, Store, Stretch, Suspects, Totals, Unit, Window, between,
-    held, held_branch_head, held_change_result, overview, refresh, refreshed_at, row, totals,
+    AnalysisSettings, Baseline, BudgetHistory, BudgetRow, BudgetState, ChangeKind, ChangeQuery,
+    Commit, Dropped, EarlierLeftOut, Found, Held, History, HistoryChange, HistoryError,
+    HistorySetup, Measurements, Reach, RegressionState, Rejected, Store, Stretch, Suspects, Totals,
+    Unit, Window, between, held, held_branch_head, held_change_result, overview, refresh,
+    refreshed_at, row, totals,
 };
 use crate::Direction;
 use crate::config::{self, Analysis, ConfigError, Sources};
@@ -911,8 +913,18 @@ fn budget_document(loaded: &Loaded, budget: &BudgetHistory, window: &Window) -> 
         .collect();
     let mut steps = Vec::new();
     let mut points = Vec::new();
+    let newest = budget.stretches.len().checked_sub(1);
     for (index, stretch) in budget.stretches.iter().enumerate() {
-        points.extend(points_of(&loaded.held, stretch, index, steps.len(), window));
+        // Only the newest stretch's baseline places a figure: a row shows no other.
+        let settings = (Some(index) == newest).then_some(&history.settings);
+        points.extend(points_of(
+            &loaded.held,
+            stretch,
+            index,
+            steps.len(),
+            window,
+            settings,
+        ));
         steps.extend(stretch.steps.iter().map(|step| BudgetStep {
             first: step.first.clone(),
             last: step.last.clone(),
@@ -964,14 +976,17 @@ fn budget_document(loaded: &Loaded, budget: &BudgetHistory, window: &Window) -> 
 }
 
 /// The points of `stretch`, the `index`th, with a value inside `window`; its steps begin at
-/// `first_step` in the document's.
+/// `first_step` in the document's. Each is placed from the stretch's newest baseline under
+/// `settings`, given for the newest stretch alone.
 fn points_of(
     held: &Held,
     stretch: &Stretch,
     index: usize,
     first_step: usize,
     window: &Window,
+    settings: Option<&AnalysisSettings>,
 ) -> Vec<BudgetPoint> {
+    let placed = settings.zip(stretch.level());
     stretch
         .points
         .iter()
@@ -988,6 +1003,10 @@ fn points_of(
                 replayed: matches!(point.reading, super::Reading::Value { replayed: true, .. }),
                 run_url: held.run_url(&point.commit.sha).map(str::to_owned),
                 link: point.link.clone().or_else(|| stretch.link.clone()),
+                result_link: point.link.clone(),
+                position: placed.and_then(|(settings, step)| {
+                    position_of(settings, stretch.budget.direction, value, step)
+                }),
                 limit: Some(point.limit),
                 step: point.step.map(|step| first_step + step),
                 stretch: index,
@@ -1408,7 +1427,13 @@ pub fn export(reader: &Reader<'_>, query: &ExportQuery) -> Result<HistoryIndex, 
                     stretch
                         .changes
                         .iter()
-                        .map(|found| IndexChange::new(&found.change, found_state(stretch, found)))
+                        .map(|found| {
+                            IndexChange::new(
+                                &found.change,
+                                found_state(stretch, found),
+                                stretch.commit_related.then(|| found.suspects.clone()),
+                            )
+                        })
                         .collect()
                 })
                 .unwrap_or_default();

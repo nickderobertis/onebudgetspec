@@ -510,7 +510,7 @@ fn trend(points: &[&Point]) -> Vec<TrendPoint> {
 
 /// `value` from the baseline `step`, in signed multiples of its noise, positive meaning
 /// worse; `None` past the finite range.
-fn position_of(
+pub(super) fn position_of(
     settings: &AnalysisSettings,
     direction: Direction,
     value: f64,

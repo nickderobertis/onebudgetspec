@@ -55,6 +55,32 @@ class ExportedChange(BaseModel):
     """
 
 
+class IndexRemoved(BaseModel):
+    """
+    A budget held but no longer declared, by its old file and id.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    file: str
+    """
+    Its budgets file.
+    """
+    id: str
+    """
+    Its id.
+    """
+    key: str
+    """
+    Its file: `budgets/<key>.json`.
+    """
+    unit: str
+    """
+    The repository.
+    """
+
+
 class IndexChange(BaseModel):
     """
     One substantial change of a budget's newest stretch, and what became of it.
@@ -91,31 +117,11 @@ class IndexChange(BaseModel):
     """
     What became of it, as a shift's `state`.
     """
-
-
-class IndexRemoved(BaseModel):
+    suspects: Suspects | None = None
     """
-    A budget held but no longer declared, by its old file and id.
-    """
-
-    model_config = ConfigDict(
-        extra="forbid",
-    )
-    file: str
-    """
-    Its budgets file.
-    """
-    id: str
-    """
-    Its id.
-    """
-    key: str
-    """
-    Its file: `budgets/<key>.json`.
-    """
-    unit: str
-    """
-    The repository.
+    The commits suspected of it, as a row showing it gives its `suspects`: `null` where
+    none are named, for a budget that is not commit related. Only an export written
+    before changes carried them leaves the key out, which reads as `None`.
     """
 
 

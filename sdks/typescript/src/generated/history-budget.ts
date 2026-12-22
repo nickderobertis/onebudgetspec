@@ -330,9 +330,20 @@ export interface BudgetPoint {
    */
   measured_at: string;
   /**
+   * Its figure from its stretch's newest baseline in signed multiples of the noise,
+   * positive meaning worse, as a row whose `current` it is gives `position`; absent for
+   * a point of an earlier stretch, one with no baseline yet, and past the finite range.
+   */
+  position?: number | null;
+  /**
    * Whether it is the measurement of the commit before, replayed.
    */
   replayed: boolean;
+  /**
+   * Its result's own link alone; absent where its result carried none, even when its
+   * budget has one.
+   */
+  result_link?: Link | null;
   /**
    * Where its run's results are shown.
    */
