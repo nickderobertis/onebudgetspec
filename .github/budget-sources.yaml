@@ -1,0 +1,52 @@
+# Where each budget's saved history comes from. For every budgets file: each budget's one
+# system, the Nx target whose check measures it, the report that check saves, and the job that
+# uploads it under a name `budget-results` reads; or why CI measures none of the file.
+# `.github/tests/policy.test.mjs` holds this list to the budgets files, workflows and targets.
+#
+# Linux x86_64 is every budget's system: the Linux gate lane measures every budget the Windows
+# lane and mac-proof do, and their reports are uploaded under names the collector skips.
+workflow: .github/workflows/ci.yml
+base_push_workflow: .github/workflows/budget-history.yml
+collector: budget-results
+saved_results: budget-check-results-*
+
+measured:
+  .github/budgets.yaml:
+    onebudgetspec-macos-jobs-per-run:
+      system: linux-x86_64
+      target: github-workflows:budgets
+      report: budget-reports/github-workflows.json
+      job: gate
+      upload: budget-check-results-gate
+    onebudgetspec-macos-runs-per-change:
+      system: linux-x86_64
+      target: github-workflows:budgets
+      report: budget-reports/github-workflows.json
+      job: gate
+      upload: budget-check-results-gate
+  crates/onebudgetspec-e2e/budgets.yaml:
+    onebudgetspec-check-output-peak-memory:
+      system: linux-x86_64
+      target: onebudgetspec-e2e:budgets
+      report: budget-reports/onebudgetspec-e2e.json
+      job: gate
+      upload: budget-check-results-gate
+    history-query-seconds:
+      system: linux-x86_64
+      target: onebudgetspec-history-query:budgets
+      report: budget-reports/onebudgetspec-history-query.json
+      job: gate
+      upload: budget-check-results-gate
+  # Reached only by `just budgets`, on the release pull request's Linux lane.
+  pool-maintenance/budgets.yaml:
+    onebudgetspec-pool-maintenance-seconds:
+      system: linux-x86_64
+      target: pool-maintenance:budgets-host
+      report: budget-reports/pool-maintenance.json
+      job: gate
+      upload: budget-check-results-gate
+
+not_measured:
+  conformance/: >-
+    Test cases every SDK and the binary run as fixtures, not this repository's budgets; the
+    action leaves directories named conformance out.

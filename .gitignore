@@ -10,3 +10,5 @@ coverage/
 *.profraw
 # Local sync bookkeeping for gh-secrets (per-machine; the manifest itself is tracked)
 .gh-secrets-state.json
+# Each budget check's saved report, uploaded by CI (.github/budget-sources.yaml).
+/budget-reports/

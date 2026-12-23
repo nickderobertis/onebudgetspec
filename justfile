@@ -76,11 +76,12 @@ pool-maintenance:
     @cargo-prune-superseded --keep-within 2d target
 
 # Every project's budgets, then the root `budgets.yaml` where there is one, checked by this
-# workspace's own build of the CLI. No per-change path runs it: the pool-maintenance budget
-# builds the workspace twice, so CI runs this on the release pull request after its gate.
+# workspace's own build of the CLI, each saving its report under budget-reports/ for CI to
+# upload. No per-change path runs it: the pool-maintenance budget builds the workspace
+# twice, so CI runs this on the release pull request after its gate.
 budgets:
     @./scripts/nx run-many -t budgets budgets-host
-    @[ ! -f budgets.yaml ] || cargo run --quiet --locked -p onebudgetspec -- check budgets.yaml
+    @[ ! -f budgets.yaml ] || cargo run --quiet --locked -p onebudgetspec -- check budgets.yaml --save-results budget-reports/root.json
 
 # Print the JSON Schema bundle the contract is emitted as.
 # llmlint: ignore[tool_output_is_signal] stdout is the schema bundle itself, consumed by generators.

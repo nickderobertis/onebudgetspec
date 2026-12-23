@@ -30,6 +30,7 @@ export type Matrix = Record<string, Json> & {
   exclude?: Record<string, Json>[];
 };
 export type Step = {
+  name?: string;
   if?: string | boolean;
   id?: string;
   uses?: string;
@@ -47,7 +48,10 @@ export type Job = {
   "runs-on"?: string | string[];
   strategy?: { matrix?: Matrix | string };
   steps?: Step[];
+  permissions?: Json;
+  concurrency?: Concurrency;
 };
+export type Concurrency = string | { group?: string; "cancel-in-progress"?: boolean | string };
 export type Workflow = {
   file: string;
   document: {
@@ -62,6 +66,8 @@ export type Workflow = {
           | null
         >;
     jobs: Record<string, Job>;
+    permissions?: Json;
+    concurrency?: Concurrency;
   };
 };
 export type Row = {
