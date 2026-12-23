@@ -30,7 +30,9 @@ import {
 afterAll(cleanScratch);
 
 // A test here runs the generator up to three times, and each run starts the binary and the
-// formatter: seconds apiece on a Windows runner, past the 5-second default.
+// formatter for every model at once: seconds apiece on a Windows runner, past the 5-second
+// default. A test whose files end as committed needs no last `--check`, since the first test
+// shows the committed files pass it.
 setDefaultTimeout(60_000);
 
 const PACKAGE = join(ROOT, "sdks", "typescript");
@@ -205,7 +207,6 @@ test("a directory where a model belongs is named stale and replaced", () => {
 
   expect(generate(copy, builtBinary())).toEqual({ status: 0, stderr: "" });
   expect(contents(copy)).toEqual(committed);
-  expect(generate(copy, builtBinary(), "--check").status).toBe(0);
 });
 
 // A symlink to a file needs a privilege on Windows; see SYMLINKS.
