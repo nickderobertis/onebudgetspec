@@ -2,3 +2,6 @@
 # `core.autocrlf=true`, which would check the tree out as CRLF there: biome formats to LF,
 # so `just format-check` would fail, and bash cannot run a script with CRLF line endings.
 * text=auto eol=lf
+
+# The cache an earlier release left, kept byte for byte.
+crates/onebudgetspec-core/tests/fixtures/layout-3-cache/** -text

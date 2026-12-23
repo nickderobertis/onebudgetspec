@@ -29,8 +29,8 @@ use crate::measured::{BudgetExtras, Link, ListedWire};
 /// before, which is read and written again in this one.
 pub(in crate::history) const LAYOUT: u32 = 4;
 
-/// The bytes a record's kind, file, id and positions are first looked for in, which every
-/// record of a history of 200 runs fits.
+/// The bytes a record's kind, file, id and positions are first looked for in; a record
+/// whose prefix is longer, as a long file name makes it, is read again whole.
 const PREFIX: u64 = 4096;
 
 /// What [`Held::open`] found.
@@ -1481,6 +1481,47 @@ mod tests {
             None,
             "behind what is held"
         );
+    }
+
+    /// The derived file 0.3.5 wrote, of the layout before, kept byte for byte with the rest
+    /// of the cache it left (`tests/fixtures/layout-3-cache`): what this layout reads as the
+    /// layout before is held to what that release wrote, not only to [`super::three::write`].
+    #[test]
+    fn a_file_the_release_before_wrote_is_read_as_it_was_and_written_again_in_this_one() {
+        let before: &[u8] =
+            include_bytes!("../../../tests/fixtures/layout-3-cache/v1/derived/owner/repo/main");
+        let (length, header) = before.split_first_chunk::<8>().unwrap();
+        let length = usize::try_from(u64::from_le_bytes(*length)).unwrap();
+        let header: Value = serde_json::from_slice(&header[..length]).unwrap();
+        assert_eq!(header["layout"], json!(super::three::LAYOUT));
+        let built_from: Vec<String> = serde_json::from_value(header["built_from"].clone()).unwrap();
+        let opened = super::open(
+            crate::history::cache::in_memory(before.to_vec()),
+            "main",
+            &built_from,
+        );
+        let Some(super::Opened::Migrated(migrated)) = opened else {
+            panic!("the file the release before wrote is read whole");
+        };
+        let ids: Vec<&str> = migrated
+            .budgets
+            .iter()
+            .map(|budget| budget.id.as_str())
+            .collect();
+        assert_eq!(ids, ["a-shifted", "c-steady"]);
+        assert!(
+            migrated.budgets[0].part.is_some(),
+            "its older steps carried apart"
+        );
+        let written = migrated.to_file(&built_from);
+        let Some(super::Opened::Lazily(lazily)) = super::open(
+            crate::history::cache::in_memory(written),
+            "main",
+            &built_from,
+        ) else {
+            panic!("written again in this layout");
+        };
+        assert_eq!(lazily.whole(), Some(migrated));
     }
 
     #[test]

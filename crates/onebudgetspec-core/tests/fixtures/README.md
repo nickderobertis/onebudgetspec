@@ -11,3 +11,8 @@ mismatches, missing rows and attempts are changed explicitly by each journey.
 `measured-values.json` lists links and `measured_at` texts, each marked as the binary
 accepts or refuses it. `tests/measured.rs` holds `Link::new`, the `Link` schema and
 `read_figures` to it, and each SDK's reporter tests hold their checks to it.
+
+`layout-3-cache` is every value 0.3.5's `history::held` left in a cache, each under its key
+as a path, over the generated history `tests/sources.rs`'s layout-before test builds, kept
+byte for byte: its derived file is of layout 3, the layout before this one, and the tests
+that read it hold what this release reads as that layout to what that release wrote.

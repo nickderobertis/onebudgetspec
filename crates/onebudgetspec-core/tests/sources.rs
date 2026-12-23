@@ -3141,3 +3141,93 @@ fn a_record_longer_at_its_start_than_a_scan_first_reads_is_read_whole() {
     let unchanged = memory.value(DERIVED_KEY).as_ref() == Some(&derived);
     assert!(unchanged, "the derived file as it was written");
 }
+
+/// Every value the cache a release of the layout before left holds, by its key: the files
+/// under `fixtures/layout-3-cache`, which 0.3.5's `history::held` wrote over the history
+/// [`a_derived_file_of_the_layout_before_is_read_through_the_store_and_written_again`]
+/// generates, kept byte for byte.
+fn left_by_the_release_before() -> Memory {
+    fn walk(root: &Path, directory: &Path, memory: &Memory) {
+        for entry in fs::read_dir(directory).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                walk(root, &path, memory);
+            } else {
+                let key = path
+                    .strip_prefix(root)
+                    .unwrap()
+                    .components()
+                    .map(|part| part.as_os_str().to_str().unwrap())
+                    .collect::<Vec<_>>()
+                    .join("/");
+                memory.put(&key, &fs::read(&path).unwrap()).unwrap();
+            }
+        }
+    }
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/layout-3-cache");
+    let memory = Memory::default();
+    walk(&root, &root, &memory);
+    memory
+}
+
+/// The cache a release of the layout before left, its derived file as that release wrote
+/// it, answers every question as the same cache does once its derived file is rebuilt from
+/// the entry it holds, asks the provider nothing, and is left holding that rebuilt file:
+/// what this release reads as the layout before is what that release wrote, not only what
+/// this release's own writer of it gives.
+#[test]
+fn a_cache_the_release_before_left_answers_as_rebuilt_and_is_written_again() {
+    use onebudgetspec_core::history::{BudgetQuery, ListQuery, Reader, ShiftsQuery, TreeQuery};
+    let left = left_by_the_release_before();
+    let written_before = left.value(DERIVED_KEY).expect("a derived file");
+    assert!(
+        onebudgetspec_core::testing::derived_view(&written_before).is_none(),
+        "not a file of this layout"
+    );
+    let sources = Sources::new(env!("CARGO_MANIFEST_DIR"));
+    let setup = HistorySetup::default();
+    let unit = Unit::new("owner/repo");
+    let ask = |memory: &Memory| {
+        let recorder = Recorder {
+            asked: Mutex::new(Vec::new()),
+        };
+        let store = Store::new(Asking(recorder), memory.clone());
+        let reader = Reader::new(&store, &sources, &setup);
+        let since = chrono::DateTime::parse_from_rfc3339("2025-12-01T00:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let mut list = ListQuery::new();
+        list.units = vec![unit.repository.clone()];
+        list.since = Some(since);
+        let mut tree = TreeQuery::new(&unit.repository);
+        tree.since = Some(since);
+        let mut budget = BudgetQuery::new(&unit.repository, "a-shifted");
+        budget.since = Some(since);
+        let mut shifts = ShiftsQuery::new();
+        shifts.units = vec![unit.repository.clone()];
+        shifts.since = Some(since);
+        let list = history::list(&reader, &list).unwrap();
+        let answers = (
+            (list.rows, list.totals, list.notes),
+            history::tree(&reader, &tree).unwrap().children,
+            history::budget(&reader, &budget).unwrap().stretches,
+            history::shifts(&reader, &shifts).unwrap().shifts,
+            history::held(&store, &unit).unwrap(),
+        );
+        drop(reader);
+        (answers, store.spent().requests())
+    };
+    let rebuilt = left_by_the_release_before();
+    rebuilt.0.lock().unwrap().remove(DERIVED_KEY);
+    let (over_rebuilt, _) = ask(&rebuilt);
+    assert_eq!(over_rebuilt.0.0.len(), 2, "the two budgets still declared");
+    assert!(!over_rebuilt.3.is_empty(), "shifts to answer");
+    let (over_left, requests) = ask(&left);
+    assert_eq!(over_left, over_rebuilt);
+    assert_eq!(requests, 0, "asking nothing");
+
+    assert!(
+        left.value(DERIVED_KEY) == rebuilt.value(DERIVED_KEY),
+        "written again in this layout"
+    );
+}
