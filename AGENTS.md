@@ -92,11 +92,14 @@ as its `HistoryUnavailableError` where `history budget --json` printed `history-
   their end over saved runs, no I/O) with `history::overview` and `row` (each budget's one
   row and state over a window, ranked, with totals) and `history::pack_append` (the compact
   saved history, up to 200 runs and the older steps a reader needs, kept under 64 MB; handed to
-  `analyse` as a `HistoryPack`, and more than 200 runs are folded the same way), and
+  `analyse` as a `HistoryPack`, and more than 200 runs are folded the same way), with
+  `history::updates_after` and `fold` (the base pushes after a checkpoint, folded into the file
+  the newest would have saved per push; `pack.rs` holds it byte for byte), and
   `history::refresh`, `held` and `change_result` (saved results read through a `Provider`
-  program into one `Cache` per host, each thing fetched once under a renewed claim, a
-  derived file per repository that `Held::analyse` reads as `analyse` would; `history
-  refresh`, `--record` and `--when-load-below` in the CLI), and the questions asked of the cache
+  program into one `Cache` per host, each thing fetched once under a renewed claim, the newest
+  checkpoint and at most `checkpoints.fold_limit` pushes after it folded, else the unit
+  unavailable, a derived file per repository that `Held::analyse` reads as `analyse` would;
+  `history refresh`, `--record` and `--when-load-below` in the CLI), and the questions asked of the cache
   through a `history::Reader`: `history::{list, tree, budget, shifts, export}` and
   `history::query::change`, each repository judged by the `analysis` its newest saved result
   states (`config::resolve_for_unit`); whose tests build histories with the `testing` feature's seeded generator. Owes

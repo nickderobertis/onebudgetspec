@@ -928,7 +928,7 @@ enum Sources {
 
 /// What a unit's history is read from after its checkpoint: the updates to fold, oldest
 /// first, or why none can be.
-enum Plan<'l> {
+enum Following<'l> {
     Fold(Vec<&'l ListedEntry>),
     Unavailable(Unavailable),
 }
@@ -1391,12 +1391,12 @@ impl Reader<'_> {
     /// `commits`, or why the history cannot be given whole: a listing of `results` neither
     /// whole nor holding an update for every base commit after the checkpoint, or more updates
     /// than the fold limit. Reads nothing.
-    fn plan<'l>(
+    fn following<'l>(
         &self,
         checkpoint: Option<&Summary>,
         results: &'l StoredListing,
         commits: &StoredCommits,
-    ) -> Plan<'l> {
+    ) -> Following<'l> {
         let oldest_first: Vec<Commit> = commits
             .commits
             .iter()
@@ -1431,18 +1431,18 @@ impl Reader<'_> {
                 .all(|commit| held.contains(commit.sha.as_str()))
         };
         if !results.complete && !every_commit_held {
-            return Plan::Unavailable(Unavailable::ListingIncomplete(ListingIncomplete::new(
+            return Following::Unavailable(Unavailable::ListingIncomplete(ListingIncomplete::new(
                 named,
             )));
         }
         if updates.len() > self.store.fold_limit {
-            return Plan::Unavailable(Unavailable::PastFoldLimit(PastFoldLimit::new(
+            return Following::Unavailable(Unavailable::PastFoldLimit(PastFoldLimit::new(
                 updates.len(),
                 self.store.fold_limit,
                 named,
             )));
         }
-        Plan::Fold(updates)
+        Following::Fold(updates)
     }
 
     /// Fetch what folding the updates after `checkpoint` needs: the branch's commits when
@@ -1486,7 +1486,7 @@ impl Reader<'_> {
             commits.sought.extend(missing);
             self.put_json(&self.key(KeyKind::Commits, &self.unit.base_ref), &commits)?;
         }
-        if let Plan::Fold(updates) = self.plan(checkpoint, results, &commits) {
+        if let Following::Fold(updates) = self.following(checkpoint, results, &commits) {
             for entry in updates {
                 self.whole(&entry.key, self.entry(&entry.key)?)?;
             }
@@ -1814,9 +1814,9 @@ impl Reader<'_> {
                         ));
                     };
                     let commits = self.commits()?.unwrap_or_default();
-                    let updates = match self.plan(Some(&packs[0].2), &results, &commits) {
-                        Plan::Unavailable(why) => return Ok(Sources::Unavailable(why)),
-                        Plan::Fold(updates) => keyed(&updates),
+                    let updates = match self.following(Some(&packs[0].2), &results, &commits) {
+                        Following::Unavailable(why) => return Ok(Sources::Unavailable(why)),
+                        Following::Fold(updates) => keyed(&updates),
                     };
                     if updates.is_empty() {
                         return Ok(Sources::Packs(
@@ -1858,9 +1858,9 @@ impl Reader<'_> {
                 let bundle = self.whole(&entry.key, self.entry(&entry.key)?)?;
                 if bundle.file(ROLLING_FILE).is_none() {
                     let commits = self.commits()?.unwrap_or_default();
-                    let updates = match self.plan(None, &results, &commits) {
-                        Plan::Unavailable(why) => return Ok(Sources::Unavailable(why)),
-                        Plan::Fold(updates) => keyed(&updates),
+                    let updates = match self.following(None, &results, &commits) {
+                        Following::Unavailable(why) => return Ok(Sources::Unavailable(why)),
+                        Following::Fold(updates) => keyed(&updates),
                     };
                     if updates.is_empty() {
                         return Ok(Sources::Nothing);
