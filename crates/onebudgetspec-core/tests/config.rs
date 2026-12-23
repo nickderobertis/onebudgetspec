@@ -472,3 +472,90 @@ fn a_shown_configuration_reads_back_where_history_comes_from_and_refuses_what_no
         assert!(error.to_string().contains(reason), "{key}: {error}");
     }
 }
+
+#[test]
+fn a_shown_configuration_reads_back_checkpoints_only_in_range_and_as_the_default_when_absent() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut sources = sources(dir.path(), &[]);
+    sources.sets = vec!["checkpoints.every=5".to_owned()];
+    let resolved = config::resolve(&sources).unwrap();
+    let shown = serde_json::to_value(&resolved).unwrap();
+    let schema = serde_json::to_value(schemars::schema_for!(config::Configuration)).unwrap();
+    let validator = jsonschema::validator_for(&schema).unwrap();
+    assert!(validator.is_valid(&shown), "{shown}");
+    let read = serde_json::from_value::<config::Configuration>(shown.clone()).unwrap();
+    assert_eq!(read, resolved);
+    assert_eq!(read.history().checkpoints.every().get(), 5);
+    assert_eq!(
+        read.history().checkpoints.fold_limit().get(),
+        history::DEFAULT_FOLD_LIMIT
+    );
+
+    // A document an earlier release wrote shows no `checkpoints`: each key reads as its
+    // default, and is shown so again.
+    let mut earlier = shown.clone();
+    earlier.as_object_mut().unwrap().remove("checkpoints");
+    assert!(validator.is_valid(&earlier), "{earlier}");
+    let read = serde_json::from_value::<config::Configuration>(earlier).unwrap();
+    assert_eq!(
+        read.history().checkpoints,
+        history::CheckpointSetup::default()
+    );
+    let again = serde_json::to_value(&read).unwrap();
+    assert!(validator.is_valid(&again), "{again}");
+    assert_eq!(
+        again["checkpoints"],
+        serde_json::json!({
+            "every": {"value": history::DEFAULT_CHECKPOINT_EVERY, "layer": "default"},
+            "fold_limit": {"value": history::DEFAULT_FOLD_LIMIT, "layer": "default"},
+        })
+    );
+
+    // The schema refuses every case the reader does but the last, a `fold_limit` below
+    // `every`, which relates two keys as no schema of one states.
+    let flag = |key: &str, value: serde_json::Value| serde_json::json!({"value": value, "layer": "flag", "name": format!("checkpoints.{key}")});
+    let cases = [
+        (
+            "every",
+            flag("every", serde_json::json!(0)),
+            "checkpoints.every 0",
+        ),
+        (
+            "fold_limit",
+            flag("fold_limit", serde_json::json!(0)),
+            "checkpoints.fold_limit 0",
+        ),
+        (
+            "every",
+            flag("every", serde_json::json!(-1)),
+            "invalid value",
+        ),
+        (
+            "fold_limit",
+            flag("fold_limit", serde_json::json!(2.5)),
+            "invalid type",
+        ),
+        (
+            "every",
+            flag("every", serde_json::json!(4_294_967_296_u64)),
+            "u32",
+        ),
+        (
+            "every",
+            flag("every", serde_json::json!(30)),
+            "checkpoints.fold_limit 20 is below checkpoints.every 30",
+        ),
+    ];
+    let beyond_the_schema = cases.len() - 1;
+    for (index, (key, setting, reason)) in cases.into_iter().enumerate() {
+        let mut stated = shown.clone();
+        stated["checkpoints"][key] = setting;
+        assert_eq!(
+            validator.is_valid(&stated),
+            index >= beyond_the_schema,
+            "the schema and the reader disagree on {stated}"
+        );
+        let error = serde_json::from_value::<config::Configuration>(stated).unwrap_err();
+        assert!(error.to_string().contains(reason), "{key}: {error}");
+    }
+}
