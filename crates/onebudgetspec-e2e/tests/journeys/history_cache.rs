@@ -1938,8 +1938,12 @@ fn a_unit_with_no_checkpoint_folds_every_listed_push_warm_and_cold_as_fold_does(
     );
     assert_eq!(documents(&setup, "build-seconds", &landed), cold_documents);
 
-    // Past a fold limit of 3: the newest push alone is downloaded, to tell a 20-commit
-    // file, and nothing is folded.
+    // Past a fold limit of 3, cold and with no compact file: exactly one download, the
+    // newest base results entry, which tells a unit holding a rolling file from one that
+    // folds from no checkpoint (as a read with no compact file always has). It holds none,
+    // so no update is downloaded past it, nothing is folded, and the unit says why with a
+    // null checkpoint. With a checkpoint, past the limit nothing beyond it is downloaded
+    // (`past_the_fold_limit_no_update_is_downloaded_and_every_document_says_why`).
     let limited = Setup::new(&host, CacheKind::Host, "");
     fs::write(
         limited.path().join("onebudgetspec.yaml"),
