@@ -172,7 +172,9 @@ fn pull_request(generated: &Generated) -> MeasuredRun {
     pull
 }
 
-/// A question, giving its answer.
+/// Boxed to `Any` so that the four questions, whose answers are each a different type, sit
+/// in one list and are measured by one loop; the answer is kept only to be weighed, then
+/// dropped.
 type Question<'a> = Box<dyn Fn() -> Box<dyn std::any::Any> + 'a>;
 
 /// What one question held while it analysed, past its answer, and its answer.

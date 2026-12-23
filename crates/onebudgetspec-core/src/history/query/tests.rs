@@ -416,7 +416,8 @@ fn the_fixture_s_trees_budgets_and_changes_answer_as_its_whole_history_does() {
         ];
         for result in host.results(repository) {
             changes.push(ChangeQuery::new(result.branch.clone()).head(result.head_sha.clone()));
-            // Landed at every commit of the base.
+            // Each landing point cuts the base at another run, so every reading taken before
+            // landing, and each follow-up after it, is held to the whole history's.
             for commit in host.commits(repository) {
                 changes.push(
                     ChangeQuery::new(result.branch.clone())

@@ -44,7 +44,8 @@ use crate::history::{
 use crate::measured::{BudgetExtras, Extras, Link, MeasuredRun};
 use crate::{CheckReport, CheckResult, Direction, Host, ListedBudget, Measure, Verdict, judge};
 
-/// What [`when_analysis_begins`] was given.
+/// A `OnceLock` of a plain `fn`, not a closure: set from any test thread with no lock
+/// taken on the path every analysis passes, and no allocation the heap tests would count.
 static ANALYSIS_BEGINS: std::sync::OnceLock<fn()> = std::sync::OnceLock::new();
 
 /// Call `hook` each time a history's budgets begin to be worked out one by one, once what
