@@ -1,5 +1,5 @@
 // `report` writes a `reported` budget's result, and `onebudgetspec check` reads it.
-import { afterAll, afterEach, beforeEach, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeEach, expect, setDefaultTimeout, test } from "bun:test";
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { check, report } from "../src/index.ts";
@@ -16,6 +16,10 @@ afterEach(() => {
   else process.env[RESULT_ENV] = caller;
 });
 afterAll(cleanScratch);
+
+// A test here has the binary start a Bun measurement that imports the SDK, twice in one
+// check: near three seconds apiece on a Windows runner, where one passed the 5-second default.
+setDefaultTimeout(60_000);
 
 test("with the variable set, the file is replaced by the value and detail", () => {
   const result = join(scratch(), "result.json");
