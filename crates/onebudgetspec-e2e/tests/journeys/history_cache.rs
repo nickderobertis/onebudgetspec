@@ -2265,13 +2265,18 @@ fn a_push_of_a_commit_no_longer_of_the_branch_sends_for_the_commits_once() {
 /// The cache's value whose path names `kind` and `key`.
 fn cached_value(setup: &Setup, kind: &str, key: &str) -> std::path::PathBuf {
     let values = setup.host_cache().join("layout-1").join("values");
+    // A value's file is named by its key, `<layout>/<kind>/…`, with each `/` written `%2f`;
+    // only that name is matched, as the directory above it may hold either word (macOS's
+    // temporary directories sit under `/var/folders`).
+    let prefix = format!("{}%2f{kind}%2f", history::KEY_LAYOUT);
     fs::read_dir(&values)
         .expect("the cache holds values")
         .flatten()
         .map(|entry| entry.path())
         .find(|path| {
-            let name = path.to_string_lossy();
-            name.contains(kind) && name.contains(key)
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.starts_with(&prefix) && name.contains(key))
         })
         .unwrap_or_else(|| panic!("a cached {kind} {key}"))
 }
