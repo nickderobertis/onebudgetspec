@@ -436,16 +436,26 @@ const ajv = new Ajv2020({
     uint: true,
   },
 });
-const checkReport = ajv.compile<CheckReport>(reportSchemas["check-report"]);
-const listReport = ajv.compile<ListReport>(reportSchemas["list-report"]);
-const subjectsReport = ajv.compile<SubjectsReport>(reportSchemas["subjects-report"]);
-const configShowReport = ajv.compile<ConfigShow>(reportSchemas["config-show"]);
-const historyListReport = ajv.compile<HistoryList>(reportSchemas["history-list"]);
-const historyTreeReport = ajv.compile<HistoryTree>(reportSchemas["history-tree"]);
-const historyBudgetReport = ajv.compile<HistoryBudget>(reportSchemas["history-budget"]);
-const historyShiftsReport = ajv.compile<HistoryShifts>(reportSchemas["history-shifts"]);
-const historyChangeReport = ajv.compile<HistoryChange>(reportSchemas["history-change"]);
-const historyIndexReport = ajv.compile<HistoryIndex>(reportSchemas["history-index"]);
+/** A validator of the schema `root`, compiled when first asked for: compiling them all on
+ * import cost every program importing the SDK, `report`'s measurements among them, a third
+ * of a second before it did anything. */
+function compiledOnUse<T>(root: keyof typeof reportSchemas): () => ValidateFunction<T> {
+  let validator: ValidateFunction<T> | undefined;
+  return () => {
+    validator ??= ajv.compile<T>(reportSchemas[root]);
+    return validator;
+  };
+}
+const checkReport = compiledOnUse<CheckReport>("check-report");
+const listReport = compiledOnUse<ListReport>("list-report");
+const subjectsReport = compiledOnUse<SubjectsReport>("subjects-report");
+const configShowReport = compiledOnUse<ConfigShow>("config-show");
+const historyListReport = compiledOnUse<HistoryList>("history-list");
+const historyTreeReport = compiledOnUse<HistoryTree>("history-tree");
+const historyBudgetReport = compiledOnUse<HistoryBudget>("history-budget");
+const historyShiftsReport = compiledOnUse<HistoryShifts>("history-shifts");
+const historyChangeReport = compiledOnUse<HistoryChange>("history-change");
+const historyIndexReport = compiledOnUse<HistoryIndex>("history-index");
 
 /** `stdout` as the report `validator` accepts, or the reason it is not one. */
 function report<T>(validator: ValidateFunction<T>, root: string, stdout: string): T {
@@ -479,7 +489,7 @@ export async function check(options: CheckOptions = {}): Promise<CheckReport> {
     ...selection(options),
     ...files(options),
   ];
-  return report(checkReport, "check-report", await run(options.binary, args, options.cwd));
+  return report(checkReport(), "check-report", await run(options.binary, args, options.cwd));
 }
 
 /** Why `value`, at `path`, would not reach the binary as written, or `undefined` when JSON
@@ -572,7 +582,7 @@ export async function record(options: RecordOptions): Promise<CheckReport> {
     ...files(options),
   ];
   return report(
-    checkReport,
+    checkReport(),
     "check-report",
     await run(options.binary, args, options.cwd, JSON.stringify(document)),
   );
@@ -596,7 +606,7 @@ export async function configShow(options: ConfigShowOptions = {}): Promise<Confi
     ...(unit === undefined ? [] : [`--unit=${unit}`]),
   ];
   return report(
-    configShowReport,
+    configShowReport(),
     "config-show",
     await run(options.binary, args, options.cwd, undefined, ANSWERED),
   );
@@ -634,7 +644,7 @@ export async function checkSubjects(options: CheckSubjectsOptions): Promise<Subj
     ...selection(options),
   ];
   return report(
-    subjectsReport,
+    subjectsReport(),
     "subjects-report",
     await run(options.binary, args, options.cwd, JSON.stringify(subjects)),
   );
@@ -646,13 +656,13 @@ export async function checkSubjects(options: CheckSubjectsOptions): Promise<Subj
  */
 export async function validate(options: ValidateOptions = {}): Promise<ListReport> {
   const args = ["validate", "--json", ...settings(options), ...files(options)];
-  return report(listReport, "list-report", await run(options.binary, args, options.cwd));
+  return report(listReport(), "list-report", await run(options.binary, args, options.cwd));
 }
 
 /** Report the selected budgets, running no command: `onebudgetspec list`. */
 export async function listBudgets(options: ListOptions = {}): Promise<ListReport> {
   const args = ["list", "--json", ...settings(options), ...selection(options), ...files(options)];
-  return report(listReport, "list-report", await run(options.binary, args, options.cwd));
+  return report(listReport(), "list-report", await run(options.binary, args, options.cwd));
 }
 
 /** The JSON Schema bundle the binary prints: `onebudgetspec schema`. */
@@ -995,7 +1005,7 @@ export async function historyList(options: HistoryListOptions = {}): Promise<His
     ...pageFlags(options),
     ...windowFlags(options),
   ];
-  return history(historyListReport, "history-list", args, options);
+  return history(historyListReport(), "history-list", args, options);
 }
 
 /**
@@ -1009,7 +1019,7 @@ export async function historyTree(options: HistoryTreeOptions): Promise<HistoryT
     ...filterFlags(options),
     ...windowFlags(options),
   ];
-  return history(historyTreeReport, "history-tree", args, options);
+  return history(historyTreeReport(), "history-tree", args, options);
 }
 
 /**
@@ -1028,7 +1038,7 @@ export async function historyBudget(
     ...windowFlags(options),
   ];
   const operand = requiredString("id", id);
-  return history(historyBudgetReport, "history-budget", args, options, operand);
+  return history(historyBudgetReport(), "history-budget", args, options, operand);
 }
 
 /**
@@ -1037,7 +1047,7 @@ export async function historyBudget(
  */
 export async function historyShifts(options: HistoryShiftsOptions = {}): Promise<HistoryShifts> {
   const args = ["shifts", ...repeated("units", "unit", options.units), ...windowFlags(options)];
-  return history(historyShiftsReport, "history-shifts", args, options);
+  return history(historyShiftsReport(), "history-shifts", args, options);
 }
 
 /**
@@ -1059,7 +1069,7 @@ export async function historyChange(
     ...pageFlags(options),
   ];
   const operand = requiredString("reference", reference);
-  return history(historyChangeReport, "history-change", args, options, operand);
+  return history(historyChangeReport(), "history-change", args, options, operand);
 }
 
 /**
@@ -1090,5 +1100,5 @@ export async function historyExport(options: HistoryExportOptions): Promise<Hist
     ...repeated("units", "unit", options.units),
     ...exportChanges(options.changes),
   ];
-  return history(historyIndexReport, "history-index", args, options);
+  return history(historyIndexReport(), "history-index", args, options);
 }
