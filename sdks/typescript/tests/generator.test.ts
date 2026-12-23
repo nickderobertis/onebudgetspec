@@ -53,6 +53,12 @@ function workspace(formatter?: string): string {
     const bin = join(root, "node_modules", "@biomejs", "biome", "bin");
     mkdirSync(bin, { recursive: true });
     writeFileSync(join(bin, "biome"), formatter);
+    // The package's own links into the store are relative, and Windows resolves them from
+    // this copy rather than the tree, so everything else installed is linked in beside it.
+    for (const name of readdirSync(join(ROOT, "node_modules"))) {
+      if (name === "@biomejs" || name === ".bin") continue;
+      symlinkSync(join(ROOT, "node_modules", name), join(root, "node_modules", name), "junction");
+    }
   }
   symlinkSync(join(PACKAGE, "node_modules"), join(copy, "node_modules"), "junction");
   return copy;
