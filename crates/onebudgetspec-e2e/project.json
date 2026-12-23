@@ -48,8 +48,9 @@
     "budgets": {
       "executor": "nx:run-commands",
       "options": {
-        "command": "cargo run --quiet --locked -p onebudgetspec -- check crates/onebudgetspec-e2e/budgets.yaml --id onebudgetspec-check-output-peak-memory"
+        "command": "cargo run --quiet --locked -p onebudgetspec -- check crates/onebudgetspec-e2e/budgets.yaml --id onebudgetspec-check-output-peak-memory --save-results budget-reports/onebudgetspec-e2e.json"
       },
+      "outputs": ["{workspaceRoot}/budget-reports/onebudgetspec-e2e.json"],
       "dependsOn": ["test"],
       "cache": false
     }

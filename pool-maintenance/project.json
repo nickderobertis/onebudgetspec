@@ -56,8 +56,9 @@
     "budgets-host": {
       "executor": "nx:run-commands",
       "options": {
-        "command": "cargo run --quiet --locked -p onebudgetspec -- check pool-maintenance/budgets.yaml --label host"
-      }
+        "command": "cargo run --quiet --locked -p onebudgetspec -- check pool-maintenance/budgets.yaml --label host --save-results budget-reports/pool-maintenance.json"
+      },
+      "outputs": ["{workspaceRoot}/budget-reports/pool-maintenance.json"]
     }
   }
 }

@@ -25,7 +25,7 @@
       "options": {
         "commands": [
           "bun run biome check --error-on-warnings .github",
-          "uv run --frozen --no-sync actionlint .github/workflows/ci.yml .github/workflows/release.yml",
+          "uv run --frozen --no-sync actionlint .github/workflows/ci.yml .github/workflows/release.yml .github/workflows/budget-history.yml",
           "uv run --frozen --no-sync ruff check --config scripts/ci-tests/ruff.toml .github/semantic-version.py .github/version_contract.py"
         ],
         "parallel": false
@@ -47,15 +47,16 @@
       "options": {
         "command": "bash -c \"node --test .github/tests/*.test.mjs\""
       },
-      "dependsOn": ["bootstrap"],
+      "dependsOn": ["bootstrap", "onebudgetspec:build"],
       "cache": false,
       "outputs": ["{projectRoot}/.telemetry/macos-policy.json"]
     },
     "budgets": {
       "executor": "nx:run-commands",
       "options": {
-        "command": "cargo run --quiet --locked -p onebudgetspec -- check .github/budgets.yaml"
+        "command": "cargo run --quiet --locked -p onebudgetspec -- check .github/budgets.yaml --save-results budget-reports/github-workflows.json"
       },
+      "outputs": ["{workspaceRoot}/budget-reports/github-workflows.json"],
       "dependsOn": ["test"],
       "cache": false
     },

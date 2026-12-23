@@ -23,6 +23,16 @@ export function assertMatrix(input) {
       throw new Error(`unresolved matrix dimension ${key}`);
   }
 }
+/** @param {unknown} value @param {string} site */
+function assertConcurrency(value, site) {
+  if (value === undefined || typeof value === "string") return;
+  if (
+    !isRecord(value) ||
+    typeof value.group !== "string" ||
+    !["undefined", "boolean", "string"].includes(typeof value["cancel-in-progress"])
+  )
+    throw new Error(`unresolved ${site} concurrency`);
+}
 /** @param {unknown} input @returns {asserts input is import('./contracts.js').Workflow['document']} */
 export function assertWorkflow(input) {
   if (!isRecord(input) || !isRecord(input.jobs))
@@ -34,6 +44,7 @@ export function assertWorkflow(input) {
   );
   if (input.name !== undefined && typeof input.name !== "string")
     throw new Error("unresolved workflow name");
+  assertConcurrency(input.concurrency, "workflow");
   const on = input.on;
   if (
     on !== undefined &&
@@ -107,6 +118,16 @@ export function assertWorkflow(input) {
     );
     if (job.if !== undefined && !["string", "boolean"].includes(typeof job.if))
       throw new Error(`unresolved ${id}.if`);
+    assertConcurrency(job.concurrency, `job ${id}`);
+    if (
+      job.permissions !== undefined &&
+      typeof job.permissions !== "string" &&
+      !(
+        isRecord(job.permissions) &&
+        Object.values(job.permissions).every((v) => typeof v === "string")
+      )
+    )
+      throw new Error(`unresolved ${id}.permissions`);
     for (const key of ["name", "uses"])
       if (job[key] !== undefined && typeof job[key] !== "string")
         throw new Error(`unresolved ${id}.${key}`);
@@ -142,6 +163,8 @@ export function assertWorkflow(input) {
         for (const key of ["id", "run", "uses"])
           if (step[key] !== undefined && typeof step[key] !== "string")
             throw new Error(`unresolved step ${id}.${key}`);
+        if (step.if !== undefined && !["string", "boolean"].includes(typeof step.if))
+          throw new Error(`unresolved step ${id}.if`);
         if (
           step.env !== undefined &&
           (!isRecord(step.env) ||

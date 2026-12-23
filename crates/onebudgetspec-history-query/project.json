@@ -68,8 +68,9 @@
     "budgets": {
       "executor": "nx:run-commands",
       "options": {
-        "command": "cargo run --quiet --locked -p onebudgetspec -- check crates/onebudgetspec-e2e/budgets.yaml --id history-query-seconds"
+        "command": "cargo run --quiet --locked -p onebudgetspec -- check crates/onebudgetspec-e2e/budgets.yaml --id history-query-seconds --save-results budget-reports/onebudgetspec-history-query.json"
       },
+      "outputs": ["{workspaceRoot}/budget-reports/onebudgetspec-history-query.json"],
       "inputs": ["sources"],
       "dependsOn": ["test"],
       "cache": false
