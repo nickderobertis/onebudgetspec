@@ -1086,7 +1086,7 @@ fn a_fold_limit_below_every_is_refused_naming_both_keys_and_their_layers() {
     ] {
         assert!(run.stderr.contains(named), "{named}: {}", run.stderr);
     }
-    // Under the defaults alone, a fold limit below the default interval names the default.
+    // A fold limit from the environment below the user file's interval names both layers.
     let run = layers.run(
         &["config".into(), "show".into()],
         &[(checkpoint_variable("fold_limit"), "3".into())],

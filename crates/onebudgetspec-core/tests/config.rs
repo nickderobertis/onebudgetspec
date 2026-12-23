@@ -559,3 +559,42 @@ fn a_shown_configuration_reads_back_checkpoints_only_in_range_and_as_the_default
         assert!(error.to_string().contains(reason), "{key}: {error}");
     }
 }
+
+#[test]
+fn checkpoint_counts_a_caller_changed_out_of_range_read_as_the_defaults() {
+    use std::num::NonZeroU32;
+    let count = |value: u32| NonZeroU32::new(value).expect("not zero");
+    let setup = history::CheckpointSetup::new(count(5), count(7)).expect("in range");
+    assert_eq!((setup.every().get(), setup.fold_limit().get()), (5, 7));
+    assert!(history::CheckpointSetup::new(count(5), count(5)).is_some());
+    assert_eq!(
+        history::CheckpointSetup::new(count(8), count(7)),
+        None,
+        "a fold limit below the interval"
+    );
+
+    let dir = tempfile::tempdir().unwrap();
+    let resolved = config::resolve(&sources(dir.path(), &[])).unwrap();
+    let with = |every: u32, fold_limit: u32| {
+        let mut changed = resolved.clone();
+        changed.checkpoints.every.value = every;
+        changed.checkpoints.fold_limit.value = fold_limit;
+        changed.checkpoints.values()
+    };
+    assert_eq!(with(5, 7), setup, "values in range are the caller's");
+    for (every, fold_limit) in [(0, 20), (10, 0), (30, 20)] {
+        assert_eq!(
+            with(every, fold_limit),
+            history::CheckpointSetup::default(),
+            "every {every}, fold_limit {fold_limit}"
+        );
+    }
+    let defaults = history::CheckpointSetup::default();
+    assert_eq!(
+        (defaults.every().get(), defaults.fold_limit().get()),
+        (
+            history::DEFAULT_CHECKPOINT_EVERY,
+            history::DEFAULT_FOLD_LIMIT
+        )
+    );
+}

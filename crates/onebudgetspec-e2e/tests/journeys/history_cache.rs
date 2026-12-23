@@ -1772,6 +1772,43 @@ fn refresh_free_text(setup: &Setup, args: &[&str]) -> String {
     run.stdout
 }
 
+/// An unavailable history's `--json` document nobody received exits 3 naming the write,
+/// never 2 as though it had been read.
+// Linux only: /dev/full, a device that refuses every write, exists only there.
+#[cfg(target_os = "linux")]
+fn unwritable_unavailable_exits_3(setup: &Setup) {
+    let full = fs::OpenOptions::new()
+        .write(true)
+        .open("/dev/full")
+        .expect("/dev/full opens for writing");
+    let output = crate::common::spawn(
+        std::process::Command::new(crate::common::binary())
+            .args([
+                "history",
+                "budget",
+                "--unit",
+                REPOSITORY,
+                "build-seconds",
+                "--json",
+            ])
+            .envs(setup.environment())
+            .current_dir(setup.path())
+            .stdin(std::process::Stdio::null())
+            .stdout(full)
+            .stderr(std::process::Stdio::piped()),
+    )
+    .wait_with_output()
+    .expect("onebudgetspec's output is read");
+    let stderr = String::from_utf8(output.stderr).expect("UTF-8");
+    assert_eq!(output.status.code(), Some(3), "{stderr}");
+    for named in [
+        "history unavailable",
+        "onebudgetspec: cannot write the report: No space left on device",
+    ] {
+        assert!(stderr.contains(named), "{named}: {stderr}");
+    }
+}
+
 #[test]
 fn past_the_fold_limit_no_update_is_downloaded_and_every_document_says_why() {
     let host = Host::new();
@@ -1817,6 +1854,8 @@ fn past_the_fold_limit_no_update_is_downloaded_and_every_document_says_why() {
             refused.stderr
         );
     }
+    #[cfg(target_os = "linux")]
+    unwritable_unavailable_exits_3(&setup);
     assert_eq!(
         downloaded(&host, 0),
         ["h0010"],
