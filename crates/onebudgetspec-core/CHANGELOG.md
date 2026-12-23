@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.5](https://github.com/nickderobertis/onebudgetspec/compare/v0.3.4...v0.3.5) - 2026-12-23
+
+### Performance
+
+- *(history)* load only the budgets a tree, budget or change query answers for ([#113](https://github.com/nickderobertis/onebudgetspec/pull/113))
+
 ## [0.3.4](https://github.com/nickderobertis/onebudgetspec/compare/v0.3.3...v0.3.4) - 2026-12-22
 
 ### Added
