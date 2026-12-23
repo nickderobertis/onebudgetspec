@@ -40,6 +40,7 @@ const ROOTS = {
   "history-shifts": "history-shifts.ts",
   "history-change": "history-change.ts",
   "history-index": "history-index.ts",
+  "history-unavailable": "history-unavailable.ts",
 } as const;
 type Root = keyof typeof ROOTS;
 // ROOTS is a closed local literal; Object.keys loses only its known key union.

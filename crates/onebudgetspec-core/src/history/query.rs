@@ -35,17 +35,17 @@ use super::cache::write_atomically;
 use super::change::{BaseHistoryOf, judge_change_over};
 use super::documents::{
     BudgetLeftOut, BudgetLimit, BudgetPoint, BudgetStep, BudgetStretch, ExportedChange,
-    HistoryBudget, HistoryIndex, HistoryList, HistoryShifts, HistoryTree, IndexChange,
-    IndexRemoved, IndexRow, ListedUnit, Shift, ShiftsUnit, TreeChild, TreeKind,
+    HistoryBudget, HistoryIndex, HistoryList, HistoryShifts, HistoryTree, HistoryUnavailable,
+    IndexChange, IndexRemoved, IndexRow, ListedUnit, Shift, ShiftsUnit, TreeChild, TreeKind,
 };
 use super::rows::{budget_row, position_of};
 use super::store::{held_opened, held_rebuilt};
 use super::{
     AnalysisSettings, Baseline, BudgetHistory, BudgetRow, BudgetState, ChangeKind, ChangeQuery,
     Commit, Dropped, EarlierLeftOut, Found, Held, History, HistoryChange, HistoryError,
-    HistorySetup, Measurements, Reach, RegressionState, Rejected, Store, Stretch, Suspects, Totals,
-    Unit, Window, between, held_branch_head, held_change_result, overview, refresh, refreshed_at,
-    totals,
+    HistorySetup, ListingIncomplete, Measurements, PastFoldLimit, Reach, RegressionState, Rejected,
+    Store, Stretch, Suspects, Totals, Unavailable, Unit, Window, between, held_branch_head,
+    held_change_result, overview, refresh, refreshed_at, totals,
 };
 use crate::Direction;
 use crate::config::{self, Analysis, ConfigError, Sources};
@@ -66,6 +66,8 @@ pub enum QueryError {
     /// The question names nothing there is, such as a budget no history holds or a cursor
     /// no query gave.
     Invalid(String),
+    /// The question is of one budget of a repository whose history is unavailable.
+    Unavailable(Box<HistoryUnavailable>),
 }
 
 impl fmt::Display for QueryError {
@@ -74,6 +76,7 @@ impl fmt::Display for QueryError {
             Self::Settings(error) => write!(formatter, "{error}"),
             Self::History(error) => write!(formatter, "{error}"),
             Self::Invalid(reason) => formatter.write_str(reason),
+            Self::Unavailable(unavailable) => formatter.write_str(&unavailable.reason),
         }
     }
 }
@@ -250,6 +253,8 @@ impl<'a> Reader<'a> {
             let listed = ShiftsUnit {
                 unit: unit.repository.clone(),
                 analysis,
+                past_fold_limit: past_fold_limit(held.why_unavailable()),
+                listing_incomplete: listing_incomplete(held.why_unavailable()),
             };
             Ok((listed, shifts))
         })
@@ -369,6 +374,7 @@ struct Summary {
     limited: bool,
     rejected: Vec<Rejected>,
     dropped: Option<Dropped>,
+    unavailable: Option<Unavailable>,
 }
 
 impl Summary {
@@ -386,6 +392,7 @@ impl Summary {
             limited: held.reach == Reach::Limited,
             rejected: held.rejected.clone(),
             dropped: held.dropped,
+            unavailable: held.why_unavailable().cloned(),
         }
     }
 }
@@ -736,6 +743,22 @@ fn listed_unit(summary: &Summary, totals: Totals) -> ListedUnit {
         limited: summary.limited,
         analysis: summary.analysis.clone(),
         totals,
+        past_fold_limit: past_fold_limit(summary.unavailable.as_ref()),
+        listing_incomplete: listing_incomplete(summary.unavailable.as_ref()),
+    }
+}
+
+fn past_fold_limit(why: Option<&Unavailable>) -> Option<PastFoldLimit> {
+    match why {
+        Some(Unavailable::PastFoldLimit(past)) => Some(past.clone()),
+        _ => None,
+    }
+}
+
+fn listing_incomplete(why: Option<&Unavailable>) -> Option<ListingIncomplete> {
+    match why {
+        Some(Unavailable::ListingIncomplete(incomplete)) => Some(incomplete.clone()),
+        _ => None,
     }
 }
 
@@ -1076,6 +1099,8 @@ fn tree_of(
         analysis,
         totals: all,
         children,
+        past_fold_limit: past_fold_limit(held.why_unavailable()),
+        listing_incomplete: listing_incomplete(held.why_unavailable()),
     })
 }
 
@@ -1132,6 +1157,15 @@ fn budget_of(
     unit: &Unit,
     held: &Held,
 ) -> Result<HistoryBudget, QueryError> {
+    if let Some(why) = held.why_unavailable() {
+        return Err(QueryError::Unavailable(Box::new(HistoryUnavailable {
+            schema_version: SCHEMA_VERSION,
+            unit: unit.repository.clone(),
+            reason: why.line(&unit.repository),
+            past_fold_limit: past_fold_limit(Some(why)),
+            listing_incomplete: listing_incomplete(Some(why)),
+        })));
+    }
     let analysis = reader.analysis_of(held)?;
     let window = window_of(query.since, query.until)?;
     let settings = analysis.values();
@@ -1629,6 +1663,16 @@ fn judged_change_over(
     if change.head.is_none() && change.commit.is_none() {
         document.reason = Some(format!("no result of branch {} yet", change.reference));
     }
+    if let Some(why) = held.why_unavailable() {
+        // Nothing of an unavailable base is judged against, so no row is given.
+        document.state = super::ChangeState::Unavailable;
+        document.reason = Some(why.line(&unit.repository));
+        document.totals = Totals::default();
+        document.rows.clear();
+        document.removed.clear();
+        document.past_fold_limit = past_fold_limit(Some(why));
+        document.listing_incomplete = listing_incomplete(Some(why));
+    }
     Ok(document)
 }
 
@@ -1792,6 +1836,8 @@ pub fn export(reader: &Reader<'_>, query: &ExportQuery) -> Result<HistoryIndex, 
             .map(|loaded| ShiftsUnit {
                 unit: loaded.unit.repository.clone(),
                 analysis: loaded.analysis.clone(),
+                past_fold_limit: past_fold_limit(loaded.held.why_unavailable()),
+                listing_incomplete: listing_incomplete(loaded.held.why_unavailable()),
             })
             .collect(),
         shifts,

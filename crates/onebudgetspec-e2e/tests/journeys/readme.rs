@@ -2,13 +2,15 @@
 //! synopsis names every flag its `--help` lists, the history questions and calls they name
 //! are the ones `history --help` lists, the schema roots they name are the bundle's,
 //! a row's states and the paging defaults are the ones `--help` gives, the artifacts and
-//! files a repository provides are the ones the library reads, and the folder example is
-//! settings `config show` accepts.
+//! files a repository provides are the ones the library reads, the folder example is
+//! settings `config show` accepts, and the defaults the settings section states are the
+//! library's.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
 
+use onebudgetspec_core::config;
 use onebudgetspec_core::history::{
     DEFAULT_HISTORY_ARTIFACT, DEFAULT_RESULTS_ARTIFACT, PACK_FILE, ROLLING_FILE, RUN_FILE, Sort,
 };
@@ -191,7 +193,8 @@ fn the_schema_roots_they_name_are_the_bundle_s() {
         .expect("what schema prints");
     let answers: BTreeSet<String> = history
         .iter()
-        .filter(|root| *root != "history-pack")
+        // The files CI saves, which no question answers with.
+        .filter(|root| *root != "history-pack" && *root != "history-update")
         .cloned()
         .collect();
     assert_eq!(roots_named(printed), answers, "the history's answers");
@@ -411,5 +414,46 @@ fn the_questions_and_calls_the_readme_names_are_the_binary_s() {
             .and_then(|rest| rest.split("\n- ").next())
             .expect("the SDK's bullet");
         assert_eq!(history_calls(listed)[layer], verbs, "AGENTS.md: {bullet}");
+    }
+}
+
+/// Every default the README's `config show` example and its `checkpoints` table state is the
+/// one resolving with nothing stated gives.
+#[test]
+fn the_defaults_the_settings_section_states_are_the_library_s() {
+    let readme = document("README.md");
+    let directory = tempfile::tempdir().expect("a directory");
+    let mut sources = config::Sources::new(directory.path());
+    let user = directory.path().to_string_lossy().into_owned();
+    sources.environment = vec![("XDG_CONFIG_HOME".to_owned(), user)];
+    let resolved = config::resolve(&sources).expect("nothing stated resolves");
+    let shown = resolved.render_text();
+    let shown: BTreeSet<&str> = shown.lines().collect();
+    let example = readme
+        .split("```text\nanalysis.")
+        .nth(1)
+        .and_then(|rest| rest.split("```").next())
+        .map(|rest| format!("analysis.{rest}"))
+        .expect("the config show example");
+    let defaults: Vec<&str> = example
+        .lines()
+        .filter(|line| line.ends_with("(default)"))
+        .collect();
+    assert!(
+        defaults
+            .iter()
+            .any(|line| line.starts_with("checkpoints.every = ")),
+        "{example}"
+    );
+    for line in defaults {
+        assert!(shown.contains(line), "the README shows {line:?}: {shown:?}");
+    }
+    let checkpoints = resolved.history().checkpoints;
+    for (key, value) in [
+        ("every", checkpoints.every()),
+        ("fold_limit", checkpoints.fold_limit()),
+    ] {
+        let row = format!("| `{key}` | {value} |");
+        assert!(readme.contains(&row), "the README's table states {row:?}");
     }
 }

@@ -51,8 +51,9 @@ use super::regressions::{Level, changed};
 use super::rows::{budget_row, rank, totals};
 use super::{
     Base, BudgetHistory, BudgetRow, BudgetState, Change, Commit, Current, History, LimitChange,
-    MeasuredAs, NOT_COMPARABLE, Reading, Regression, RegressionState, Remeasured, SavedRuns,
-    Standing, Step, Stretch, Suspects, Totals, Unconfirmed, Window, analyse, open_regression,
+    ListingIncomplete, MeasuredAs, NOT_COMPARABLE, PastFoldLimit, Reading, Regression,
+    RegressionState, Remeasured, SavedRuns, Standing, Step, Stretch, Suspects, Totals, Unconfirmed,
+    Window, analyse, open_regression,
 };
 use crate::comparison::{self, precedence};
 use crate::config::Analysis;
@@ -187,6 +188,14 @@ pub struct HistoryChange {
     /// Where the next page starts; `None` on the last.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_cursor: Option<String>,
+    /// Set where its base history is unavailable because more base pushes follow its newest
+    /// checkpoint than a reader folds: it then holds no rows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub past_fold_limit: Option<PastFoldLimit>,
+    /// Set where its base history is unavailable because the listing of its base pushes stopped
+    /// short: it then holds no rows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub listing_incomplete: Option<ListingIncomplete>,
 }
 
 // llmlint: ignore-end[invalid_states_unrepresentable]
@@ -395,6 +404,8 @@ pub(crate) fn judge_change_over(
         rows: Vec::new(),
         removed: Vec::new(),
         next_cursor: None,
+        past_fold_limit: None,
+        listing_incomplete: None,
     };
     let unavailable = |mut document: HistoryChange, reason: String| {
         document.state = ChangeState::Unavailable;

@@ -13,8 +13,8 @@ use onebudgetspec_core::history::{
 use onebudgetspec_core::testing::{BudgetScenario, Scenario};
 use onebudgetspec_e2e::biome_formatted;
 use onebudgetspec_e2e::history::{
-    CacheKind, FixtureReader, GADGETS, Host, PULL_HEAD, Setup, WIDGETS, conformance_history,
-    save_history, steady, write_fixture_host,
+    CHECKPOINT_BACK, CacheKind, FixtureReader, GADGETS, Host, PULL_HEAD, Setup, WIDGETS,
+    conformance_history, save_history, steady, write_fixture_host,
 };
 use serde_json::{Value, json};
 
@@ -455,6 +455,70 @@ fn the_binary_answers_every_shared_question_as_the_library_does() {
         committed == answers,
         "conformance/history/answers is not what the binary answers; run the journeys with ONEBUDGETSPEC_WRITE_FIXTURES=1 and read the difference"
     );
+}
+
+/// A checkpointed copy of the fixture host, its history saved as a checkpoint
+/// [`CHECKPOINT_BACK`] commits before its newest and a results entry for each base push after
+/// it, one carrying `history-update.json` with the run of a push that saved nothing, answers
+/// every shared question as the per-push host's committed answers hold, from the binary and
+/// the library alike, folding every update and no question asking anything once it is held.
+#[test]
+fn a_checkpointed_host_answers_every_shared_question_as_the_per_push_host_does() {
+    let fixture = FixtureReader::checkpointed();
+    let committed = committed_answers(&conformance_history().join("answers"));
+    let mut answers = serde_json::Map::new();
+    for question in questions() {
+        let name = question["name"].as_str().expect("a name").to_owned();
+        let verb = question["verb"].as_str().expect("a verb");
+        let out = fixture.path().join(format!("export-{name}"));
+        user_file(&fixture, &question);
+        let run = ask(&fixture, &arguments(&question, &out));
+        run.expect_status(0);
+        let printed = run.json();
+        validate(root(verb), &printed);
+        let binary = match verb {
+            "export" => exported(&out),
+            "config" => printed["analysis"].clone(),
+            _ => printed,
+        };
+        let before = fixture.requests();
+        let library_out = fixture.path().join(format!("library-{name}"));
+        let library = library(&fixture, &question, &library_out);
+        assert_eq!(
+            fixture.requests(),
+            before,
+            "{name}: asked over a filled cache"
+        );
+        let windows = verb == "export";
+        assert_eq!(
+            steady(binary.clone(), windows),
+            steady(library, windows),
+            "{name}: the binary and the library differ"
+        );
+        answers.insert(name, steady(binary, windows));
+    }
+    for (name, answer) in answers {
+        assert!(
+            committed[&name] == answer,
+            "{name}: the checkpointed host answers otherwise than the per-push host"
+        );
+    }
+    // Every base push after each checkpoint was downloaded and folded.
+    let log = fs::read_to_string(fixture.host().join("requests.jsonl")).expect("the log");
+    let downloaded: Vec<Value> = log
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(|request| request["op"] == "entry")
+        .collect();
+    let updates = downloaded
+        .iter()
+        .filter(|request| {
+            request["key"]
+                .as_str()
+                .is_some_and(|key| key.starts_with("results-base-"))
+        })
+        .count();
+    assert_eq!(updates, 2 * (CHECKPOINT_BACK - 1), "{downloaded:#?}");
 }
 
 fn committed_answers(directory: &Path) -> Value {

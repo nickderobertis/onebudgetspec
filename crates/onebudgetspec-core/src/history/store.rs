@@ -13,11 +13,21 @@
 //!
 //! The cache keys, under [`KEY_LAYOUT`], are a repository's listing of each artifact, each
 //! entry fetched, the commits of a branch, the changes asked about that have no result yet,
-//! and the derived file ([`Held`]) a query reads.
+//! the history folded from a checkpoint and the updates after it, and the derived file
+//! ([`Held`]) a query reads.
+//!
+//! A CI unit's history is its newest checkpoint, the compact history chosen as before, and
+//! the base pushes' results entries after it, chosen as [`super::updates_after`] chooses them
+//! and folded as [`super::fold`] folds them while there are no more than the store's fold
+//! limit. Only a listing of results the provider answered whole, or one holding an entry for
+//! every base commit after the checkpoint, is folded from; otherwise, and past the limit, the
+//! unit's history is unavailable and nothing is downloaded for it. A unit with no checkpoint
+//! reads its newest 20-commit file as before, or with none folds every listed update.
 
 use std::collections::{BTreeSet, HashSet};
 use std::fmt::{self, Write as _};
 use std::fs;
+use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Mutex, PoisonError};
@@ -30,12 +40,16 @@ use sha2::{Digest, Sha256};
 use super::cache::{
     CLAIM_SECONDS, Cache, CacheError, CachedValue, ClaimState, HostCache, Mark, ProgramCache,
 };
+use super::checkpoint::{
+    HistoryUpdate, ListingIncomplete, PastFoldLimit, UPDATE_FILE, UPDATE_SCHEMA_VERSION,
+    Unavailable, Update, chosen_updates, fold, read_exactly,
+};
 use super::derived::{Held, Opened};
 use super::provider::{
     CommitsQuery, Cost, EntriesQuery, ListedCommit, ListedEntry, ProgramProvider, Provider,
     ProviderError,
 };
-use super::setup::{CacheChoice, HistorySetup, Measurements, Unit};
+use super::setup::{CacheChoice, DEFAULT_FOLD_LIMIT, HistorySetup, Measurements, Unit};
 use super::{Base, Commit, HistoryPack, PACK_FILE, SavedRuns};
 use crate::measured::MeasuredRun;
 
@@ -95,6 +109,8 @@ pub struct Store {
     notice: Box<dyn Fn(&str) + Send + Sync>,
     working_directory: PathBuf,
     spent: Mutex<Cost>,
+    /// The most updates after a checkpoint it folds, `checkpoints.fold_limit`.
+    fold_limit: usize,
 }
 
 impl fmt::Debug for Store {
@@ -122,11 +138,21 @@ impl Store {
             notice: Box::new(|line| eprintln!("onebudgetspec: {line}")),
             working_directory: std::env::current_dir().unwrap_or_default(),
             spent: Mutex::new(Cost::default()),
+            fold_limit: DEFAULT_FOLD_LIMIT as usize,
         }
     }
 
+    /// This store, folding at most `fold_limit` updates after a checkpoint, as
+    /// `checkpoints.fold_limit` states it; past it a unit's history is unavailable.
+    #[must_use]
+    pub fn with_fold_limit(mut self, fold_limit: NonZeroU32) -> Self {
+        self.fold_limit = usize::try_from(fold_limit.get()).unwrap_or(usize::MAX);
+        self
+    }
+
     /// The provider program and the cache `setup` names, under `environment`, finding a
-    /// relative folder from `working_directory`.
+    /// relative folder from `working_directory`, folding at most the `fold_limit` its
+    /// `checkpoints` state.
     ///
     /// # Errors
     /// When `setup` names no program, or names the host cache and the environment names no
@@ -151,7 +177,7 @@ impl Store {
             }
         };
         store.working_directory = working_directory.into();
-        Ok(store)
+        Ok(store.with_fold_limit(setup.checkpoints.fold_limit()))
     }
 
     /// This store, saying `notice` in place of a line on standard error when it waits.
@@ -469,6 +495,48 @@ struct StoredListing {
     #[serde(default)]
     through: Option<String>,
     entries: Vec<ListedEntry>,
+    /// Whether the provider's last answer was whole. One an earlier release stored, which
+    /// says nothing of it, is read as whole, as that release read it.
+    #[serde(default = "whole_by_default")]
+    complete: Reach,
+}
+
+const fn whole_by_default() -> Reach {
+    Reach::Whole
+}
+
+/// How far the provider's last listing answer reached, stored as the `complete` flag it
+/// answered with.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "bool", into = "bool")]
+enum Reach {
+    /// Every entry it holds.
+    Whole,
+    /// It stopped before its last entry; also what a listing never answered holds.
+    #[default]
+    CutShort,
+}
+
+impl Reach {
+    const fn is_whole(self) -> bool {
+        matches!(self, Self::Whole)
+    }
+}
+
+impl From<bool> for Reach {
+    fn from(complete: bool) -> Self {
+        if complete {
+            Self::Whole
+        } else {
+            Self::CutShort
+        }
+    }
+}
+
+impl From<Reach> for bool {
+    fn from(reach: Reach) -> Self {
+        reach.is_whole()
+    }
 }
 
 /// A branch's commits as stored, newest first, when they were listed, and the newest commit
@@ -479,6 +547,9 @@ struct StoredCommits {
     #[serde(default)]
     through: Option<String>,
     commits: Vec<CommitDoc>,
+    /// The commits of base pushes a listing was made for and did not hold.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    sought: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -533,6 +604,9 @@ struct Summary {
     /// The base branch its compact history names, so that choosing entries parses no file.
     #[serde(default)]
     base_ref: Option<String>,
+    /// When its newest commit was committed, which a history unavailable past it names.
+    #[serde(default)]
+    newest_committed_at: Option<DateTime<Utc>>,
 }
 
 impl StoredListing {
@@ -570,6 +644,7 @@ impl Summary {
             &self.newest,
             &self.oldest_completed,
             &self.base_ref,
+            &self.newest_committed_at,
         ))
         .unwrap_or_default();
         sha256_hex(&said)
@@ -642,11 +717,43 @@ impl Pending {
 struct Bundle {
     files: Vec<(String, Vec<u8>)>,
     digests: Vec<[u8; 32]>,
+    /// Which magic it was stored under.
+    generation: Generation,
 }
 
-/// The first bytes of a stored entry. An entry stored under an earlier magic holds no digest
-/// of its files, so it reads as damaged and is fetched again.
-const BUNDLE_MAGIC: &[u8] = b"onebudgetspec-entry-2\n";
+/// Which release's form a stored entry is in.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum Generation {
+    /// Stored under [`BUNDLE_MAGIC`], keeping every file the entry saved.
+    #[default]
+    Current,
+    /// Stored under [`EARLIER_BUNDLE_MAGIC`], by a release that kept no [`UPDATE_FILE`]: what
+    /// it holds is whole, but a results entry may lack that file.
+    Earlier,
+}
+
+/// The files of an entry this library reads; a stored entry holding any other is damaged.
+const ENTRY_FILES: [&str; 4] = [PACK_FILE, ROLLING_FILE, RUN_FILE, UPDATE_FILE];
+
+/// The first bytes of a stored entry. An entry stored under a magic before
+/// [`EARLIER_BUNDLE_MAGIC`] holds no digest of its files, so it reads as damaged and is
+/// fetched again.
+const BUNDLE_MAGIC: &[u8] = b"onebudgetspec-entry-3\n";
+/// The first bytes of an entry stored by a release that kept no [`UPDATE_FILE`]: read as it
+/// is, but fetched again once before it is folded as an update ([`Reader::update_entry`]).
+const EARLIER_BUNDLE_MAGIC: &[u8] = b"onebudgetspec-entry-2\n";
+
+/// What `bytes` hold after either magic, and which one it was.
+fn after_magic(bytes: &[u8]) -> Option<(&[u8], Generation)> {
+    bytes
+        .strip_prefix(BUNDLE_MAGIC)
+        .map(|rest| (rest, Generation::Current))
+        .or_else(|| {
+            bytes
+                .strip_prefix(EARLIER_BUNDLE_MAGIC)
+                .map(|rest| (rest, Generation::Earlier))
+        })
+}
 
 impl Bundle {
     fn file(&self, name: &str) -> Option<&[u8]> {
@@ -696,7 +803,7 @@ impl Bundle {
         fn length(rest: &mut &[u8]) -> Option<usize> {
             usize::try_from(u64::from_le_bytes(take(rest, 8)?.try_into().ok()?)).ok()
         }
-        let mut rest = bytes.strip_prefix(BUNDLE_MAGIC)?;
+        let (mut rest, generation) = after_magic(bytes)?;
         let mut files = Vec::new();
         let mut digests = Vec::new();
         while !rest.is_empty() {
@@ -708,9 +815,12 @@ impl Bundle {
         }
         let known = files
             .iter()
-            .all(|(name, _)| [PACK_FILE, ROLLING_FILE, RUN_FILE].contains(&name.as_str()));
-        (known && distinct_names(files.iter().map(|(name, _)| name.as_str())))
-            .then_some(Self { files, digests })
+            .all(|(name, _)| ENTRY_FILES.contains(&name.as_str()));
+        (known && distinct_names(files.iter().map(|(name, _)| name.as_str()))).then_some(Self {
+            files,
+            digests,
+            generation,
+        })
     }
 }
 
@@ -736,8 +846,9 @@ impl Framed {
             value.read_at(offset, &mut bytes).ok()?;
             Some(bytes)
         };
+        // Both magics are of one length, so the frame lies at the same offsets after either.
         let magic = BUNDLE_MAGIC.len() as u64;
-        if size < magic || read(0, magic)? != BUNDLE_MAGIC {
+        if size < magic || after_magic(&read(0, magic)?).is_none() {
             return None;
         }
         let length = |offset: u64| -> Option<u64> {
@@ -764,7 +875,7 @@ impl Framed {
         }
         let known = files
             .iter()
-            .all(|(name, _, _)| [PACK_FILE, ROLLING_FILE, RUN_FILE].contains(&name.as_str()));
+            .all(|(name, _, _)| ENTRY_FILES.contains(&name.as_str()));
         (known && distinct_names(files.iter().map(|(name, _, _)| name.as_str())))
             .then_some(Self::Stored { value, files })
     }
@@ -826,6 +937,8 @@ enum KeyKind {
     Entry,
     /// What one fetched entry holds, read once.
     Summary,
+    /// The history folded from a checkpoint and the updates after it.
+    Fold,
     /// The derived file.
     Derived,
 }
@@ -838,6 +951,7 @@ impl KeyKind {
             Self::Pending => "pending",
             Self::Entry => "entry",
             Self::Summary => "summary",
+            Self::Fold => "fold",
             Self::Derived => "derived",
         }
     }
@@ -858,8 +972,75 @@ enum Sources {
         files: Vec<(String, Vec<u8>)>,
         commits: StoredCommits,
     },
+    /// The newest checkpoint, if any, the other compact histories a history needs, and the
+    /// updates after the checkpoint, by key and head, oldest first, over the commits listed.
+    Folded {
+        checkpoint: Option<(String, Framed)>,
+        others: Vec<(String, Framed)>,
+        updates: Vec<(String, String)>,
+        commits: StoredCommits,
+    },
+    /// A history that cannot be given whole, and why.
+    Unavailable(Unavailable),
+    /// The compact file the updates after a checkpoint fold to, as folded, named by the
+    /// newest update, beside the other compact histories a history needs.
+    FoldedPack {
+        name: String,
+        pack: Option<HistoryPack>,
+        others: Vec<(String, Framed)>,
+    },
     /// Nothing saved yet.
     Nothing,
+}
+
+/// What a unit's history is read from after its checkpoint: the updates to fold, oldest
+/// first, or why none can be.
+enum Following<'l> {
+    Fold(Vec<&'l ListedEntry>),
+    Unavailable(Unavailable),
+}
+
+/// The history folded from a checkpoint and the updates after it, as the cache keeps it: the
+/// checkpoint's key, every update's key in the order folded, and the SHA-256 of the compact
+/// file they gave, which binds that file to them.
+#[derive(Serialize, Deserialize)]
+struct FoldHeader {
+    checkpoint: Option<String>,
+    updates: Vec<String>,
+    pack_sha256: String,
+}
+
+/// The first bytes of a stored fold, then its [`FoldHeader`] on one line, then the file. A
+/// fold an earlier build stored, under `onebudgetspec-fold-1`, held no digest and reads as
+/// damaged, so it is folded again.
+const FOLD_MAGIC: &[u8] = b"onebudgetspec-fold-2\n";
+
+fn fold_bytes(
+    checkpoint: Option<String>,
+    updates: Vec<String>,
+    pack: &[u8],
+) -> Result<Vec<u8>, HistoryError> {
+    let header = FoldHeader {
+        checkpoint,
+        updates,
+        pack_sha256: sha256_hex(pack),
+    };
+    let mut bytes = FOLD_MAGIC.to_vec();
+    bytes
+        .extend(serde_json::to_vec(&header).map_err(|error| HistoryError::new(error.to_string()))?);
+    bytes.push(b'\n');
+    bytes.extend(pack);
+    Ok(bytes)
+}
+
+/// The header and file a stored fold holds; `None` for one that is damaged, its file among
+/// them when it is not the one its header's digest names.
+fn read_fold(bytes: &[u8]) -> Option<(FoldHeader, &[u8])> {
+    let rest = bytes.strip_prefix(FOLD_MAGIC)?;
+    let end = rest.iter().position(|byte| *byte == b'\n')?;
+    let header: FoldHeader = serde_json::from_slice(&rest[..end]).ok()?;
+    let pack = &rest[end + 1..];
+    (sha256_hex(pack) == header.pack_sha256).then_some((header, pack))
 }
 
 impl Reader<'_> {
@@ -914,20 +1095,31 @@ impl Reader<'_> {
             .and_then(|bytes| StoredCommits::read(&bytes)))
     }
 
-    /// Look for what is new: the compact histories, or where there are none, the newest
-    /// 20-commit file and the commits it needs; for a folder, the commits its runs need.
+    /// Look for what is new: the compact histories and the base pushes after the newest, or
+    /// where there are none, the newest 20-commit file and the commits it needs, or every base
+    /// push; for a folder, the commits its runs need.
     fn look_all(&self, started: DateTime<Utc>) -> Result<(), HistoryError> {
         match &self.unit.measurements {
             Measurements::Ci { history, artifact } => {
                 let listing = self.look(history, started)?;
+                let results = self.look(artifact, started)?;
                 if base_entries(&listing, &self.unit.base_ref).next().is_some() {
-                    self.packs(&listing)?;
-                } else {
-                    let results = self.look(artifact, started)?;
-                    if let Some(entry) = self.newest_base_run(&results) {
-                        let bundle = self.whole(&entry.key, self.entry(&entry.key)?)?;
+                    let packs = self.packs(&listing)?;
+                    if let Some((_, _, checkpoint)) = packs.first() {
+                        self.fetch_updates(Some(checkpoint), &results, started)?;
+                    }
+                } else if let Some(entry) = self.newest_base_run(&results) {
+                    // From a listing cut short nothing is downloaded, not even to tell a
+                    // 20-commit file: it is unavailable until one is whole.
+                    if !results.complete.is_whole() && !self.holds(&entry.key) {
+                        return Ok(());
+                    }
+                    let bundle = self.whole(&entry.key, self.entry(&entry.key)?)?;
+                    if bundle.file(ROLLING_FILE).is_some() {
                         let shas = Self::runs_of(&entry.key, &bundle).into_iter().collect();
                         self.commits_covering(&shas, None, started)?;
+                    } else {
+                        self.fetch_updates(None, &results, started)?;
                     }
                 }
             }
@@ -1076,6 +1268,7 @@ impl Reader<'_> {
                     }),
                     through: entries.first().map(|entry| entry.key.clone()),
                     entries,
+                    complete: Reach::Whole,
                 }
             } else {
                 StoredListing {
@@ -1083,6 +1276,7 @@ impl Reader<'_> {
                     revision: None,
                     through: held.through,
                     entries,
+                    complete: Reach::CutShort,
                 }
             };
             let bytes = serde_json::to_vec(&listing)
@@ -1126,7 +1320,7 @@ impl Reader<'_> {
                 let downloaded = self.provider().entry(&self.unit.repository, key, output.path())?;
                 self.store.spend(downloaded.cost);
                 let mut bundle = Bundle::default();
-                for name in [PACK_FILE, ROLLING_FILE, RUN_FILE] {
+                for name in ENTRY_FILES {
                     if !downloaded.files.iter().any(|file| file == name) {
                         continue;
                     }
@@ -1155,6 +1349,8 @@ impl Reader<'_> {
                 pack_sha256
                     .as_deref()
                     .is_some_and(|pack| summary.seal.as_deref() == Some(&*summary.sealed(pack)))
+                    // One an earlier release worked out names no time for its newest commit.
+                    && (summary.newest.is_none() || summary.newest_committed_at.is_some())
             })
         {
             return Ok(summary);
@@ -1178,6 +1374,7 @@ impl Reader<'_> {
                         .map(|run| run.run.head_sha.clone())
                         .collect(),
                     newest: commits.last().map(|commit| commit.sha.clone()),
+                    newest_committed_at: commits.last().map(|commit| commit.committed_at),
                     commits: pack
                         .earlier()
                         .into_iter()
@@ -1205,7 +1402,10 @@ impl Reader<'_> {
     /// The compact histories a history needs, each fetched once: the newest, and each other
     /// saved since its oldest run whose result it lacks, as where two base pushes overlapped.
     /// The first is the one whose commits the base branch comes from.
-    fn packs(&self, listing: &StoredListing) -> Result<Vec<(String, Framed)>, HistoryError> {
+    fn packs(
+        &self,
+        listing: &StoredListing,
+    ) -> Result<Vec<(String, Framed, Summary)>, HistoryError> {
         let entries = base_entries(listing, &self.unit.base_ref)
             .filter(|entry| !entry.expired || self.holds(&entry.key));
         let mut covered: HashSet<String> = HashSet::new();
@@ -1251,10 +1451,246 @@ impl Reader<'_> {
             })
             .unwrap_or(0);
         let first = chosen.remove(descendant);
-        Ok(std::iter::once(first)
-            .chain(chosen)
-            .map(|(key, bundle, _)| (key, bundle))
-            .collect())
+        Ok(std::iter::once(first).chain(chosen).collect())
+    }
+
+    /// The results entries `results` lists of base pushes the checkpoint `checkpoint` does
+    /// not cover (every one with none), each listed as not expired or held.
+    fn uncovered<'l>(
+        &self,
+        checkpoint: Option<&Summary>,
+        results: &'l StoredListing,
+    ) -> Vec<&'l ListedEntry> {
+        let covered: HashSet<&str> = checkpoint
+            .map(|summary| summary.commits.iter().map(String::as_str).collect())
+            .unwrap_or_default();
+        base_entries(results, &self.unit.base_ref)
+            .filter(|entry| !covered.contains(entry.head_sha.as_str()))
+            .filter(|entry| !entry.expired || self.holds(&entry.key))
+            .collect()
+    }
+
+    /// The updates after `checkpoint` (from no checkpoint, every base push's) to fold over
+    /// `commits`, or why the history cannot be given whole: a listing of `results` neither
+    /// whole nor holding an update for every base commit after the checkpoint, or more updates
+    /// than the fold limit. Asks the provider nothing.
+    fn following<'l>(
+        &self,
+        checkpoint: Option<&Summary>,
+        results: &'l StoredListing,
+        commits: &StoredCommits,
+    ) -> Following<'l> {
+        let oldest_first: Vec<Commit> = commits
+            .commits
+            .iter()
+            .rev()
+            .map(CommitDoc::commit)
+            .collect();
+        let after = checkpoint.and_then(|summary| summary.newest.as_deref());
+        let updates = chosen_updates(
+            &self.unit.base_ref,
+            after,
+            self.uncovered(checkpoint, results),
+            &oldest_first,
+        );
+        let named = checkpoint.and_then(|summary| {
+            Some(Commit::new(
+                summary.newest.clone()?,
+                "",
+                "",
+                summary.newest_committed_at?,
+            ))
+        });
+        let every_commit_held = checkpoint.is_some() && commits.made_at.is_some() && {
+            let start = after
+                .and_then(|sha| oldest_first.iter().position(|commit| commit.sha == sha))
+                .map_or(0, |at| at + 1);
+            let held: HashSet<&str> = updates
+                .iter()
+                .map(|entry| entry.head_sha.as_str())
+                .collect();
+            oldest_first[start..]
+                .iter()
+                .all(|commit| held.contains(commit.sha.as_str()))
+        };
+        if !results.complete.is_whole() && !every_commit_held {
+            return Following::Unavailable(Unavailable::ListingIncomplete(ListingIncomplete::new(
+                named,
+            )));
+        }
+        if updates.len() > self.store.fold_limit {
+            return Following::Unavailable(Unavailable::PastFoldLimit(PastFoldLimit::new(
+                updates.len(),
+                self.store.fold_limit,
+                named,
+            )));
+        }
+        Following::Fold(updates)
+    }
+
+    /// Fetch what folding the updates after `checkpoint` needs: the branch's commits when
+    /// they lack an update's, then, when the history can be given whole, each update once.
+    /// Nothing is fetched past the fold limit or from a listing cut short.
+    fn fetch_updates(
+        &self,
+        checkpoint: Option<&Summary>,
+        results: &StoredListing,
+        started: DateTime<Utc>,
+    ) -> Result<(), HistoryError> {
+        let uncovered = self.uncovered(checkpoint, results);
+        if uncovered.is_empty() && results.complete.is_whole() {
+            return Ok(());
+        }
+        // A commit a listing was made for and did not hold is no longer of the branch, and
+        // listing again would not find it either.
+        let held = self.commits()?.unwrap_or_default();
+        let listed: HashSet<&str> = held
+            .commits
+            .iter()
+            .map(|commit| commit.sha.as_str())
+            .collect();
+        let shas: BTreeSet<String> = uncovered
+            .iter()
+            .map(|entry| entry.head_sha.clone())
+            .filter(|sha| !listed.contains(sha.as_str()) && !held.sought.contains(sha))
+            .collect();
+        let mut commits = self.commits_covering(&shas, None, started)?;
+        let found: HashSet<&str> = commits
+            .commits
+            .iter()
+            .map(|commit| commit.sha.as_str())
+            .collect();
+        let missing: Vec<String> = shas
+            .iter()
+            .filter(|sha| !found.contains(sha.as_str()))
+            .cloned()
+            .collect();
+        if !missing.is_empty() {
+            commits.sought.extend(missing);
+            self.put_json(&self.key(KeyKind::Commits, &self.unit.base_ref), &commits)?;
+        }
+        if let Following::Fold(updates) = self.following(checkpoint, results, &commits) {
+            for entry in updates {
+                self.update_entry(&entry.key)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Results entry `key` whole, as an update is folded from: one an earlier release stored,
+    /// which kept no [`UPDATE_FILE`], is fetched again once, so that the runs its push filled
+    /// in are not lost.
+    fn update_entry(&self, key: &str) -> Result<Bundle, HistoryError> {
+        let bundle = self.whole(key, self.entry(key)?)?;
+        if bundle.generation == Generation::Current {
+            return Ok(bundle);
+        }
+        self.entry_where(key, |bundle| {
+            bundle.filter(|bundle| bundle.generation == Generation::Current && bundle.whole())
+        })
+    }
+
+    /// The push entry `key`, at `head_sha`, saved, as [`fold`] folds it: its own run and the
+    /// runs its [`UPDATE_FILE`] names, none where that file is absent or not this push's
+    /// update: of another version or head, or naming another repository or base branch than
+    /// its own run does. `None` where its own run is not a valid run of `head_sha`, which no history
+    /// holds.
+    fn update_of(&self, key: &str, head_sha: &str, bundle: &Bundle) -> Option<Update> {
+        // Checked as a change's run is, then read again with every figure exact, as the
+        // compact history it folds into reads its own.
+        self.run_of(key, head_sha, bundle).ok()?;
+        let run: MeasuredRun = read_exactly(bundle.file(RUN_FILE)?).ok()?;
+        let filled = bundle
+            .file(UPDATE_FILE)
+            .and_then(|bytes| read_exactly::<HistoryUpdate>(bytes).ok())
+            .filter(|update| {
+                update.schema_version == UPDATE_SCHEMA_VERSION
+                    && update.head_sha == head_sha
+                    && update.repository == run.run.repository
+                    && update.base_ref == run.run.base_ref
+            })
+            .map(|update| update.filled)
+            .unwrap_or_default();
+        Some(Update::new(run, filled))
+    }
+
+    /// What `updates` (key and head, oldest first) fold to onto `checkpoint`, over
+    /// `commits`: from the fold the cache holds when it was of this checkpoint and of the
+    /// first of these updates, folding only the ones after it, else from the checkpoint. Every
+    /// update is held whole before any is folded, and the fold is stored once it is done; a
+    /// compact file reads back every figure as it was written, so a stored fold folds on as
+    /// one held does. An update whose filled runs cannot be folded is folded without them, and
+    /// one whose own run cannot be, not at all. A checkpoint that does not read is given as it
+    /// stands, to be read as before.
+    fn folded(
+        &self,
+        checkpoint: Option<(String, Framed)>,
+        updates: &[(String, String)],
+        commits: &StoredCommits,
+    ) -> Result<Result<Option<HistoryPack>, Vec<u8>>, HistoryError> {
+        let fold_key = self.key(KeyKind::Fold, &self.unit.base_ref);
+        let checkpoint_key = checkpoint.as_ref().map(|(key, _)| key.clone());
+        let keys: Vec<String> = updates.iter().map(|(key, _)| key.clone()).collect();
+        let stored = self.cache().get(&fold_key)?;
+        let held = stored
+            .as_deref()
+            .and_then(read_fold)
+            .filter(|(header, _)| {
+                header.checkpoint == checkpoint_key && keys.starts_with(&header.updates)
+            })
+            .and_then(|(header, bytes)| {
+                let pack = serde_json::from_slice::<HistoryPack>(bytes).ok()?;
+                Some((header.updates.len(), pack))
+            });
+        let (done, mut pack) = match held {
+            Some((done, pack)) => (done, Some(pack)),
+            None => match checkpoint {
+                Some((key, framed)) => {
+                    let bundle = match framed.bundle() {
+                        Some(bundle) => bundle,
+                        None => self.entry(&key)?,
+                    };
+                    let bundle = self.whole(&key, bundle)?;
+                    let bytes = bundle.file(PACK_FILE).unwrap_or_default();
+                    match serde_json::from_slice::<HistoryPack>(bytes) {
+                        Ok(pack) => (0, Some(pack)),
+                        Err(_) => return Ok(Err(bytes.to_vec())),
+                    }
+                }
+                None => (0, None),
+            },
+        };
+        if done == updates.len() {
+            return Ok(Ok(pack));
+        }
+        let mut bundles = Vec::with_capacity(updates.len() - done);
+        for (key, _) in &updates[done..] {
+            bundles.push(self.update_entry(key)?);
+        }
+        let oldest_first: Vec<Commit> = commits
+            .commits
+            .iter()
+            .rev()
+            .map(CommitDoc::commit)
+            .collect();
+        for ((key, head_sha), bundle) in updates[done..].iter().zip(&bundles) {
+            let Some(update) = self.update_of(key, head_sha, bundle) else {
+                continue;
+            };
+            let alone = Update::new(update.run.clone(), Vec::new());
+            let folded = fold(pack.as_ref(), std::slice::from_ref(&update), &oldest_first)
+                .or_else(|_| fold(pack.as_ref(), std::slice::from_ref(&alone), &oldest_first));
+            if let Ok(folded) = folded {
+                pack = Some(folded.packed.history);
+            }
+        }
+        if let Some(pack) = &pack {
+            let bytes =
+                serde_json::to_vec(pack).map_err(|error| HistoryError::new(error.to_string()))?;
+            self.cache()
+                .put(&fold_key, &fold_bytes(checkpoint_key, keys, &bytes)?)?;
+        }
+        Ok(Ok(pack))
     }
 
     /// Whether `bundle`'s compact history, when it holds one, names this unit's branch.
@@ -1403,6 +1839,7 @@ impl Reader<'_> {
                 made_at: Some(Utc::now()),
                 through,
                 commits,
+                sought: held.sought,
             };
             let bytes = serde_json::to_vec(&stored)
                 .map_err(|error| HistoryError::new(error.to_string()))?;
@@ -1460,14 +1897,78 @@ impl Reader<'_> {
         match &self.unit.measurements {
             Measurements::Ci { history, artifact } => {
                 let listing = self.listing(history)?.unwrap_or_default();
+                let results = self.listing(artifact)?;
                 if base_entries(&listing, &self.unit.base_ref).next().is_some() {
-                    return Ok(Sources::Packs(self.packs(&listing)?));
+                    let mut packs = self.packs(&listing)?;
+                    // A results listing never looked at, as by an earlier release's look,
+                    // holds no update: the checkpoint alone is read, as that release read it.
+                    let (Some(results), false) = (results, packs.is_empty()) else {
+                        return Ok(Sources::Packs(
+                            packs
+                                .into_iter()
+                                .map(|(key, framed, _)| (key, framed))
+                                .collect(),
+                        ));
+                    };
+                    let commits = self.commits()?.unwrap_or_default();
+                    let updates = match self.following(Some(&packs[0].2), &results, &commits) {
+                        Following::Unavailable(why) => return Ok(Sources::Unavailable(why)),
+                        Following::Fold(updates) => keyed(&updates),
+                    };
+                    if updates.is_empty() {
+                        return Ok(Sources::Packs(
+                            packs
+                                .into_iter()
+                                .map(|(key, framed, _)| (key, framed))
+                                .collect(),
+                        ));
+                    }
+                    let (key, framed, _) = packs.remove(0);
+                    return Ok(Sources::Folded {
+                        checkpoint: Some((key, framed)),
+                        others: packs
+                            .into_iter()
+                            .map(|(key, framed, _)| (key, framed))
+                            .collect(),
+                        updates,
+                        commits,
+                    });
                 }
-                let results = self.listing(artifact)?.unwrap_or_default();
-                let Some(entry) = self.newest_base_run(&results) else {
+                let Some(results) = results else {
                     return Ok(Sources::Nothing);
                 };
+                let Some(entry) = self.newest_base_run(&results) else {
+                    // A whole listing with no base push is a history begun and empty.
+                    return Ok(if results.complete.is_whole() {
+                        Sources::Nothing
+                    } else {
+                        Sources::Unavailable(Unavailable::ListingIncomplete(
+                            ListingIncomplete::new(None),
+                        ))
+                    });
+                };
+                if !results.complete.is_whole() && !self.holds(&entry.key) {
+                    return Ok(Sources::Unavailable(Unavailable::ListingIncomplete(
+                        ListingIncomplete::new(None),
+                    )));
+                }
                 let bundle = self.whole(&entry.key, self.entry(&entry.key)?)?;
+                if bundle.file(ROLLING_FILE).is_none() {
+                    let commits = self.commits()?.unwrap_or_default();
+                    let updates = match self.following(None, &results, &commits) {
+                        Following::Unavailable(why) => return Ok(Sources::Unavailable(why)),
+                        Following::Fold(updates) => keyed(&updates),
+                    };
+                    if updates.is_empty() {
+                        return Ok(Sources::Nothing);
+                    }
+                    return Ok(Sources::Folded {
+                        checkpoint: None,
+                        others: Vec::new(),
+                        updates,
+                        commits,
+                    });
+                }
                 let shas = Self::runs_of(&entry.key, &bundle).into_iter().collect();
                 let commits = self.commits_covering(&shas, None, Utc::now())?;
                 Ok(Sources::Limited {
@@ -1502,7 +2003,18 @@ impl Reader<'_> {
                 .map(|(name, bytes)| format!("file {name} {}", sha256_hex(bytes)))
                 .chain(std::iter::once(commits_mark(commits)))
                 .collect(),
-            Sources::Nothing => Vec::new(),
+            Sources::Folded {
+                checkpoint,
+                others,
+                updates,
+                ..
+            } => checkpoint
+                .iter()
+                .chain(others)
+                .map(|(key, _)| format!("entry {key}"))
+                .chain(updates.iter().map(|(key, _)| format!("update {key}")))
+                .collect(),
+            Sources::FoldedPack { .. } | Sources::Unavailable(_) | Sources::Nothing => Vec::new(),
         };
         Ok((
             sources,
@@ -1516,6 +2028,9 @@ impl Reader<'_> {
     /// written again in this one, and one that is not current is rebuilt and stored.
     fn held_opened(&self) -> Result<Held, HistoryError> {
         let (sources, built_from, derived_key) = self.derived_sources()?;
+        if let Sources::Unavailable(why) = sources {
+            return Ok(self.unavailable(why));
+        }
         match self
             .open_value(&derived_key)?
             .and_then(|value| Held::open(value, &self.unit.base_ref, &built_from))
@@ -1532,6 +2047,9 @@ impl Reader<'_> {
     /// What is held now, as [`Reader::held_opened`] gives it but read whole.
     fn held_now(&self) -> Result<Held, HistoryError> {
         let (sources, built_from, derived_key) = self.derived_sources()?;
+        if let Sources::Unavailable(why) = sources {
+            return Ok(self.unavailable(why));
+        }
         let opened = self
             .open_value(&derived_key)?
             .and_then(|value| Held::open(value, &self.unit.base_ref, &built_from));
@@ -1552,7 +2070,16 @@ impl Reader<'_> {
     /// stored.
     fn held_rebuilt(&self) -> Result<Held, HistoryError> {
         let (sources, built_from, derived_key) = self.derived_sources()?;
+        if let Sources::Unavailable(why) = sources {
+            return Ok(self.unavailable(why));
+        }
         self.rebuild(sources, &built_from, &derived_key)
+    }
+
+    /// This unit's history, unavailable for `why`: it holds nothing, and no derived file is
+    /// written of it.
+    fn unavailable(&self, why: Unavailable) -> Held {
+        Held::unavailable(&self.unit.repository, &self.unit.base_ref, why)
     }
 
     /// What `sources` hold, built and stored as the derived file under `derived_key`.
@@ -1576,6 +2103,40 @@ impl Reader<'_> {
                     })
                     .collect::<Result<_, HistoryError>>()?,
             ),
+            Sources::Folded {
+                checkpoint,
+                others,
+                updates,
+                commits,
+            } => {
+                let named = updates
+                    .last()
+                    .map(|(key, _)| key.clone())
+                    .unwrap_or_default();
+                let folded = self.folded(checkpoint, &updates, &commits)?;
+                let mut held = Vec::with_capacity(others.len());
+                for (key, framed) in others {
+                    let bundle = match framed.bundle() {
+                        Some(bundle) => bundle,
+                        None => self.entry(&key)?,
+                    };
+                    held.push((key.clone(), Framed::Held(self.whole(&key, bundle)?)));
+                }
+                match folded {
+                    Ok(pack) => Sources::FoldedPack {
+                        name: named,
+                        pack,
+                        others: held,
+                    },
+                    Err(bytes) => {
+                        let mut bundle = Bundle::default();
+                        bundle.push(PACK_FILE, bytes);
+                        let mut packs = vec![(named, Framed::Held(bundle))];
+                        packs.extend(held);
+                        Sources::Packs(packs)
+                    }
+                }
+            }
             other => other,
         };
         let held = self.build(sources);
@@ -1641,7 +2202,35 @@ impl Reader<'_> {
                     commits.commits.iter().map(CommitDoc::commit).collect(),
                 )
             }
-            Sources::Nothing => self.nothing(),
+            Sources::FoldedPack { name, pack, others } => {
+                let mut others: Vec<(String, Bundle)> = others
+                    .into_iter()
+                    .filter_map(|(key, framed)| Some((key, framed.bundle()?)))
+                    .collect();
+                others.retain(|(_, bundle)| self.names_own_branch(bundle));
+                let base = pack.as_ref().map(|pack| {
+                    let mut commits: Vec<Commit> = pack.earlier();
+                    commits.extend(pack.commits());
+                    commits.reverse();
+                    (
+                        pack.repository().to_owned(),
+                        pack.base_ref().to_owned(),
+                        commits,
+                    )
+                });
+                if let Some(pack) = pack {
+                    saved.add_pack(format!("{name}/{PACK_FILE}"), pack);
+                }
+                for (key, bundle) in &others {
+                    if let Some(bytes) = bundle.file(PACK_FILE) {
+                        saved.read(format!("{key}/{PACK_FILE}"), bytes);
+                    }
+                }
+                base.unwrap_or_else(|| self.nothing())
+            }
+            // `rebuild` folds a `Folded` into a `FoldedPack` before building, and an
+            // unavailable history is never built.
+            Sources::Folded { .. } | Sources::Unavailable(_) | Sources::Nothing => self.nothing(),
         };
         Held::from_runs(Base::new(repository, base_ref, commits), &saved)
     }
@@ -1749,6 +2338,13 @@ impl Reader<'_> {
             result
         })
     }
+}
+
+fn keyed(updates: &[&ListedEntry]) -> Vec<(String, String)> {
+    updates
+        .iter()
+        .map(|entry| (entry.key.clone(), entry.head_sha.clone()))
+        .collect()
 }
 
 /// The entries saved by runs of `base_ref`, newest key first.

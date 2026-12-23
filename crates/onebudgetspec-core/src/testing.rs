@@ -1154,3 +1154,19 @@ pub fn derived_view(bytes: &[u8]) -> Option<serde_json::Value> {
 pub fn derived_from_view(view: &serde_json::Value) -> Option<Vec<u8>> {
     crate::history::derived_from_view(view)
 }
+
+/// [`history::fold`](crate::history::fold), each push's file shrunk toward `limit` bytes as
+/// [`pack_append_shrinking_toward`](crate::history::pack_append_shrinking_toward) shrinks it:
+/// what folding gives where every push wrote toward that limit, for tests that cannot write
+/// files of [`PACK_LIMIT_BYTES`](crate::history::PACK_LIMIT_BYTES).
+///
+/// # Errors
+/// As [`history::fold`](crate::history::fold).
+pub fn fold_shrinking_toward(
+    checkpoint: Option<&crate::history::HistoryPack>,
+    updates: &[crate::history::Update],
+    commits: &[Commit],
+    limit: usize,
+) -> Result<crate::history::Folded, PackError> {
+    crate::history::checkpoint::fold_shrinking_toward(checkpoint, updates, commits, limit)
+}

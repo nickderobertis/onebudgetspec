@@ -20,6 +20,8 @@ jsonschema.workspace = true
 onebudgetspec-core = { workspace = true, features = ["testing"] }
 regex.workspace = true
 serde-saphyr.workspace = true
+# The cache journeys seal a fold they write as the store seals it.
+sha2.workspace = true
 
 # The peak memory of a waited process, as each platform reports it (`src/peak.rs`).
 [target.'cfg(unix)'.dependencies]

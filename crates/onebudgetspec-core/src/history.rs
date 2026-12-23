@@ -132,6 +132,7 @@
 pub mod cache;
 mod carried;
 mod change;
+pub(crate) mod checkpoint;
 mod derived;
 mod documents;
 mod folder;
@@ -147,13 +148,18 @@ mod store;
 pub use carried::EarlierLeftOut;
 pub use change::{ChangeQuery, ChangeState, HistoryChange, RemovedBudget, change};
 pub(crate) use change::{Judgement, judge_change};
+pub(crate) use checkpoint::Unavailable;
+pub use checkpoint::{
+    Folded, HistoryUpdate, ListingIncomplete, PastFoldLimit, UPDATE_FILE, UPDATE_SCHEMA_VERSION,
+    Update, fold, updates_after,
+};
 pub use derived::{Held, HeldBudget, Measurement, NewestRun};
 #[cfg(any(test, feature = "testing"))]
 pub(crate) use derived::{derived_from_view, derived_in_layout_before, derived_view};
 pub use documents::{
     BudgetLeftOut, BudgetLimit, BudgetPoint, BudgetStep, BudgetStretch, ExportedChange,
-    HistoryBudget, HistoryIndex, HistoryList, HistoryShifts, HistoryTree, IndexChange,
-    IndexRemoved, IndexRow, ListedUnit, Shift, ShiftsUnit, TreeChild, TreeKind,
+    HistoryBudget, HistoryIndex, HistoryList, HistoryShifts, HistoryTree, HistoryUnavailable,
+    IndexChange, IndexRemoved, IndexRow, ListedUnit, Shift, ShiftsUnit, TreeChild, TreeKind,
 };
 pub use folder::{
     LOAD_FROM_ENV, LOAD_POLL, LoadLimit, QUIET_WAIT_DEFAULT, Quiet, folder_run, one_minute_load,
@@ -168,8 +174,8 @@ pub use query::{
     QueryError, Reader, ShiftsQuery, Sort, TreeQuery, budget, export, list, shifts, tree,
 };
 pub use setup::{
-    CacheChoice, DEFAULT_BASE_REF, DEFAULT_HISTORY_ARTIFACT, DEFAULT_RESULTS_ARTIFACT,
-    HistorySetup, Measurements, Unit,
+    CacheChoice, CheckpointSetup, DEFAULT_BASE_REF, DEFAULT_CHECKPOINT_EVERY, DEFAULT_FOLD_LIMIT,
+    DEFAULT_HISTORY_ARTIFACT, DEFAULT_RESULTS_ARTIFACT, HistorySetup, Measurements, Unit,
 };
 pub use store::{
     HistoryError, KEY_LAYOUT, RENEW_EVERY, ROLLING_FILE, RUN_FILE, Refreshed, Store, change_result,
@@ -1338,7 +1344,7 @@ pub(in crate::history) fn window<'a>(
         // Folding also refuses what a compact history cannot hold, such as a time more than
         // 292 years from its run's completion; then that is said, and the older runs go
         // uncarried.
-        match pack::fold(pack.as_deref(), &runs, &oldest_first) {
+        match pack::fold_unbounded(pack.as_deref(), &runs, &oldest_first) {
             Ok(folded) => pack = Some(Cow::Owned(folded)),
             Err(error) => rejected.push(Rejected {
                 name: format!("the saved runs older than the newest {most}"),

@@ -2728,3 +2728,251 @@ fn a_carried_step_whose_line_passes_the_largest_finite_number_is_saved_without_i
         other.newest().map(|stretch| &stretch.baseline)
     );
 }
+
+/// One base push of a history written a file per push: the runs it filled in for earlier
+/// commits whose own push saved none, and its own run.
+fn pushes(generated: &Generated, every: usize) -> Vec<onebudgetspec_core::history::Update> {
+    // Every `every`th run's own push saved nothing, and the next push filled it in.
+    let mut pushes = Vec::new();
+    let mut waiting = Vec::new();
+    for (at, run) in generated.runs.iter().enumerate() {
+        if at % every == every - 1 && at + 1 < generated.runs.len() {
+            waiting.push(run.clone());
+            continue;
+        }
+        pushes.push(onebudgetspec_core::history::Update::new(
+            run.clone(),
+            std::mem::take(&mut waiting),
+        ));
+    }
+    pushes
+}
+
+/// Each file a push saved writing one per push, shrunk toward `limit`: the push's filled runs
+/// and then its own, over the branch's commits up to its head, onto the file before.
+fn per_push(
+    generated: &Generated,
+    pushes: &[onebudgetspec_core::history::Update],
+    limit: usize,
+) -> Vec<onebudgetspec_core::history::Packed> {
+    let commits = oldest_first(generated);
+    let mut files: Vec<onebudgetspec_core::history::Packed> = Vec::new();
+    for push in pushes {
+        let at = commits
+            .iter()
+            .position(|commit| commit.sha == push.run.run.head_sha)
+            .unwrap();
+        let mut runs = push.filled.clone();
+        runs.push(push.run.clone());
+        let previous = files.last().map(|packed| &packed.history);
+        files.push(pack_append_shrinking_toward(previous, &runs, &commits[..=at], limit).unwrap());
+    }
+    files
+}
+
+/// `fold` over the file saved at push `checkpoint` (none before the first) and the pushes after
+/// it up to `newest`, filled runs included, against the file per-push writing saved there.
+fn assert_folds_to_per_push(
+    generated: &Generated,
+    pushes: &[onebudgetspec_core::history::Update],
+    files: &[onebudgetspec_core::history::Packed],
+    checkpoint: Option<usize>,
+    newest: usize,
+    limit: usize,
+) {
+    let commits = oldest_first(generated);
+    let from = checkpoint.map_or(0, |at| at + 1);
+    // The checkpoint as it is saved and read again, as a reader holds it.
+    let held = checkpoint.map(|at| reread(&files[at].history));
+    let folded = if limit == PACK_LIMIT_BYTES {
+        onebudgetspec_core::history::fold(held.as_ref(), &pushes[from..=newest], &commits)
+    } else {
+        onebudgetspec_core::testing::fold_shrinking_toward(
+            held.as_ref(),
+            &pushes[from..=newest],
+            &commits,
+            limit,
+        )
+    }
+    .unwrap();
+    assert_eq!(folded.folded, newest + 1 - from);
+    assert_eq!(
+        serde_json::to_vec(&folded.packed.history).unwrap(),
+        serde_json::to_vec(&files[newest].history).unwrap(),
+        "from {checkpoint:?} to {newest}"
+    );
+    assert_eq!(folded.packed.notes, files[newest].notes);
+}
+
+#[test]
+fn folding_the_updates_after_any_checkpoint_gives_the_file_per_push_writing_saved_at_the_newest() {
+    let (generated, _) = every_member();
+    assert!(generated.runs.len() > 2 * PACK_RUNS);
+    let pushes = pushes(&generated, 37);
+    assert!(pushes.iter().any(|push| !push.filled.is_empty()));
+    let files = per_push(&generated, &pushes, PACK_LIMIT_BYTES);
+    let last = pushes.len() - 1;
+    // The newest file carries earlier history, saved steps, samples, links and limit changes.
+    let text = serde_json::to_string(&files[last].history).unwrap();
+    for member in ["\"samples\"", "\"link\"", "\"loosest\"", "\"left_out\""] {
+        assert!(text.contains(member), "{member}");
+    }
+    assert!(
+        files[last]
+            .history
+            .carried("budgets.yaml", "stairs")
+            .unwrap()
+            .steps
+            > 0
+    );
+    // From no checkpoint, and from checkpoints before, at and past the newest 200 runs held,
+    // to a push just after each and to the newest.
+    for (checkpoint, newest) in [
+        (None, 3),
+        (Some(150), 151),
+        (Some(PACK_RUNS + 10), last),
+        (Some(last - 25), last - 24),
+        (Some(last - 25), last),
+    ] {
+        assert_folds_to_per_push(
+            &generated,
+            &pushes,
+            &files,
+            checkpoint,
+            newest,
+            PACK_LIMIT_BYTES,
+        );
+    }
+    // A checkpoint saved at the newest push folds nothing and is that file.
+    let held = reread(&files[last].history);
+    let folded =
+        onebudgetspec_core::history::fold(Some(&held), &[], &oldest_first(&generated)).unwrap();
+    assert_eq!(folded.folded, 0);
+    assert_eq!(folded.packed.history, files[last].history);
+}
+
+#[test]
+fn folding_matches_per_push_writing_where_every_file_was_shrunk_toward_its_limit() {
+    let generated = stage_history();
+    let pushes = pushes(&generated, 11);
+    let whole = per_push(&generated, &pushes, PACK_LIMIT_BYTES);
+    let limit = size_of(&whole.last().unwrap().history) / 3;
+    let files = per_push(&generated, &pushes, limit);
+    let last = pushes.len() - 1;
+    assert!(files[last].history.dropped().is_some());
+    assert!(!files[last].notes.is_empty());
+    for checkpoint in [None, Some(40), Some(last - 9)] {
+        assert_folds_to_per_push(&generated, &pushes, &files, checkpoint, last, limit);
+    }
+}
+
+#[test]
+fn updates_after_a_checkpoint_are_its_branch_s_newer_commits_newest_entry_each_in_commit_order() {
+    use onebudgetspec_core::history::provider::ListedEntry;
+    let generated = thirty();
+    let commits = oldest_first(&generated);
+    let checkpoint = pack_append(None, &generated.runs[..10], &commits[..10])
+        .unwrap()
+        .history;
+    let at = |index: usize| commits[index].committed_at + chrono::Duration::minutes(30);
+    let entry = |key: &str, branch: &str, index: usize, minutes: i64| {
+        ListedEntry::new(
+            key,
+            branch,
+            commits[index].sha.clone(),
+            at(index) + chrono::Duration::minutes(minutes),
+        )
+    };
+    // Listed in key order, not by when each was saved: older than the checkpoint, of another
+    // branch, a commit pushed twice, and one no commit of the branch names.
+    let mut stray = entry("z-stray", "main", 12, 0);
+    stray.head_sha = "f".repeat(40);
+    let entries = vec![
+        entry("a-old", "main", 5, 0),
+        entry("b-14", "main", 14, 0),
+        entry("c-feature", "feature/x", 13, 0),
+        entry("d-12-first", "main", 12, 0),
+        entry("e-12-again", "main", 12, 9),
+        entry("f-10", "main", 9, 0),
+        entry("g-11", "main", 11, 0),
+        stray,
+    ];
+    let chosen: Vec<String> =
+        onebudgetspec_core::history::updates_after(&checkpoint, &entries, &commits)
+            .into_iter()
+            .map(|entry| entry.key)
+            .collect();
+    assert_eq!(chosen, ["g-11", "e-12-again", "b-14"]);
+    // A checkpoint whose newest commit the branch does not list is older than every commit.
+    let none = onebudgetspec_core::history::updates_after(&checkpoint, &entries, &commits[10..]);
+    assert_eq!(
+        none.iter()
+            .map(|entry| entry.key.as_str())
+            .collect::<Vec<_>>(),
+        ["g-11", "e-12-again", "b-14"]
+    );
+    let all = onebudgetspec_core::history::updates_after(&checkpoint, &entries, &commits[..9]);
+    assert_eq!(
+        all.iter()
+            .map(|entry| entry.key.as_str())
+            .collect::<Vec<_>>(),
+        ["a-old"]
+    );
+}
+
+#[test]
+fn a_fold_is_refused_whole_for_an_update_off_the_branch_or_with_nothing_to_fold() {
+    use onebudgetspec_core::history::{Update, fold};
+    let generated = thirty();
+    let commits = oldest_first(&generated);
+    let checkpoint = pack_append(None, &generated.runs[..10], &commits[..10])
+        .unwrap()
+        .history;
+    let mut off = generated.runs[12].clone();
+    off.run.head_sha = "f".repeat(40);
+    let updates = [
+        Update::new(generated.runs[11].clone(), Vec::new()),
+        Update::new(off, Vec::new()),
+    ];
+    let error = fold(Some(&checkpoint), &updates, &commits).unwrap_err();
+    assert!(error.reason.contains(&"f".repeat(40)), "{error}");
+    let error = fold(None, &[], &commits).unwrap_err();
+    assert!(
+        error.reason.contains("no checkpoint and no update"),
+        "{error}"
+    );
+    // A filled run of another repository refuses the fold as `pack_append` refuses it.
+    let mut other = generated.runs[11].clone();
+    other.run.repository = "elsewhere/repo".into();
+    let error = fold(
+        Some(&checkpoint),
+        &[Update::new(generated.runs[12].clone(), vec![other])],
+        &commits,
+    )
+    .unwrap_err();
+    assert!(!error.reason.is_empty());
+}
+
+#[test]
+fn a_history_update_round_trips_and_matches_its_schema_root() {
+    use onebudgetspec_core::history::{HistoryUpdate, UPDATE_FILE};
+    assert_eq!(UPDATE_FILE, "history-update.json");
+    let generated = thirty();
+    let update = HistoryUpdate::new(
+        UNIT,
+        "main",
+        generated.runs[5].run.head_sha.clone(),
+        vec![generated.runs[3].clone(), generated.runs[4].clone()],
+    );
+    assert_eq!(update.schema_version, 1);
+    let written = serde_json::to_value(&update).unwrap();
+    let bundle = onebudgetspec_core::schema_bundle();
+    let validator = jsonschema::validator_for(&bundle["roots"]["history-update"]).unwrap();
+    let errors: Vec<String> = validator
+        .iter_errors(&written)
+        .map(|e| e.to_string())
+        .collect();
+    assert!(errors.is_empty(), "{errors:?}");
+    let read: HistoryUpdate = serde_json::from_value(written).unwrap();
+    assert_eq!(read, update);
+}

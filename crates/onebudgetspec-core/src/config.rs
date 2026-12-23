@@ -10,7 +10,10 @@
 //!
 //! Beside `analysis`, the keys `repositories`, `provider` and `cache` say where history comes
 //! from ([`crate::history::HistorySetup`]); each is replaced whole by the highest layer that
-//! states it, and none is kept with a saved run.
+//! states it, and none is kept with a saved run. The `checkpoints` section's `every` and
+//! `fold_limit` say how a base branch's history is written and read as checkpoints; each is
+//! read as an `analysis` key is, is never kept with a saved run, and a `fold_limit` below
+//! `every` is refused.
 //!
 //! Mappings merge key by key; a list or single value is replaced whole. A flag's or
 //! variable's value is read as YAML. `--config FILE`, else `ONEBUDGETSPEC_CONFIG`, names one
@@ -24,7 +27,9 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::history::{self, HistorySetup, setup};
+use std::num::NonZeroU32;
+
+use crate::history::{self, CheckpointSetup, HistorySetup, setup};
 use crate::measured::SavedAnalysis;
 use crate::model::SCHEMA_VERSION;
 
@@ -337,6 +342,111 @@ impl Analysis {
     }
 }
 
+// llmlint: ignore-block[invalid_states_unrepresentable] `{every, fold_limit}`, each `{value, layer, name?}`, is the `config-show` wire shape both SDKs generate their models from, and `Configuration` exposes each key as a `CountSetting` as every other section does; `resolve` and the deserializer below refuse a 0 and a `fold_limit` below `every`, naming key and layer, and what readers act on is `values()`, a `CheckpointSetup` that cannot hold either.
+/// The `checkpoints` section, resolved: how a base branch's history is written and read as
+/// checkpoints and the updates after them. Read back only with each value at least 1 and
+/// `fold_limit` not below `every`.
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(extend("dependentSchemas" = {
+    "every": {"type": "object", "properties": {"every": {"type": "object", "properties": {"value": {"type": "integer", "minimum": 1, "maximum": 4_294_967_295_u32}}}}},
+    "fold_limit": {"type": "object", "properties": {"fold_limit": {"type": "object", "properties": {"value": {"type": "integer", "minimum": 1, "maximum": 4_294_967_295_u32}}}}}
+}))]
+pub struct Checkpoints {
+    /// How many base pushes apart a checkpoint is written; at least 1. Only the action
+    /// reads it.
+    pub every: CountSetting,
+    /// The most updates after the newest checkpoint a reader folds; at least 1, and never
+    /// below `every`.
+    pub fold_limit: CountSetting,
+}
+// llmlint: ignore-end[invalid_states_unrepresentable]
+
+/// A resolved `checkpoints` section as written, before its values are held to their ranges.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CheckpointsDocument {
+    every: CountSetting,
+    fold_limit: CountSetting,
+}
+
+impl<'de> Deserialize<'de> for Checkpoints {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let document = CheckpointsDocument::deserialize(deserializer)?;
+        let checkpoints = Self {
+            every: document.every,
+            fold_limit: document.fold_limit,
+        };
+        for key in CheckpointKey::ALL {
+            if let Some(reason) =
+                out_of_range(Kind::AtLeastOne, f64::from(checkpoints.get(key).value))
+            {
+                return Err(serde::de::Error::custom(format!(
+                    "{CHECKPOINTS}.{} {reason}",
+                    key.name()
+                )));
+            }
+        }
+        if checkpoints.fold_limit.value < checkpoints.every.value {
+            return Err(serde::de::Error::custom(format!(
+                "{CHECKPOINTS}.fold_limit {} is below {CHECKPOINTS}.every {}",
+                checkpoints.fold_limit.value, checkpoints.every.value
+            )));
+        }
+        Ok(checkpoints)
+    }
+}
+
+impl Default for Checkpoints {
+    /// Every default, as resolving with no layer stating anything gives.
+    fn default() -> Self {
+        let count = |value| CountSetting {
+            value,
+            layer: Layer::Default,
+            name: None,
+        };
+        Self {
+            every: count(history::DEFAULT_CHECKPOINT_EVERY),
+            fold_limit: count(history::DEFAULT_FOLD_LIMIT),
+        }
+    }
+}
+
+impl Checkpoints {
+    /// The values alone; the defaults where a caller changed them out of their ranges.
+    #[must_use]
+    pub fn values(&self) -> CheckpointSetup {
+        NonZeroU32::new(self.every.value)
+            .zip(NonZeroU32::new(self.fold_limit.value))
+            .and_then(|(every, fold_limit)| CheckpointSetup::new(every, fold_limit))
+            .unwrap_or_default()
+    }
+
+    fn get(&self, key: CheckpointKey) -> &CountSetting {
+        match key {
+            CheckpointKey::Every => &self.every,
+            CheckpointKey::FoldLimit => &self.fold_limit,
+        }
+    }
+
+    /// Each key's line, as `config show` prints it.
+    fn lines(&self) -> Vec<String> {
+        CheckpointKey::ALL
+            .into_iter()
+            .map(|key| {
+                let setting = self.get(key);
+                line(
+                    &format!("{CHECKPOINTS}.{}", key.name()),
+                    &setting.value.to_string(),
+                    setting.layer,
+                    setting.name.as_ref(),
+                )
+            })
+            .collect()
+    }
+}
+
 /// Every setting in force, as `config show` prints it.
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
@@ -348,6 +458,9 @@ pub struct Configuration {
     pub schema_version: u32,
     /// The numbers history is judged by.
     pub analysis: Analysis,
+    /// How a base branch's history is written and read as checkpoints.
+    #[serde(default)]
+    pub checkpoints: Checkpoints,
     /// The repositories whose history is read; empty for the repository of the working
     /// directory alone.
     #[serde(default = "SourceSetting::default_repositories")]
@@ -410,6 +523,8 @@ struct ConfigurationDocument {
     schema_version: u32,
     analysis: Analysis,
     // A document an earlier release wrote shows none of these: each is then its default.
+    #[serde(default)]
+    checkpoints: Checkpoints,
     #[serde(default = "SourceSetting::default_repositories")]
     repositories: SourceSetting,
     #[serde(default = "SourceSetting::default_provider")]
@@ -448,14 +563,17 @@ impl<'de> Deserialize<'de> for Configuration {
         let [repositories, provider, cache]: [SourceSetting; 3] = shown
             .try_into()
             .map_err(|_| serde::de::Error::custom("three history settings"))?;
+        let mut history = setup::setup(stated);
+        history.checkpoints = document.checkpoints.values();
         Ok(Self {
             schema_version: document.schema_version,
             analysis: document.analysis,
+            checkpoints: document.checkpoints,
             repositories,
             provider,
             cache,
             saved: SavedAnalysis::default(),
-            history: setup::setup(stated),
+            history,
         })
     }
 }
@@ -483,7 +601,8 @@ impl Configuration {
         (!self.saved.is_empty()).then(|| self.saved.clone())
     }
 
-    /// Where history comes from: the `repositories`, `provider` and `cache` keys.
+    /// Where history comes from: the `repositories`, `provider` and `cache` keys, and the
+    /// `checkpoints` section's values.
     #[must_use]
     pub fn history(&self) -> &HistorySetup {
         &self.history
@@ -503,6 +622,7 @@ impl Configuration {
         self.analysis
             .lines()
             .into_iter()
+            .chain(self.checkpoints.lines())
             .chain(sources)
             .map(|line| line + "\n")
             .collect()
@@ -683,10 +803,36 @@ enum Kind {
     Probability,
     /// A whole number of at least 2.
     Count,
+    /// A whole number of at least 1.
+    AtLeastOne,
 }
 
 /// The section every key below lives in.
 const SECTION: &str = "analysis";
+/// The section of how history is written and read as checkpoints.
+const CHECKPOINTS: &str = "checkpoints";
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CheckpointKey {
+    Every,
+    FoldLimit,
+}
+
+impl CheckpointKey {
+    /// Every key, in the order `config show` prints them.
+    const ALL: [Self; 2] = [Self::Every, Self::FoldLimit];
+
+    fn named(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|key| key.name() == name)
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Every => "every",
+            Self::FoldLimit => "fold_limit",
+        }
+    }
+}
 
 /// A key of the section.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -737,6 +883,9 @@ fn out_of_range(kind: Kind, value: f64) -> Option<String> {
     match kind {
         Kind::Count => {
             (value < 2.0).then(|| format!("{value} is under 2; a count must be at least 2"))
+        }
+        Kind::AtLeastOne => {
+            (value < 1.0).then(|| format!("{value} is under 1; a count must be at least 1"))
         }
         Kind::Positive => {
             (!(value.is_finite() && value > 0.0)).then(|| format!("{value} is not above 0"))
@@ -865,6 +1014,7 @@ fn resolve_layers(sources: &Sources, reading: Reading<'_>) -> Result<Configurati
         },
     };
     let defaults = history::AnalysisSettings::default();
+    let checkpoints = checkpoints_of(&stated)?;
     // Each history key as the layer that stated it gives it, else its default.
     let shown = |index: usize| {
         let key = setup::KEYS[index];
@@ -893,8 +1043,55 @@ fn resolve_layers(sources: &Sources, reading: Reading<'_>) -> Result<Configurati
         provider: shown(1),
         cache: shown(2),
         saved,
-        history: setup::setup(stated.sources.into_iter().map(|(value, _)| value)),
+        history: {
+            let mut history = setup::setup(stated.sources.into_iter().map(|(value, _)| value));
+            history.checkpoints = checkpoints.values();
+            history
+        },
+        checkpoints,
     })
+}
+
+/// The `checkpoints` section the layers state, each key not stated at its default.
+///
+/// # Errors
+///
+/// [`ConfigError`] when `fold_limit` is below `every`, naming both keys and what stated each.
+fn checkpoints_of(stated: &StatedKeys) -> Result<Checkpoints, ConfigError> {
+    let mut checkpoints = Checkpoints::default();
+    let mut stated_by = [None, None];
+    for (key, value, origin) in &stated.checkpoints {
+        let setting = CountSetting {
+            value: *value,
+            layer: origin.layer,
+            name: Some(origin.name.clone()),
+        };
+        match key {
+            CheckpointKey::Every => {
+                checkpoints.every = setting;
+                stated_by[0] = Some(origin.stated_by.clone());
+            }
+            CheckpointKey::FoldLimit => {
+                checkpoints.fold_limit = setting;
+                stated_by[1] = Some(origin.stated_by.clone());
+            }
+        }
+    }
+    if checkpoints.fold_limit.value < checkpoints.every.value {
+        let [every_by, fold_limit_by] =
+            stated_by.map(|by| by.unwrap_or_else(|| "the default".to_owned()));
+        return Err(ConfigError {
+            key: format!("{CHECKPOINTS}.fold_limit"),
+            stated_by: format!(
+                "{fold_limit_by} for {CHECKPOINTS}.fold_limit, and {every_by} for {CHECKPOINTS}.every"
+            ),
+            reason: format!(
+                "{} is below {CHECKPOINTS}.every, {}; a reader folds at least the updates a repository writing a checkpoint every {} base pushes leaves after one",
+                checkpoints.fold_limit.value, checkpoints.every.value, checkpoints.every.value
+            ),
+        });
+    }
+    Ok(checkpoints)
 }
 
 /// What the layers stated: each key, its checked value, and where it came from, the highest
@@ -902,8 +1099,31 @@ fn resolve_layers(sources: &Sources, reading: Reading<'_>) -> Result<Configurati
 #[derive(Default)]
 struct StatedKeys {
     analysis: Vec<(Key, Stated, Origin)>,
+    /// Each `checkpoints` key's count.
+    checkpoints: Vec<(CheckpointKey, u32, Origin)>,
     /// Each source key's value, which names its own key.
     sources: Vec<(setup::Stated, Origin)>,
+}
+
+impl StatedKeys {
+    /// What a lower layer, `lower`, states of the keys no saved run keeps (`checkpoints`,
+    /// `repositories`, `provider` and `cache`), each key not already stated.
+    fn add_unsaved(&mut self, lower: Self) {
+        for (key, value, origin) in lower.checkpoints {
+            if !self.checkpoints.iter().any(|(stated, _, _)| *stated == key) {
+                self.checkpoints.push((key, value, origin));
+            }
+        }
+        for (value, origin) in lower.sources {
+            if !self
+                .sources
+                .iter()
+                .any(|(stated, _)| stated.key() == value.key())
+            {
+                self.sources.push((value, origin));
+            }
+        }
+    }
 }
 
 fn stated_by_flags(sources: &Sources, stated: &mut StatedKeys) -> Result<(), ConfigError> {
@@ -1022,18 +1242,10 @@ fn stated_by_files(
         }
         let Some(analysis_layer) = analysis_layer else {
             own.analysis.clear();
-            for (value, origin) in own.sources {
-                if !stated
-                    .sources
-                    .iter()
-                    .any(|(stated, _)| stated.key() == value.key())
-                {
-                    stated.sources.push((value, origin));
-                }
-            }
+            stated.add_unsaved(own);
             continue;
         };
-        for (key, value, mut origin) in own.analysis {
+        for (key, value, mut origin) in std::mem::take(&mut own.analysis) {
             if analysis_layer == Layer::Project && layer == Layer::Project {
                 save(&mut saved, key, value);
             }
@@ -1042,15 +1254,7 @@ fn stated_by_files(
                 stated.analysis.push((key, value, origin));
             }
         }
-        for (value, origin) in own.sources {
-            if !stated
-                .sources
-                .iter()
-                .any(|(stated, _)| stated.key() == value.key())
-            {
-                stated.sources.push((value, origin));
-            }
-        }
+        stated.add_unsaved(own);
     }
 
     Ok(saved)
@@ -1205,7 +1409,11 @@ fn configuration_path(name: &str) -> Option<String> {
         .map(str::to_lowercase)
         .collect::<Vec<_>>()
         .join(".");
-    (rest.contains("__") || path == SECTION || setup::KEYS.contains(&path.as_str())).then_some(path)
+    (rest.contains("__")
+        || path == SECTION
+        || path == CHECKPOINTS
+        || setup::KEYS.contains(&path.as_str()))
+    .then_some(path)
 }
 
 fn segments(path: &str, origin: &Origin) -> Result<Vec<String>, ConfigError> {
@@ -1262,7 +1470,7 @@ fn collect(
                 .into_iter()
                 .try_for_each(|(key, inner)| collect(&nested(key), inner, origin, stated))
         }
-        [section] if section == SECTION => {
+        [section] if section == SECTION || section == CHECKPOINTS => {
             let Value::Object(fields) = value else {
                 return Err(refuse(format!(
                     "is {} rather than a mapping of its keys",
@@ -1283,6 +1491,22 @@ fn collect(
             }
             Ok(())
         }
+        [section, key] if section == CHECKPOINTS => {
+            let Some(key) = CheckpointKey::named(key) else {
+                return Err(unknown(&shown, origin));
+            };
+            let Stated::Count(count) = check(&value, Kind::AtLeastOne).map_err(refuse)? else {
+                return Err(refuse("is not a whole number".into()));
+            };
+            if !stated
+                .checkpoints
+                .iter()
+                .any(|(stated, _, _)| *stated == key)
+            {
+                stated.checkpoints.push((key, count, origin.clone()));
+            }
+            Ok(())
+        }
         [key] if setup::KEYS.contains(&key.as_str()) => {
             let checked = setup::check(key, value).map_err(refuse)?;
             if !stated.sources.iter().any(|(stated, _)| stated.key() == key) {
@@ -1298,6 +1522,11 @@ fn unknown(path: &str, origin: &Origin) -> ConfigError {
     let keys: Vec<String> = Key::ALL
         .iter()
         .map(|key| format!("{SECTION}.{}", key.name()))
+        .chain(
+            CheckpointKey::ALL
+                .iter()
+                .map(|key| format!("{CHECKPOINTS}.{}", key.name())),
+        )
         .chain(setup::KEYS.iter().map(|key| (*key).to_owned()))
         .collect();
     ConfigError {
@@ -1313,13 +1542,13 @@ fn check(value: &Value, rule: Kind) -> Result<Stated, String> {
             "is {} rather than {}",
             kind(value),
             match rule {
-                Kind::Count => "a whole number",
+                Kind::Count | Kind::AtLeastOne => "a whole number",
                 Kind::Positive | Kind::Probability => "a number",
             }
         ));
     };
     match rule {
-        Kind::Count => {
+        Kind::Count | Kind::AtLeastOne => {
             let count = number
                 .as_u64()
                 .ok_or_else(|| format!("is {number} rather than a whole number"))?;
@@ -1380,7 +1609,7 @@ mod tests {
 
     use serde_json::Value;
 
-    use super::{Configuration, Key, SECTION, Sources, resolve, setup};
+    use super::{CHECKPOINTS, CheckpointKey, Configuration, Key, SECTION, Sources, resolve, setup};
     use crate::history::HistorySetup;
 
     /// Every key `resolve` accepts, by its dotted path.
@@ -1388,6 +1617,11 @@ mod tests {
         Key::ALL
             .iter()
             .map(|key| format!("{SECTION}.{}", key.name()))
+            .chain(
+                CheckpointKey::ALL
+                    .iter()
+                    .map(|key| format!("{CHECKPOINTS}.{}", key.name())),
+            )
             .chain(setup::KEYS.iter().map(|key| (*key).to_owned()))
             .collect()
     }
@@ -1404,10 +1638,10 @@ mod tests {
         for (key, value) in json.as_object().expect("an object") {
             match (key.as_str(), value) {
                 ("schema_version", _) => {}
-                (SECTION, Value::Object(section)) => {
+                (SECTION | CHECKPOINTS, Value::Object(section)) => {
                     for (inner, setting) in section {
                         assert!(setting.get("layer").is_some(), "{inner} names its layer");
-                        in_json.insert(format!("{SECTION}.{inner}"));
+                        in_json.insert(format!("{key}.{inner}"));
                     }
                 }
                 (key, setting) => {

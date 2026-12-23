@@ -226,7 +226,8 @@ With no PATH, `./budgets.yaml` is read. `--recursive` searches a directory for f
 `--json` and `--output json` with exit 2. `schema` prints the JSON Schema bundle for the budgets file, the reports, the
 subjects document and its answer, the figures document, `config show`'s answer and the
 history's answers (`history-list`, `history-tree`, `history-budget`, `history-shifts`,
-`history-change` and `history-index`).
+`history-change`, `history-index` and `history-unavailable`, which `history budget --json`
+prints, exiting 2, for a repository whose history is unavailable).
 
 Text output opens with the verdict, then every `over` and `error` budget with its value, its
 limit with direction and how far over it is, or its error, before anything else. One block
@@ -453,6 +454,8 @@ analysis.confidence = 0.997 (default)
 analysis.min_measurements = 8 (flag: analysis.min_measurements)
 analysis.min_measurements_after = 3 (default)
 analysis.noise_floor_percent = 1 (default)
+checkpoints.every = 10 (default)
+checkpoints.fold_limit = 20 (default)
 repositories = [] (default)
 provider = ["onebudgetspec-provider"] (default)
 cache = {"from":"host"} (default)
@@ -468,6 +471,16 @@ apply to every budget of the repository; no budget overrides them.
 | `min_measurements` | 5 | distinct measurements before a budget has a baseline; at least 2 | yes, by where a step is found |
 | `min_measurements_after` | 3 | distinct measurements on the new side of a shift; at least 2 | yes, by where a step is found |
 | `noise_floor_percent` | 1 | least noise, as a percentage of the mean; above 0 | yes, it divides the change of a budget at the floor |
+
+The `checkpoints` section says how a base branch's history is saved and read as a
+checkpoint, the compact history saved now and then, and the base pushes saved after it (see
+[Checkpoints](#checkpoints)). A `fold_limit` below `every` is refused, naming both keys and
+what set them.
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `every` | 10 | how many base pushes apart a checkpoint is written; at least 1; the action reads it |
+| `fold_limit` | 20 | the most base pushes after the newest checkpoint a reader folds; at least 1 and never below `every` |
 
 ## History
 
@@ -508,14 +521,38 @@ held. What it asks of a host, for each repository, however many programs ask at 
 | Moment | Charged requests |
 | --- | --- |
 | Any query on a filled cache | 0 |
-| A look when nothing is new | 0: one listing, answered as unchanged, and one more while a change waits for its result |
-| A look after one new base commit | 2: the listing and one download |
-| The first load | 2: the listing and one download, which holds 200 commits and their details |
+| A look when nothing is new | 0: the two listings, each answered as unchanged |
+| A look after one new base push that wrote no checkpoint | 3: the results listing, one commit listing and the download of that push's results |
+| A look after base pushes the last of which wrote a checkpoint | 3: the two listings and the checkpoint's one download; no push it covers is downloaded |
+| The first load | 3: the two listings and the checkpoint's download, which holds up to 200 commits and their details; with base pushes after the checkpoint, one commit listing and one download each, at most `checkpoints.fold_limit` of them |
 | The first load of a repository saving only results | 4: the empty history listing, the results listing, the newest file, one commit listing |
 
 A change asked about before it has a result is remembered, and every refresh of its
 repository looks for it again, so a result saved long after is found; "no result" is never
 kept as an answer. Nothing looks on a timer.
+
+### Checkpoints
+
+A repository need not save the compact history on every base push. It saves it now and then,
+every `checkpoints.every` base pushes, as a *checkpoint*; every other base push saves only its
+own results (`budget-run.json`), and beside them, when it measured base commits the history it
+read was missing, `history-update.json` (the `history-update` root, its `filled` runs oldest
+first). A reader holds the newest checkpoint and folds onto it, oldest first, each base push
+saved after it (`history::updates_after` chooses them, `history::fold` folds them), so it holds
+exactly the compact file the newest of those pushes would have saved writing one per push. A
+compact file an earlier release saved on every push is a checkpoint like any other, and a
+repository with no compact file and a 20-commit file is read from that file as before; one
+with neither folds every base push listed.
+
+A reader folds at most `checkpoints.fold_limit` pushes. With more after the newest
+checkpoint, or while the host's listing of base pushes stops short of them, it downloads none
+of them, and the repository's history is unavailable rather than partial: every history
+document holds no rows of it and carries `past_fold_limit` (`{after_checkpoint, fold_limit,
+checkpoint}`) or `listing_incomplete` (`{checkpoint}`), the checkpoint as its newest commit's
+`{sha, committed_at}` or `null`; text says so in one line, and `history budget` refuses with 2,
+`--json` printing the `history-unavailable` document. The next base push that writes a
+checkpoint makes it available again. A base commit with no saved push in a whole listing is a
+gap in the history, never a reason it is unavailable.
 
 ### What a repository has to provide
 
@@ -833,7 +870,10 @@ from it.
 In Python and TypeScript, exit statuses `0`, `1` and `3` return the report, since the
 verdicts are in it; status `2` (an invalid invocation or budgets file) raises
 `OnebudgetspecError` (Python) or rejects with it (TypeScript), carrying the CLI's own
-message and `exit_code`/`exitCode` `2`.
+message and `exit_code`/`exitCode` `2`. A budget asked of a repository whose history is unavailable (see
+[Checkpoints](#checkpoints)) raises or rejects with `HistoryUnavailableError`, an
+`OnebudgetspecError` whose `unavailable` holds the `history-unavailable` document, its
+`past_fold_limit` or `listing_incomplete` saying why.
 
 ```python
 from onebudgetspec_sdk import check

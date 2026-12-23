@@ -124,6 +124,8 @@ impl WholeHistory {
             analysis: self.analysis.clone(),
             totals: totals(&kept),
             children,
+            past_fold_limit: None,
+            listing_incomplete: None,
         }
     }
 
@@ -826,6 +828,8 @@ fn whole_shifts(loaded: &[Loaded], query: &ShiftsQuery) -> Result<HistoryShifts,
             .map(|loaded| ShiftsUnit {
                 unit: loaded.unit.repository.clone(),
                 analysis: loaded.analysis.clone(),
+                past_fold_limit: None,
+                listing_incomplete: None,
             })
             .collect(),
         shifts,

@@ -7,8 +7,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    BudgetRow, BudgetState, Change, ChangeKind, Commit, Noise, Regression, Remeasured, Suspects,
-    Totals, Window,
+    BudgetRow, BudgetState, Change, ChangeKind, Commit, ListingIncomplete, Noise, PastFoldLimit,
+    Regression, Remeasured, Suspects, Totals, Window,
 };
 use crate::config::Analysis;
 use crate::measured::Link;
@@ -35,6 +35,14 @@ pub struct ListedUnit {
     pub analysis: Analysis,
     /// Its budgets passing the path, search and label asked for, by state.
     pub totals: Totals,
+    /// Set where its history is unavailable because more base pushes follow its newest
+    /// checkpoint than a reader folds: it then holds no rows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub past_fold_limit: Option<PastFoldLimit>,
+    /// Set where its history is unavailable because the listing of its base pushes stopped
+    /// short: it then holds no rows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub listing_incomplete: Option<ListingIncomplete>,
 }
 
 /// The `history-list` document: every budget's row across the repositories asked about,
@@ -112,6 +120,14 @@ pub struct HistoryTree {
     pub totals: Totals,
     /// The folders and files directly under `path` with a budget that passes, by name.
     pub children: Vec<TreeChild>,
+    /// Set where its history is unavailable because more base pushes follow its newest
+    /// checkpoint than a reader folds: it then holds no rows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub past_fold_limit: Option<PastFoldLimit>,
+    /// Set where its history is unavailable because the listing of its base pushes stopped
+    /// short: it then holds no rows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub listing_incomplete: Option<ListingIncomplete>,
 }
 
 /// One measurement of a budget.
@@ -301,6 +317,14 @@ pub struct ShiftsUnit {
     pub unit: String,
     /// The settings it is judged by.
     pub analysis: Analysis,
+    /// Set where its history is unavailable because more base pushes follow its newest
+    /// checkpoint than a reader folds: it then holds no rows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub past_fold_limit: Option<PastFoldLimit>,
+    /// Set where its history is unavailable because the listing of its base pushes stopped
+    /// short: it then holds no rows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub listing_incomplete: Option<ListingIncomplete>,
 }
 
 /// One substantial lasting shift or gradual move.
@@ -476,5 +500,30 @@ impl IndexChange {
             suspects: Some(suspects),
         }
     }
+}
+// llmlint: ignore-end[invalid_states_unrepresentable]
+
+// llmlint: ignore-block[invalid_states_unrepresentable] `{schema_version, unit, reason, past_fold_limit?, listing_incomplete?}` is the `history-unavailable` wire shape both SDKs generate their models from, its causes the same optional markers every other history document carries; `budget_of` builds it in one place from `Unavailable`, an enum holding exactly one cause, at `SCHEMA_VERSION`, and the history journeys hold each cause's document to its root.
+/// The `history-unavailable` document a question about one budget answers with, and exits 2,
+/// where its repository's history is unavailable: why, by the same marker the other documents
+/// carry.
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(title = "history-unavailable")]
+pub struct HistoryUnavailable {
+    /// Always `1`.
+    #[schemars(schema_with = "crate::model::schema_version_schema")]
+    pub schema_version: u32,
+    /// The repository.
+    pub unit: String,
+    /// Why, in one line.
+    pub reason: String,
+    /// Set where more base pushes follow its newest checkpoint than a reader folds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub past_fold_limit: Option<PastFoldLimit>,
+    /// Set where the listing of its base pushes stopped short.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub listing_incomplete: Option<ListingIncomplete>,
 }
 // llmlint: ignore-end[invalid_states_unrepresentable]

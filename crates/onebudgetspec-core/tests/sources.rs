@@ -697,7 +697,8 @@ fn a_held_history_shows_each_budget_s_distinct_measurements_replays_and_stretche
     assert_eq!(measurements.last().unwrap().measured_as.unit, "ms");
     assert!(held.budget("budgets.yaml", "none").is_none());
     let refreshed = history::refresh(&store, &[unit]).unwrap();
-    assert_eq!(refreshed[0].cost, Cost::new(1, 1).unwrap());
+    // The compact histories' listing and the results' listing, which holds no update.
+    assert_eq!(refreshed[0].cost, Cost::new(2, 2).unwrap());
     assert_eq!(refreshed[0].runs, 40);
 }
 
@@ -1485,8 +1486,8 @@ fn a_damaged_listing_summary_or_list_of_changes_is_recovered_without_downloading
     let spent = store.spent();
     assert_eq!(
         spent,
-        Cost::new(2, 2).unwrap(),
-        "one listing and one download"
+        Cost::new(3, 3).unwrap(),
+        "the two listings and one download"
     );
 
     // A damaged summary is worked out again from the entry held, asking nothing.
@@ -1494,11 +1495,12 @@ fn a_damaged_listing_summary_or_list_of_changes_is_recovered_without_downloading
     assert_eq!(history::held(&store, &unit).unwrap(), held);
     assert_eq!(store.spent(), spent);
 
-    // A damaged listing is listed again, whole; the entry held is not downloaded again.
+    // A damaged listing is listed again, whole, with the results' as a first look lists
+    // them; the entry held is not downloaded again.
     memory.damage("v1/listing/owner/repo/budget-history");
     assert_eq!(history::held(&store, &unit).unwrap(), held);
     let relisted = store.spent().since(spent);
-    assert_eq!((relisted.requests(), relisted.charged()), (1, 1));
+    assert_eq!((relisted.requests(), relisted.charged()), (2, 2));
 
     // A damaged list of changes waiting for a result is forgotten, as a cache that lost it
     // would: the change is remembered again the next time it is asked about.
@@ -1574,8 +1576,8 @@ fn a_stored_listing_summary_or_derived_file_that_reads_but_does_not_hold_togethe
     );
     assert_eq!(
         store.spent().since(spent).requests(),
-        1,
-        "the refresh alone"
+        2,
+        "the refresh's two listings alone"
     );
 
     // A listing naming an entry with no key is listed again, whole, and the entry held is not
@@ -1590,11 +1592,11 @@ fn a_stored_listing_summary_or_derived_file_that_reads_but_does_not_hold_togethe
         serde_json::from_slice(&memory.value(listing_key).unwrap()).unwrap();
     assert_eq!(relisted["entries"][0]["key"], "only", "listed again");
     let relisted = store.spent().since(before);
-    assert_eq!((relisted.requests(), relisted.charged()), (1, 1));
+    assert_eq!((relisted.requests(), relisted.charged()), (2, 2));
     assert_eq!(
         store.spent().since(spent).requests(),
-        2,
-        "the refresh's listing and this one alone"
+        4,
+        "the refresh's two listings and these two alone"
     );
 }
 
@@ -2106,8 +2108,8 @@ fn a_compact_history_held_before_its_entry_expired_is_still_read_and_never_downl
     let refreshed = history::refresh(&store, std::slice::from_ref(&unit)).unwrap();
     assert_eq!(
         refreshed[0].cost.requests(),
-        1,
-        "the one listing, no download"
+        2,
+        "the two listings, no download"
     );
     assert_eq!(history::held(&store, &unit).unwrap(), before);
 }
@@ -2215,7 +2217,11 @@ fn a_compact_history_saved_before_the_newest_one_s_oldest_run_is_never_downloade
     let held = history::held(&store, &Unit::new("owner/repo")).unwrap();
     assert!(!held.budgets.is_empty());
     assert_eq!(held.rejected, []);
-    assert_eq!(store.spent().requests(), 2, "the listing and one download");
+    assert_eq!(
+        store.spent().requests(),
+        3,
+        "the two listings and one download"
+    );
 }
 
 #[test]

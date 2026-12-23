@@ -47,6 +47,7 @@ export type Repositories = Repository[];
 export interface ConfigShow {
   analysis: Analysis;
   cache?: CacheSetting;
+  checkpoints?: Checkpoints;
   provider?: CommandSetting;
   repositories?: RepositoriesSetting;
   /**
@@ -187,6 +188,51 @@ export interface HostCache {
  */
 export interface ProgramCache {
   command: Command;
+}
+/**
+ * How a base branch's history is written and read as checkpoints.
+ */
+export interface Checkpoints {
+  every: CountSetting2;
+  fold_limit: CountSetting3;
+}
+/**
+ * How many base pushes apart a checkpoint is written; at least 1. Only the action
+ * reads it.
+ */
+export interface CountSetting2 {
+  /**
+   * The layer it came from.
+   */
+  layer: "flag" | "environment" | "project" | "user" | "default";
+  /**
+   * The flag's path, the variable or the file's name, never a directory; absent for a
+   * default.
+   */
+  name?: string | null;
+  /**
+   * The value in force.
+   */
+  value: number;
+}
+/**
+ * The most updates after the newest checkpoint a reader folds; at least 1, and never
+ * below `every`.
+ */
+export interface CountSetting3 {
+  /**
+   * The layer it came from.
+   */
+  layer: "flag" | "environment" | "project" | "user" | "default";
+  /**
+   * The flag's path, the variable or the file's name, never a directory; absent for a
+   * default.
+   */
+  name?: string | null;
+  /**
+   * The value in force.
+   */
+  value: number;
 }
 /**
  * The program that answers version control and CI questions.

@@ -360,6 +360,8 @@ fn the_schema_bundle_preserves_old_roots_and_adds_saved_report_subjects_figures_
             "history-pack",
             "history-shifts",
             "history-tree",
+            "history-unavailable",
+            "history-update",
             "list-report",
             "publish-request",
             "report-history",

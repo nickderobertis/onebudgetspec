@@ -7,7 +7,9 @@ use std::path::{Path, PathBuf};
 use chrono::{DateTime, Duration, Utc};
 use onebudgetspec_core::history::cache::{HostCache, Program, ProgramCache};
 use onebudgetspec_core::history::provider::ProgramProvider;
-use onebudgetspec_core::history::{Commit, PACK_FILE, Store, Unit, pack_append};
+use onebudgetspec_core::history::{
+    Commit, HistoryUpdate, PACK_FILE, RUN_FILE, Store, UPDATE_FILE, Unit, pack_append,
+};
 use onebudgetspec_core::measured::MeasuredRun;
 use onebudgetspec_core::testing::{BudgetScenario, Event, Generated, Scenario};
 use serde_json::{Value, json};
@@ -206,6 +208,51 @@ impl Host {
             .unwrap_or_default();
         fails.push(json!({"op": op}));
         self.write("fails.json", &Value::Array(fails));
+    }
+
+    /// The next request of `entry` `key` not yet failed fails.
+    pub fn fail_entry(&self, key: &str) {
+        let mut fails = self
+            .read("fails.json")
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        fails.push(json!({"op": "entry", "key": key}));
+        self.write("fails.json", &Value::Array(fails));
+    }
+
+    /// The next listing of `artifact` answers only its first `count` entries, and says it is
+    /// incomplete, as a host's listing that stopped early does.
+    pub fn cut(&self, artifact: &str, count: usize) {
+        let mut cuts = self
+            .read("cuts.json")
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        cuts.push(json!({"artifact": artifact, "count": count}));
+        self.write("cuts.json", &Value::Array(cuts));
+    }
+
+    /// The entries of `artifact` listed in the order of `keys`, which name every one: a host
+    /// lists by key, not by when each was saved.
+    ///
+    /// # Panics
+    /// When `keys` names an entry the listing does not hold, or leaves one out.
+    pub fn order(&self, artifact: &str, keys: &[&str]) {
+        let listing = format!("artifacts/{artifact}.json");
+        let entries = self.read(&listing).as_array().cloned().unwrap_or_default();
+        assert_eq!(entries.len(), keys.len(), "every entry is named");
+        let ordered: Vec<Value> = keys
+            .iter()
+            .map(|key| {
+                entries
+                    .iter()
+                    .find(|entry| entry["key"] == *key)
+                    .cloned()
+                    .expect("an entry listed")
+            })
+            .collect();
+        self.write(&listing, &Value::Array(ordered));
     }
 
     /// Let the requests held until `until` be answered.
@@ -612,10 +659,7 @@ pub fn write_fixture_host(directory: &Path) {
                 "feature/seven",
                 PULL_HEAD,
                 completed,
-                &[(
-                    onebudgetspec_core::history::RUN_FILE,
-                    serde_json::to_vec_pretty(&pull).expect("JSON"),
-                )],
+                &[(RUN_FILE, serde_json::to_vec_pretty(&pull).expect("JSON"))],
             );
             for (at, head, changed) in [(3, BRANCH_OLDER_HEAD, false), (4, BRANCH_HEAD, true)] {
                 let mut pull = history.runs.last().expect("a run").clone();
@@ -634,10 +678,7 @@ pub fn write_fixture_host(directory: &Path) {
                     BRANCH_REQUEST,
                     head,
                     completed,
-                    &[(
-                        onebudgetspec_core::history::RUN_FILE,
-                        serde_json::to_vec_pretty(&pull).expect("JSON"),
-                    )],
+                    &[(RUN_FILE, serde_json::to_vec_pretty(&pull).expect("JSON"))],
                 );
             }
         }
@@ -655,6 +696,80 @@ pub fn write_fixture_host(directory: &Path) {
         .expect("JSON"),
     )
     .expect("written");
+}
+
+/// How many base commits before its newest the checkpointed fixture host's checkpoint is.
+pub const CHECKPOINT_BACK: usize = 8;
+
+/// Write the fixture host as [`write_fixture_host`] does, but each repository's history
+/// saved as a base branch writing checkpoints saves it: one compact history at the commit
+/// [`CHECKPOINT_BACK`] before its newest, then one results entry a base push after it, each
+/// holding its own run. The third push after the checkpoint saved nothing, and the next
+/// filled its run in, naming it in its `history-update.json`.
+///
+/// # Panics
+/// When the state cannot be written.
+pub fn write_checkpointed_fixture_host(directory: &Path) {
+    write_fixture_host(directory);
+    for history in &fixture_histories() {
+        let name = history
+            .base
+            .repository
+            .rsplit('/')
+            .next()
+            .expect("a repository name");
+        let host = HostDir(directory.join(name));
+        let newest = history.base.commits.len() - 1;
+        let checkpoint = newest - CHECKPOINT_BACK;
+        let _ = fs::remove_dir_all(
+            host.0
+                .join("files")
+                .join(format!("history-{}", &history.commit(newest).sha[..12])),
+        );
+        let _ = fs::remove_file(host.0.join("artifacts").join(format!("{HISTORY}.json")));
+        let at = history.commit(checkpoint).clone();
+        host.add(
+            HISTORY,
+            &format!("history-{}", &at.sha[..12]),
+            &history.base.base_ref,
+            &at.sha,
+            at.committed_at + Duration::minutes(40),
+            &[(PACK_FILE, pack_at(history, checkpoint))],
+        );
+        let skipped = checkpoint + 3;
+        for pushed in checkpoint + 1..=newest {
+            if pushed == skipped {
+                continue;
+            }
+            let commit = history.commit(pushed);
+            let run = history
+                .run_at(pushed)
+                .expect("every commit measured")
+                .clone();
+            let mut files = vec![(RUN_FILE, serde_json::to_vec_pretty(&run).expect("JSON"))];
+            if pushed == skipped + 1 {
+                let filled = history.run_at(skipped).expect("measured").clone();
+                let update = HistoryUpdate::new(
+                    history.base.repository.clone(),
+                    history.base.base_ref.clone(),
+                    commit.sha.clone(),
+                    vec![filled],
+                );
+                files.push((
+                    UPDATE_FILE,
+                    serde_json::to_vec_pretty(&update).expect("JSON"),
+                ));
+            }
+            host.add(
+                RESULTS,
+                &format!("results-base-{pushed:03}"),
+                &history.base.base_ref,
+                &commit.sha,
+                commit.committed_at + Duration::minutes(30),
+                &files,
+            );
+        }
+    }
 }
 
 fn drop_budget(run: &mut MeasuredRun, id: &str) {
@@ -757,10 +872,24 @@ impl FixtureReader {
     /// When the directory cannot be written.
     #[must_use]
     pub fn new() -> Self {
+        Self::over(|host| copy_tree(&conformance_history().join("host"), host))
+    }
+
+    /// A reader of the fixture host saved as a base branch writing checkpoints saves it
+    /// ([`write_checkpointed_fixture_host`]), its cache empty.
+    ///
+    /// # Panics
+    /// When the directory cannot be written.
+    #[must_use]
+    pub fn checkpointed() -> Self {
+        Self::over(write_checkpointed_fixture_host)
+    }
+
+    fn over(write_host: impl FnOnce(&Path)) -> Self {
         let reader = Self {
             dir: tempfile::tempdir().expect("a temporary directory"),
         };
-        copy_tree(&conformance_history().join("host"), &reader.host());
+        write_host(&reader.host());
         let provider = vec![
             "node".to_owned(),
             fixture("provider.mjs").to_string_lossy().into_owned(),
