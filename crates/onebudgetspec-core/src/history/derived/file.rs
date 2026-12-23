@@ -91,21 +91,37 @@ pub(in crate::history) struct Location {
 
 /// A record as a scan of the file finds it, its readings and the rest unread.
 pub(in crate::history) struct Scanned {
-    /// Whether it is of a budget a run held reads, rather than a carried history alone.
-    pub budget: bool,
+    pub kind: Kind,
     pub file: String,
     pub id: String,
-    /// The base position of each of its readings, oldest first.
-    pub positions: Vec<usize>,
     pub location: Location,
 }
 
+/// What a record is of, as its first byte says.
+pub(in crate::history) enum Kind {
+    /// A budget a run held reads, at the base position of each of its readings, oldest
+    /// first: one at least.
+    Budget(Vec<usize>),
+    /// The carried history alone of a budget no run held reads, which has no readings.
+    Carried,
+}
+
 /// A record read whole.
-pub(in crate::history) struct Record {
-    /// The budget, when it is of one a run held reads.
-    pub budget: Option<HeldBudget>,
+pub(in crate::history) enum Record {
+    /// A budget a run held reads, carrying what its `part` holds of it when it has one.
+    Budget(HeldBudget),
+    /// The carried history alone of a budget no run held reads.
+    Carried(CarriedPart),
+}
+
+impl Record {
     /// What the compact history carried of it.
-    pub part: Option<CarriedPart>,
+    pub(in crate::history) fn part(&self) -> Option<&CarriedPart> {
+        match self {
+            Self::Budget(budget) => budget.part.as_ref(),
+            Self::Carried(part) => Some(part),
+        }
+    }
 }
 
 /// What every record is checked against: the history's commits and which hold a run.
@@ -219,7 +235,7 @@ fn read_vec(read: &ReadAt<'_>, offset: u64, length: u64) -> Option<Vec<u8>> {
 
 /// A record's kind, file, id and positions, from the start of its body; `None` when they
 /// are cut short.
-fn prefix(cursor: &mut Cursor<'_>) -> Option<(bool, String, String, Vec<usize>)> {
+fn prefix(cursor: &mut Cursor<'_>) -> Option<(Kind, String, String)> {
     let budget = match cursor.byte()? {
         kind::BUDGET => true,
         kind::CARRIED => false,
@@ -232,8 +248,15 @@ fn prefix(cursor: &mut Cursor<'_>) -> Option<(bool, String, String, Vec<usize>)>
     if count > cursor.0.len() {
         return None;
     }
-    let positions = (0..count).map(|_| cursor.index()).collect::<Option<_>>()?;
-    Some((budget, file, id, positions))
+    let positions: Vec<usize> = (0..count).map(|_| cursor.index()).collect::<Option<_>>()?;
+    let kind = if budget {
+        Kind::Budget(positions)
+    } else if positions.is_empty() {
+        Kind::Carried
+    } else {
+        return None;
+    };
+    Some((kind, file, id))
 }
 
 /// `each` of the `records` records from `start` on, checked as [`Lazy::scan`] says.
@@ -282,22 +305,21 @@ fn scan_one(read: &ReadAt<'_>, size: u64, offset: u64, frame: &Frame) -> Option<
             .flatten()
             .and_then(|whole| prefix(&mut Cursor(&whole)))
     });
-    let (budget, file, id, positions) = found?;
-    positions_hold(budget, &positions, frame).then_some(Scanned {
-        budget,
+    let (kind, file, id) = found?;
+    positions_hold(&kind, frame).then_some(Scanned {
+        kind,
         file,
         id,
-        positions,
         location,
     })
 }
 
 /// Whether a budget's readings are at held runs, each once, oldest first, and it has one
-/// at least; a carried history alone has none.
-fn positions_hold(budget: bool, positions: &[usize], frame: &Frame) -> bool {
-    if !budget {
-        return positions.is_empty();
-    }
+/// at least.
+fn positions_hold(kind: &Kind, frame: &Frame) -> bool {
+    let Kind::Budget(positions) = kind else {
+        return true;
+    };
     !positions.is_empty()
         && positions.windows(2).all(|pair| pair[0] > pair[1])
         && positions
@@ -309,8 +331,8 @@ fn positions_hold(budget: bool, positions: &[usize], frame: &Frame) -> bool {
 fn read_record(read: &ReadAt<'_>, location: &Location, frame: &Frame) -> Option<(Scanned, Record)> {
     let body = read_vec(read, location.offset, location.length)?;
     let mut cursor = Cursor(&body);
-    let (budget, file, id, positions) = prefix(&mut cursor)?;
-    if !positions_hold(budget, &positions, frame) {
+    let (kind, file, id) = prefix(&mut cursor)?;
+    if !positions_hold(&kind, frame) {
         return None;
     }
     let length = cursor.index()?;
@@ -323,7 +345,7 @@ fn read_record(read: &ReadAt<'_>, location: &Location, frame: &Frame) -> Option<
     {
         return None;
     }
-    let held = if budget {
+    let record = if let Kind::Budget(positions) = &kind {
         let held = held_budget(
             file.clone(),
             id.clone(),
@@ -333,28 +355,27 @@ fn read_record(read: &ReadAt<'_>, location: &Location, frame: &Frame) -> Option<
             frame,
         )?;
         let read_at: Vec<usize> = held.reads.iter().map(|read| read.position).collect();
-        if read_at != positions {
+        if read_at != *positions {
             return None;
         }
-        Some(HeldBudget {
+        Record::Budget(HeldBudget {
             carried: part.as_ref().map(CarriedPart::counts),
-            part: part.clone(),
+            part,
             ..held
         })
     } else {
-        if !doc.versions.is_empty() || doc.encoded != 0 || !cursor.0.is_empty() || part.is_none() {
+        if !doc.versions.is_empty() || doc.encoded != 0 || !cursor.0.is_empty() {
             return None;
         }
-        None
+        Record::Carried(part?)
     };
     let scanned = Scanned {
-        budget,
+        kind,
         file,
         id,
-        positions,
         location: *location,
     };
-    Some((scanned, Record { budget: held, part }))
+    Some((scanned, record))
 }
 
 /// The budget `id` of `file` its `versions` and `count` decoded readings describe, of a
@@ -623,12 +644,12 @@ pub(super) fn whole(mut held: Held) -> Option<Held> {
     for location in &locations {
         let (_, record) = read_record(&read, location, &records.frame)?;
         // Every carried history read whole is checked against the file's commits.
-        if let Some(part) = &record.part {
+        if let Some(part) = record.part() {
             held.pack.as_ref()?.carried_part(part)?;
         }
-        match record.budget {
-            Some(budget) => held.budgets.push(budget),
-            None => held.carried_only.push(record.part?),
+        match record {
+            Record::Budget(budget) => held.budgets.push(budget),
+            Record::Carried(part) => held.carried_only.push(part),
         }
     }
     Some(held)
@@ -827,10 +848,10 @@ pub(crate) fn derived_view(bytes: &[u8]) -> Option<serde_json::Value> {
         let body = read_vec(&read, offset + 8, length)?;
         offset += 8 + length;
         let mut cursor = Cursor(&body);
-        let (budget, file, id, _) = prefix(&mut cursor)?;
+        let (kind, file, id) = prefix(&mut cursor)?;
         let doc_length = cursor.index()?;
         let doc: RecordDoc = serde_json::from_slice(cursor.bytes(doc_length)?).ok()?;
-        if budget {
+        if let Kind::Budget(_) = kind {
             let reads = decoded(doc.encoded, cursor.0)?.collect::<Option<_>>()?;
             view.budgets.push(BudgetView {
                 file,
@@ -1044,10 +1065,7 @@ impl ReadDoc {
     }
 }
 
-// The file as written: an 8-byte little-endian length, that many bytes of JSON holding every
-// part but the readings, then each budget's readings in its order, each as `ReadDoc::write`
-// writes it. A query parses one compact section rather than a million JSON objects.
-
+/// The bytes of a record or reading, read from the front.
 pub(super) struct Cursor<'a>(pub(super) &'a [u8]);
 
 impl<'a> Cursor<'a> {

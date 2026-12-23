@@ -458,15 +458,16 @@ impl Held {
             }
             let last_kept = kept.flatten();
             let in_newest = newest.is_some() && last_kept == newest;
-            let reads = last_kept.is_some() && keep(&file, &id, in_newest);
-            if reads || (at.is_some() && keep(&file, &id, in_newest)) {
-                chosen.push(Chosen {
-                    file,
-                    id,
-                    source,
-                    reads,
-                });
+            if !(last_kept.is_some() || at.is_some()) || !keep(&file, &id, in_newest) {
+                return;
             }
+            // A budget whose readings no run kept is judged by its carried history alone.
+            let source = if last_kept.is_some() {
+                source
+            } else {
+                source.unread()
+            };
+            chosen.push(Chosen { file, id, source });
         };
         let newest_kept = |positions: &mut dyn DoubleEndedIterator<Item = usize>| {
             positions.rev().find(|position| scope.keeps(*position))
@@ -495,9 +496,12 @@ impl Held {
                 true
             }
             Some(records) => records.scan(|scanned| {
-                let last_kept = scanned
-                    .budget
-                    .then(|| newest_kept(&mut scanned.positions.iter().copied()));
+                let last_kept = match &scanned.kind {
+                    file::Kind::Budget(positions) => {
+                        Some(newest_kept(&mut positions.iter().copied()))
+                    }
+                    file::Kind::Carried => None,
+                };
                 consider(
                     Cow::Owned(scanned.file),
                     Cow::Owned(scanned.id),
@@ -515,7 +519,6 @@ impl Held {
                     file: Cow::Borrowed(file),
                     id: Cow::Borrowed(id),
                     source: Source::Declared,
-                    reads: false,
                 });
             }
         }
@@ -534,22 +537,24 @@ impl Held {
     ) -> Option<BudgetHistory> {
         #[cfg(test)]
         analysed::record(&self.base.repository, (&chosen.file, &chosen.id));
+        let kept = |budget| Scope::kept(scope, budget);
         let record;
-        let (budget, part) = match chosen.source {
-            Source::Budget(budget) => (Some(budget), budget.part.as_ref()),
-            Source::Carried(part) => (None, Some(part)),
-            Source::Declared => (None, None),
-            Source::Record(location) => {
+        let (reads, part) = match chosen.source {
+            Source::Budget(budget) => (kept(budget), budget.part.as_ref()),
+            Source::Carried(part) => (Vec::new(), Some(part)),
+            Source::Declared => (Vec::new(), None),
+            Source::Record(location) | Source::RecordCarried(location) => {
                 record = self
                     .records
                     .as_ref()?
                     .read(&location, &chosen.file, &chosen.id)?;
-                (record.budget.as_ref(), record.part.as_ref())
+                match (&chosen.source, &record) {
+                    (Source::Record(_), file::Record::Budget(budget)) => {
+                        (kept(budget), budget.part.as_ref())
+                    }
+                    _ => (Vec::new(), record.part()),
+                }
             }
-        };
-        let reads = match budget {
-            Some(budget) if chosen.reads => budget.reads_where(|position| scope.keeps(position)),
-            _ => Vec::new(),
         };
         let carried = match part {
             Some(part) => {
@@ -671,6 +676,11 @@ impl Scope {
         scope
     }
 
+    /// The readings of `budget` at the runs read, oldest first.
+    fn kept<'b>(&self, budget: &'b HeldBudget) -> Vec<Read<'b>> {
+        budget.reads_where(|position| self.keeps(position))
+    }
+
     /// Whether the run at base `position` is read.
     fn keeps(&self, position: usize) -> bool {
         Some(position) != self.own && self.landed.is_none_or(|landed| position > landed)
@@ -701,21 +711,34 @@ struct Chosen<'h> {
     file: Cow<'h, str>,
     id: Cow<'h, str>,
     source: Source<'h>,
-    /// Whether its readings are read: a budget a run kept reads, rather than one the
-    /// current result alone asks about.
-    reads: bool,
 }
 
 /// Where a budget's readings and carried history are read from.
 enum Source<'h> {
-    /// Held in memory.
+    /// Held in memory, its readings that a run kept read.
     Budget(&'h HeldBudget),
     /// Its carried history alone, held in memory.
     Carried(&'h CarriedPart),
-    /// A record of the derived file, read as the budget is worked out.
+    /// A record of the derived file, read as the budget is worked out, its readings that a
+    /// run kept read.
     Record(file::Location),
+    /// A record of the derived file, read as the budget is worked out, its carried history
+    /// alone read: no run kept a reading of it.
+    RecordCarried(file::Location),
     /// Nothing: a budget the current result alone declares.
     Declared,
+}
+
+impl Source<'_> {
+    /// Where the same budget's carried history alone is read from, when no run kept a
+    /// reading of it.
+    fn unread(self) -> Self {
+        match self {
+            Self::Budget(budget) => budget.part.as_ref().map_or(Self::Declared, Self::Carried),
+            Self::Record(location) => Self::RecordCarried(location),
+            other => other,
+        }
+    }
 }
 
 /// Which budgets were analysed from a held history, by repository, so that a test can tell
