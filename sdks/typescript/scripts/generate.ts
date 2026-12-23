@@ -88,10 +88,11 @@ function formatted(name: string, content: string): Promise<string> {
     child.stdin.on("error", (error) => {
       unread = error;
     });
-    child.on("close", (status) => {
+    child.on("close", (status, signal) => {
       if (status !== 0) {
         const message = Buffer.concat(stderr).toString("utf8").trim();
-        fail(`${process.execPath} ${args.join(" ")} exited ${status}:\n${message}\n${TOOLS}`);
+        const ended = signal === null ? `exited ${status}` : `was ended by ${signal}`;
+        fail(`${process.execPath} ${args.join(" ")} ${ended}:\n${message}\n${TOOLS}`);
       }
       if (unread !== undefined || !child.stdin.writableFinished) {
         const why = unread === undefined ? "" : ` (${unread.message})`;

@@ -278,6 +278,10 @@ test.each([
     'process.stdout.write("// x\\n");\n',
     "the formatter ended before reading all of",
   ],
+  // A signal ends a process only on Unix; on Windows this one exits with a status, told above.
+  ...(process.platform === "win32"
+    ? []
+    : [["is killed", 'process.kill(process.pid, "SIGKILL");\n', "was ended by SIGKILL"]]),
 ])("a formatter that %s is refused with a next step, writing nothing", (_, formatter, reason) => {
   const copy = workspace(formatter);
   const before = contents(copy);
