@@ -859,6 +859,7 @@ dependencies = [
  "regex",
  "serde-saphyr",
  "serde_json",
+ "sha2",
  "tempfile",
  "windows-sys",
 ]

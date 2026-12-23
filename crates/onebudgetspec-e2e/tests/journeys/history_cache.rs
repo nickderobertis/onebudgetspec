@@ -24,6 +24,7 @@
 //! cold alike and as `history::fold(None, …)` folds them. A download failing midway folds
 //! nothing until a retry folds every push, and an old push listed first by key hides none.
 
+use std::fmt::Write as _;
 use std::fs;
 use std::path::Path;
 
@@ -40,6 +41,7 @@ use onebudgetspec_e2e::history::{
     save_history, saved_at, unit,
 };
 use serde_json::{Value, json};
+use sha2::Digest as _;
 
 use crate::common::{Run, history_verbs, run_in};
 
@@ -2435,7 +2437,8 @@ fn a_push_whose_own_run_is_not_a_run_of_its_commit_is_left_out_of_the_fold() {
 }
 
 #[test]
-fn a_cached_fold_damaged_or_of_another_checkpoint_or_updates_is_folded_again_asking_nothing() {
+fn a_cached_fold_damaged_altered_or_of_another_checkpoint_or_updates_is_folded_again_asking_nothing()
+ {
     let history = generated(149, 18);
     let host = Host::new();
     checkpointed(&host, &history, Some(10), 14, &[12]);
@@ -2445,7 +2448,7 @@ fn a_cached_fold_damaged_or_of_another_checkpoint_or_updates_is_folded_again_ask
     refresh(&setup, &["--unit", REPOSITORY]).expect_status(0);
     let fold = cached_value(&setup, "fold", "main");
     let stored = fs::read(&fold).expect("the cached fold");
-    let magic = b"onebudgetspec-fold-1\n";
+    let magic = b"onebudgetspec-fold-2\n";
     let rest = stored.strip_prefix(magic).expect("this release's fold");
     let end = rest
         .iter()
@@ -2454,9 +2457,19 @@ fn a_cached_fold_damaged_or_of_another_checkpoint_or_updates_is_folded_again_ask
     let header: Value = serde_json::from_slice(&rest[..end]).expect("a header");
     // Another repository's history, which no fold of this checkpoint and these updates holds.
     let foreign = pack_at(&generated(151, 18), 10);
-    let framed = |header: &Value| {
+    // Framed as the store frames a fold, `sealed` naming the foreign file's digest.
+    let framed = |header: &Value, sealed: bool| {
+        let mut header = header.clone();
+        if sealed {
+            let digest = sha2::Sha256::digest(&foreign);
+            let hex = digest.iter().fold(String::new(), |mut hex, byte| {
+                let _ = write!(hex, "{byte:02x}");
+                hex
+            });
+            header["pack_sha256"] = json!(hex);
+        }
         let mut bytes = magic.to_vec();
-        bytes.extend(serde_json::to_vec(header).expect("JSON"));
+        bytes.extend(serde_json::to_vec(&header).expect("JSON"));
         bytes.push(b'\n');
         bytes.extend(&foreign);
         bytes
@@ -2467,10 +2480,19 @@ fn a_cached_fold_damaged_or_of_another_checkpoint_or_updates_is_folded_again_ask
     let mut of_other_updates = header.clone();
     of_other_updates["updates"] = json!(["r9999"]);
     for (name, bytes) in [
-        ("damaged", b"onebudgetspec-fold-1\nnot a header".to_vec()),
+        ("damaged", b"onebudgetspec-fold-2\nnot a header".to_vec()),
         ("not a fold", b"no fold at all".to_vec()),
-        ("of another checkpoint", framed(&of_another_checkpoint)),
-        ("of other updates", framed(&of_other_updates)),
+        ("of an earlier build", {
+            let mut earlier = b"onebudgetspec-fold-1\n".to_vec();
+            earlier.extend(&stored[magic.len()..]);
+            earlier
+        }),
+        ("another file under its header", framed(&header, false)),
+        (
+            "of another checkpoint",
+            framed(&of_another_checkpoint, true),
+        ),
+        ("of other updates", framed(&of_other_updates, true)),
     ] {
         fs::write(&fold, bytes).expect("written");
         fs::remove_file(cached_value(&setup, "derived", "main")).expect("removed");

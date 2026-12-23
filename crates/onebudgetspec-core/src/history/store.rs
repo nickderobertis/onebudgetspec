@@ -957,30 +957,46 @@ enum Following<'l> {
 }
 
 /// The history folded from a checkpoint and the updates after it, as the cache keeps it: the
-/// checkpoint's key, every update's key in the order folded, and the compact file they gave.
+/// checkpoint's key, every update's key in the order folded, and the SHA-256 of the compact
+/// file they gave, which binds that file to them.
 #[derive(Serialize, Deserialize)]
 struct FoldHeader {
     checkpoint: Option<String>,
     updates: Vec<String>,
+    pack_sha256: String,
 }
 
-/// The first bytes of a stored fold, then its [`FoldHeader`] on one line, then the file.
-const FOLD_MAGIC: &[u8] = b"onebudgetspec-fold-1\n";
+/// The first bytes of a stored fold, then its [`FoldHeader`] on one line, then the file. A
+/// fold an earlier build stored, under `onebudgetspec-fold-1`, held no digest and reads as
+/// damaged, so it is folded again.
+const FOLD_MAGIC: &[u8] = b"onebudgetspec-fold-2\n";
 
-fn fold_bytes(header: &FoldHeader, pack: &[u8]) -> Result<Vec<u8>, HistoryError> {
+fn fold_bytes(
+    checkpoint: Option<String>,
+    updates: Vec<String>,
+    pack: &[u8],
+) -> Result<Vec<u8>, HistoryError> {
+    let header = FoldHeader {
+        checkpoint,
+        updates,
+        pack_sha256: sha256_hex(pack),
+    };
     let mut bytes = FOLD_MAGIC.to_vec();
-    bytes.extend(serde_json::to_vec(header).map_err(|error| HistoryError::new(error.to_string()))?);
+    bytes
+        .extend(serde_json::to_vec(&header).map_err(|error| HistoryError::new(error.to_string()))?);
     bytes.push(b'\n');
     bytes.extend(pack);
     Ok(bytes)
 }
 
-/// The header and file a stored fold holds; `None` for one that is damaged.
+/// The header and file a stored fold holds; `None` for one that is damaged, its file among
+/// them when it is not the one its header's digest names.
 fn read_fold(bytes: &[u8]) -> Option<(FoldHeader, &[u8])> {
     let rest = bytes.strip_prefix(FOLD_MAGIC)?;
     let end = rest.iter().position(|byte| *byte == b'\n')?;
-    let header = serde_json::from_slice(&rest[..end]).ok()?;
-    Some((header, &rest[end + 1..]))
+    let header: FoldHeader = serde_json::from_slice(&rest[..end]).ok()?;
+    let pack = &rest[end + 1..];
+    (sha256_hex(pack) == header.pack_sha256).then_some((header, pack))
 }
 
 impl Reader<'_> {
@@ -1623,11 +1639,8 @@ impl Reader<'_> {
         if let Some(pack) = &pack {
             let bytes =
                 serde_json::to_vec(pack).map_err(|error| HistoryError::new(error.to_string()))?;
-            let header = FoldHeader {
-                checkpoint: checkpoint_key,
-                updates: keys,
-            };
-            self.cache().put(&fold_key, &fold_bytes(&header, &bytes)?)?;
+            self.cache()
+                .put(&fold_key, &fold_bytes(checkpoint_key, keys, &bytes)?)?;
         }
         Ok(Ok(pack))
     }
