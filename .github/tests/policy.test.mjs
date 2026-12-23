@@ -5,7 +5,7 @@ import { dirname, resolve } from "node:path";
 import { test } from "node:test";
 import { auditWiring, LIST, loadModel, planCollection } from "../budget-wiring.mjs";
 import { evaluate, root, workflows } from "../workflow-graph.mjs";
-import { isRecord } from "../workflow-input.mjs";
+import { assertWorkflow, isRecord } from "../workflow-input.mjs";
 
 import { event, history, runClassifier } from "./fixtures.mjs";
 
@@ -670,4 +670,34 @@ test("every budget's saved report reaches budget-results from its one system, on
     jobs(m)["budget-results"].if = expr("always()");
   }, /ci.yml: two pushes to main share or cancel one workflow concurrency group/);
   assert.ok(LIST.endsWith("budget-sources.yaml"));
+});
+
+test("workflows whose concurrency, permissions or step conditions the audit cannot read are refused", () => {
+  /** @param {Record<string, unknown>} workflow @param {Record<string, unknown>} job @param {RegExp} expected */
+  const refused = (workflow, job, expected) =>
+    assert.throws(
+      () =>
+        assertWorkflow({
+          on: "push",
+          ...workflow,
+          jobs: { collect: { "runs-on": "ubuntu-latest", ...job } },
+        }),
+      expected,
+    );
+  refused({ concurrency: { "cancel-in-progress": false } }, {}, /unresolved workflow concurrency/);
+  refused({}, { concurrency: 42 }, /unresolved job collect concurrency/);
+  refused({}, { concurrency: { group: "g", "cancel-in-progress": [] } }, /job collect concurrency/);
+  refused({}, { permissions: { contents: 1 } }, /unresolved collect.permissions/);
+  refused({}, { steps: [{ if: ["always()"] }] }, /unresolved step collect.if/);
+  assertWorkflow({
+    on: "push",
+    concurrency: { group: "g", "cancel-in-progress": false },
+    jobs: {
+      collect: {
+        "runs-on": "ubuntu-latest",
+        permissions: { contents: "read" },
+        steps: [{ if: "always()" }],
+      },
+    },
+  });
 });
