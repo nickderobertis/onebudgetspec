@@ -19,7 +19,9 @@
 //! checkpoint and each push, a warm one with nothing new only lists conditionally, a new push
 //! costs its own download and a push that wrote a checkpoint that checkpoint's alone, answering
 //! as a cold read does. Past the fold limit, or from a listing cut short, nothing after the
-//! checkpoint is downloaded and every document carries why with no rows; a whole listing with a
+//! checkpoint is downloaded and every document carries why with no rows, the library's `Held`
+//! naming the same cause; a filled cache past its limit holds none of its rows, a saved change
+//! judged against it none either, until a new checkpoint folds it again; a whole listing with a
 //! commit missing folds past the gap. With no checkpoint every listed push is folded, warm and
 //! cold alike and as `history::fold(None, …)` folds them. A download failing midway folds
 //! nothing until a retry folds every push, and an old push listed first by key hides none.
@@ -1772,6 +1774,38 @@ fn refresh_free_text(setup: &Setup, args: &[&str]) -> String {
     run.stdout
 }
 
+/// The `marker` `history list --json` states of the repository from `setup`.
+fn listed_marker(setup: &Setup, marker: &str) -> Value {
+    let list = asked(
+        setup,
+        &[&["list", "--unit", REPOSITORY][..], &ALL_TIME].concat(),
+        0,
+        "history-list",
+    );
+    list["units"][0][marker].clone()
+}
+
+/// A checkpoint as a document names it: its hash and time, all a marker read back holds.
+fn named(checkpoint: Option<&history::Commit>) -> Option<(&str, chrono::DateTime<chrono::Utc>)> {
+    checkpoint.map(|commit| (commit.sha.as_str(), commit.committed_at))
+}
+
+/// `read`, a marker read back from a document, names what `held` holds.
+fn same_past(read: &history::PastFoldLimit, held: &history::PastFoldLimit) {
+    assert_eq!(
+        (
+            read.after_checkpoint,
+            read.fold_limit,
+            named(read.checkpoint.as_ref())
+        ),
+        (
+            held.after_checkpoint,
+            held.fold_limit,
+            named(held.checkpoint.as_ref())
+        )
+    );
+}
+
 /// An unavailable history's `--json` document nobody received exits 3 naming the write,
 /// never 2 as though it had been read.
 // Linux only: /dev/full, a device that refuses every write, exists only there.
@@ -1856,6 +1890,21 @@ fn past_the_fold_limit_no_update_is_downloaded_and_every_document_says_why() {
     }
     #[cfg(target_os = "linux")]
     unwritable_unavailable_exits_3(&setup);
+    // The library's reader holds the same cause, and nothing of the base's.
+    let held = history::held(&setup.store(&host), &unit()).expect("held");
+    let past = held.past_fold_limit().expect("held past its fold limit");
+    assert_eq!(
+        (
+            past.after_checkpoint,
+            past.fold_limit,
+            named(past.checkpoint.as_ref())
+        ),
+        (25, 20, named(Some(checkpoint)))
+    );
+    assert!(held.listing_incomplete().is_none());
+    let read: history::PastFoldLimit =
+        serde_json::from_value(listed_marker(&setup, "past_fold_limit")).expect("it reads");
+    same_past(&read, past);
     assert_eq!(
         downloaded(&host, 0),
         ["h0010"],
@@ -1877,6 +1926,130 @@ fn past_the_fold_limit_no_update_is_downloaded_and_every_document_says_why() {
         held.analyse(None, &AnalysisSettings::default()),
         expected(&history, 35)
     );
+}
+
+/// `history change <reference> --head <head> --json` of the repository from `setup`, and the
+/// same change as `history export --change` writes it.
+fn saved_change(setup: &Setup, reference: &str, head: &str) -> (Value, Value) {
+    let change = asked(
+        setup,
+        &["change", "--unit", REPOSITORY, reference, "--head", head],
+        0,
+        "history-change",
+    );
+    let out = tempfile::tempdir().expect("a directory");
+    let out_path = out.path().to_string_lossy().into_owned();
+    let held = format!("{REPOSITORY}:{reference}:{head}");
+    asked(
+        setup,
+        &[
+            "export", "--unit", REPOSITORY, "--out", &out_path, "--change", &held,
+        ],
+        0,
+        "history-index",
+    );
+    let written: Vec<_> = fs::read_dir(out.path().join("changes"))
+        .expect("the changes written")
+        .map(|entry| entry.expect("an entry").path())
+        .collect();
+    assert_eq!(written.len(), 1, "{written:?}");
+    let exported = serde_json::from_slice(&fs::read(&written[0]).expect("read")).expect("JSON");
+    (change, exported)
+}
+
+#[test]
+fn a_filled_cache_past_its_fold_limit_holds_no_row_until_a_new_checkpoint_folds_it_again() {
+    let host = Host::new();
+    let history = generated(101, 45);
+    checkpointed(&host, &history, Some(10), 15, &[]);
+    // A change CI measured, saved on its own branch.
+    let head = "c0ffee0000000000000000000000000000000101";
+    let mut run = history.run_at(15).expect("a measured commit").clone();
+    run.run.head_sha = head.into();
+    run.run.base_ref = "feature".into();
+    host.save(
+        RESULTS,
+        "r-change",
+        "feature",
+        head,
+        saved_at(&history, 15),
+        &[(RUN_FILE, serde_json::to_vec(&run).expect("a run"))],
+    );
+    let setup = Setup::new(&host, CacheKind::Host, "");
+    refresh(&setup, &["--unit", REPOSITORY]).expect_status(0);
+    let held = history::held(&setup.store(&host), &unit()).expect("held");
+    assert_eq!(
+        held.analyse(None, &AnalysisSettings::default()),
+        expected(&history, 15)
+    );
+    let (change, exported) = saved_change(&setup, "feature", head);
+    for answered in [&change, &exported] {
+        assert_eq!(answered["state"], "measured", "{answered:#}");
+        assert_ne!(answered["rows"], json!([]), "{answered:#}");
+        assert_ne!(answered["totals"]["budgets"], 0, "{answered:#}");
+    }
+
+    // Twenty more pushes and no checkpoint: 25 follow it, past the 20 a reader folds. The
+    // filled cache's rows are held no longer, and no update is downloaded.
+    for at in 16..=35 {
+        save_push(&host, &history, at, &[]);
+    }
+    branch_through(&host, &history, 35);
+    let asked_before = host.requests().len();
+    refresh(&setup, &["--unit", REPOSITORY]).expect_status(0);
+    assert_eq!(downloaded(&host, asked_before), Vec::<String>::new());
+    let checkpoint = history.commit(10);
+    assert_unavailable(
+        &setup,
+        "past_fold_limit",
+        &json!({
+            "after_checkpoint": 25,
+            "fold_limit": 20,
+            "checkpoint": {"sha": checkpoint.sha, "committed_at": checkpoint.committed_at},
+        }),
+        &format!(
+            "25 base commits follow its newest checkpoint, {}, more than the 20 a reader folds; the next base push writes a checkpoint",
+            &checkpoint.sha[..12]
+        ),
+    );
+    let held = history::held(&setup.store(&host), &unit()).expect("held");
+    assert!(held.past_fold_limit().is_some());
+    assert_eq!(
+        held.analyse(None, &AnalysisSettings::default()).budgets,
+        Vec::new()
+    );
+    // The saved change is judged against nothing: no row, no count, here and exported.
+    let (change, exported) = saved_change(&setup, "feature", head);
+    for answered in [&change, &exported] {
+        assert_eq!(answered["state"], "unavailable", "{answered:#}");
+        assert_eq!(answered["rows"], json!([]), "{answered:#}");
+        assert_eq!(answered["removed"], json!([]), "{answered:#}");
+        let totals = answered["totals"].as_object().expect("totals");
+        assert!(totals.values().all(|count| count == 0), "{answered:#}");
+        assert_eq!(answered["past_fold_limit"]["after_checkpoint"], 25);
+    }
+
+    // The next push writes a checkpoint: it alone is downloaded, and every answer is a cold
+    // read's again.
+    save_push(&host, &history, 36, &[]);
+    save_history(&host, &history, 36);
+    branch_through(&host, &history, 36);
+    let asked_before = host.requests().len();
+    refresh(&setup, &["--unit", REPOSITORY]).expect_status(0);
+    assert_eq!(downloaded(&host, asked_before), ["h0036"]);
+    let held = history::held(&setup.store(&host), &unit()).expect("held");
+    assert!(held.past_fold_limit().is_none() && held.listing_incomplete().is_none());
+    assert_eq!(
+        held.analyse(None, &AnalysisSettings::default()),
+        expected(&history, 36)
+    );
+    let landed = history.commit(30).sha.clone();
+    let (cold_held, cold_documents) = cold(&host, "build-seconds", &landed);
+    assert_eq!(held, cold_held);
+    assert_eq!(documents(&setup, "build-seconds", &landed), cold_documents);
+    let (change, _) = saved_change(&setup, "feature", head);
+    assert_eq!(change["state"], "measured", "{change:#}");
+    assert_ne!(change["rows"], json!([]));
 }
 
 #[test]
@@ -1903,6 +2076,27 @@ fn a_listing_cut_short_folds_nothing_and_a_whole_one_folds_past_a_gap() {
             "its listing of base pushes after its newest checkpoint, {}, is incomplete",
             &checkpoint.sha[..12]
         ),
+    );
+    // The library's reader holds the same cause, and nothing of the base's.
+    let held = history::held(&setup.store(&host), &unit()).expect("held");
+    let incomplete = held
+        .listing_incomplete()
+        .expect("held with its listing cut short");
+    assert_eq!(
+        named(incomplete.checkpoint.as_ref()),
+        named(Some(checkpoint))
+    );
+    assert!(held.past_fold_limit().is_none());
+    let read: history::ListingIncomplete =
+        serde_json::from_value(listed_marker(&setup, "listing_incomplete")).expect("it reads");
+    assert_eq!(
+        named(read.checkpoint.as_ref()),
+        named(incomplete.checkpoint.as_ref())
+    );
+    assert_eq!(
+        downloaded(&host, 0),
+        ["h0010"],
+        "holding it downloads nothing"
     );
     // The next listing is whole: every push is folded.
     let asked_before = host.requests().len();
@@ -2031,6 +2225,25 @@ fn a_unit_with_no_checkpoint_folds_every_listed_push_warm_and_cold_as_fold_does(
         &json!({"after_checkpoint": 9, "fold_limit": 3, "checkpoint": null}),
         "9 base commits and no checkpoint, more than the 3 a reader folds; the next base push writes a checkpoint",
     );
+    let held = history::held(
+        &limited
+            .store(&host)
+            .with_fold_limit(std::num::NonZeroU32::new(3).expect("3")),
+        &unit(),
+    )
+    .expect("held");
+    let past = held.past_fold_limit().expect("held past its fold limit");
+    assert_eq!(
+        (
+            past.after_checkpoint,
+            past.fold_limit,
+            past.checkpoint.as_ref()
+        ),
+        (9, 3, None)
+    );
+    let read: history::PastFoldLimit =
+        serde_json::from_value(listed_marker(&limited, "past_fold_limit")).expect("it reads");
+    same_past(&read, past);
     assert_eq!(downloaded(&host, asked_before), ["r0010"]);
 
     // A listing cut short downloads nothing at all.
@@ -2045,6 +2258,43 @@ fn a_unit_with_no_checkpoint_folds_every_listed_push_warm_and_cold_as_fold_does(
         "listing_incomplete",
         &json!({"checkpoint": null}),
         "its listing of base pushes is incomplete, and it has no checkpoint",
+    );
+    let held = history::held(&cut_setup.store(&cut), &unit()).expect("held");
+    let incomplete = held
+        .listing_incomplete()
+        .expect("held with its listing cut short");
+    assert_eq!(incomplete.checkpoint, None);
+    assert!(held.past_fold_limit().is_none());
+    let read: history::ListingIncomplete =
+        serde_json::from_value(listed_marker(&cut_setup, "listing_incomplete")).expect("it reads");
+    assert_eq!(read.checkpoint, None);
+
+    // A listing cut short before it lists any base push is unavailable too, never empty, and
+    // the next, whole, folds every push.
+    let before_any = Host::new();
+    checkpointed(&before_any, &history, None, 9, &skipped);
+    before_any.cut(RESULTS, 0);
+    let before_any_setup = Setup::new(&before_any, CacheKind::Host, "");
+    refresh(&before_any_setup, &["--unit", REPOSITORY]).expect_status(0);
+    assert_eq!(downloaded(&before_any, 0), Vec::<String>::new());
+    assert_unavailable(
+        &before_any_setup,
+        "listing_incomplete",
+        &json!({"checkpoint": null}),
+        "its listing of base pushes is incomplete, and it has no checkpoint",
+    );
+    let held = history::held(&before_any_setup.store(&before_any), &unit()).expect("held");
+    assert_eq!(
+        held.listing_incomplete().map(|why| why.checkpoint.clone()),
+        Some(None)
+    );
+    refresh(&before_any_setup, &["--unit", REPOSITORY]).expect_status(0);
+    let held = history::held(&before_any_setup.store(&before_any), &unit()).expect("held");
+    assert!(held.listing_incomplete().is_none() && held.past_fold_limit().is_none());
+    assert_eq!(
+        held,
+        cold(&before_any, "build-seconds", &landed).0,
+        "the whole listing folds as a cold read does"
     );
 
     // A whole listing with no push is a history begun: complete and empty.
