@@ -131,8 +131,8 @@ fn real(count: usize) -> f64 {
     f64::from(u32::try_from(count).expect("a small count"))
 }
 
-/// Budget `index` of a generated history: in a folder by its index, every seventh stepping
-/// up halfway, every eleventh drifting up over the second half.
+/// Budget `index` of a generated history: some step and some drift, so that `shifts` has
+/// shifts and gradual moves to answer and rows are ranked by a change.
 fn budget(index: usize) -> BudgetScenario {
     let mut budget = BudgetScenario::new(
         format!("budget-{index:05}"),
@@ -361,8 +361,9 @@ fn shifts_and_lists_across_repositories_hold_what_a_few_repositories_and_a_page_
     let threads = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
     let mut report = String::new();
     let mut failed = Vec::new();
-    // As many repositories as are read at once and three times as many, each of a few
-    // budgets, then as many of many more budgets.
+    // Three times the repositories read at once must hold no more than as many, and five
+    // times the budgets only what reading them takes: the old cross-repository list and
+    // shifts held every repository, every row and every budget's analysis together.
     for (units, budgets) in [
         (UNITS_AT_ONCE, 120),
         (3 * UNITS_AT_ONCE, 120),

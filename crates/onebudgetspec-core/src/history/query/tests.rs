@@ -855,7 +855,8 @@ fn lists_as_before(reader: &Reader<'_>, loaded: &[Loaded], query: &ListQuery) ->
         }
     }
     if query.cursor.is_some() {
-        // The rest, as one more page.
+        // Where the rows end, to ask from just before, at and just past it: what the
+        // pages not walked hold, counted from the whole history's answer alone.
         let rest = whole_list(
             loaded,
             &ListQuery {
