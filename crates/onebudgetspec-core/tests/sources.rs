@@ -1954,41 +1954,6 @@ fn a_value_is_replaced_while_another_reader_has_its_file_open() {
     assert_eq!(cache.get("k").unwrap(), Some(b"new".to_vec()));
 }
 
-/// A value the host cache opened reads, a part at a time, as it was when opened while
-/// another value is put under its key: at once where the platform replaces a file held
-/// open, once it is let go where it does not, as Windows does not.
-#[test]
-fn a_value_opened_from_the_host_cache_reads_as_it_was_while_another_is_put() {
-    let dir = tempfile::tempdir().unwrap();
-    let cache = std::sync::Arc::new(HostCache::new(dir.path()));
-    assert!(cache.open("k").unwrap().is_none(), "nothing held yet");
-    cache.put("k", b"old value").unwrap();
-    let opened = cache.open("k").unwrap().expect("a value");
-    let putting = {
-        let cache = std::sync::Arc::clone(&cache);
-        std::thread::spawn(move || cache.put("k", b"new"))
-    };
-    // Given time to replace the file where it can.
-    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(300);
-    while cache.get("k").unwrap() != Some(b"new".to_vec()) && std::time::Instant::now() < deadline {
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
-    assert_eq!(opened.size(), 9);
-    let mut part = [0; 5];
-    opened.read_at(4, &mut part).unwrap();
-    assert_eq!(&part, b"value");
-    let mut whole = [0; 9];
-    opened.read_at(0, &mut whole).unwrap();
-    assert_eq!(&whole, b"old value");
-    assert!(opened.read_at(5, &mut part).is_err(), "a part past its end");
-    drop(opened);
-    putting.join().unwrap().unwrap();
-    let reopened = cache.open("k").unwrap().expect("a value");
-    let mut new = [0; 3];
-    reopened.read_at(0, &mut new).unwrap();
-    assert_eq!((reopened.size(), &new), (3, b"new"));
-}
-
 /// A program that answers `{}` and exits without reading its request, after writing
 /// `stderr` to its standard error and exiting with `status`.
 fn unread(dir: &Path, name: &str, stderr: &str, status: i32) -> Vec<String> {

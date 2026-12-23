@@ -90,6 +90,8 @@ impl From<ProviderError> for HistoryError {
 pub struct Store {
     provider: Box<dyn Provider>,
     cache: Box<dyn Cache>,
+    /// The host cache's files, read a part at a time, when `cache` is the host cache.
+    host: Option<HostCache>,
     notice: Box<dyn Fn(&str) + Send + Sync>,
     working_directory: PathBuf,
     spent: Mutex<Cost>,
@@ -110,9 +112,13 @@ impl Store {
     /// process's working directory.
     #[must_use]
     pub fn new(provider: impl Provider + 'static, cache: impl Cache + 'static) -> Self {
+        let host = (&cache as &dyn std::any::Any)
+            .downcast_ref::<HostCache>()
+            .map(|host| HostCache::new(host.directory()));
         Self {
             provider: Box::new(provider),
             cache: Box::new(cache),
+            host,
             notice: Box::new(|line| eprintln!("onebudgetspec: {line}")),
             working_directory: std::env::current_dir().unwrap_or_default(),
             spent: Mutex::new(Cost::default()),
@@ -869,6 +875,15 @@ impl Reader<'_> {
         self.store.cache.as_ref()
     }
 
+    /// The value held under `key`, opened to be read a part at a time: from its file in the
+    /// host cache, else got whole from the cache.
+    fn open_value(&self, key: &str) -> Result<Option<Box<dyn CachedValue>>, HistoryError> {
+        Ok(match &self.store.host {
+            Some(host) => host.open_value(key),
+            None => self.cache().get(key)?.map(super::cache::in_memory),
+        })
+    }
+
     fn provider(&self) -> &dyn Provider {
         self.store.provider.as_ref()
     }
@@ -1251,8 +1266,7 @@ impl Reader<'_> {
     }
 
     fn holds(&self, key: &str) -> bool {
-        self.cache()
-            .open(&self.key(KeyKind::Entry, key))
+        self.open_value(&self.key(KeyKind::Entry, key))
             .ok()
             .flatten()
             .and_then(Framed::read)
@@ -1263,8 +1277,7 @@ impl Reader<'_> {
     /// [`Reader::entry`] downloads it.
     fn entry_framed(&self, key: &str) -> Result<Framed, HistoryError> {
         if let Some(framed) = self
-            .cache()
-            .open(&self.key(KeyKind::Entry, key))?
+            .open_value(&self.key(KeyKind::Entry, key))?
             .and_then(Framed::read)
         {
             return Ok(framed);
@@ -1504,8 +1517,7 @@ impl Reader<'_> {
     fn held_opened(&self) -> Result<Held, HistoryError> {
         let (sources, built_from, derived_key) = self.derived_sources()?;
         match self
-            .cache()
-            .open(&derived_key)?
+            .open_value(&derived_key)?
             .and_then(|value| Held::open(value, &self.unit.base_ref, &built_from))
         {
             Some(Opened::Lazily(held)) => Ok(held),
@@ -1521,8 +1533,7 @@ impl Reader<'_> {
     fn held_now(&self) -> Result<Held, HistoryError> {
         let (sources, built_from, derived_key) = self.derived_sources()?;
         let opened = self
-            .cache()
-            .open(&derived_key)?
+            .open_value(&derived_key)?
             .and_then(|value| Held::open(value, &self.unit.base_ref, &built_from));
         match opened {
             Some(Opened::Lazily(held)) => match held.whole() {
