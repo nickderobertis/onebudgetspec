@@ -1035,3 +1035,102 @@ fn generated_repositories_lists_and_shifts_answer_as_their_whole_histories_do() 
         "{refused:?}"
     );
 }
+
+/// A provider that panics when asked about any of `panics`, recording each repository it is
+/// asked about.
+struct Panicking<P> {
+    provider: P,
+    panics: BTreeSet<String>,
+    asked: std::sync::Arc<std::sync::Mutex<BTreeSet<String>>>,
+}
+
+impl<P: Provider> Panicking<P> {
+    fn asked(&self, repository: &str) {
+        self.asked
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(repository.to_owned());
+        assert!(!self.panics.contains(repository), "a provider that panics");
+    }
+}
+
+impl<P: Provider> Provider for Panicking<P> {
+    fn workspace(&self, directory: &Path) -> Result<Workspace, ProviderError> {
+        self.provider.workspace(directory)
+    }
+
+    fn entries(&self, query: &EntriesQuery) -> Result<Listing, ProviderError> {
+        self.asked(&query.repository);
+        self.provider.entries(query)
+    }
+
+    fn entry(
+        &self,
+        repository: &str,
+        key: &str,
+        output: &Path,
+    ) -> Result<Downloaded, ProviderError> {
+        self.asked(repository);
+        self.provider.entry(repository, key, output)
+    }
+
+    fn commits(&self, query: &CommitsQuery) -> Result<CommitListing, ProviderError> {
+        self.asked(&query.repository);
+        self.provider.commits(query)
+    }
+}
+
+/// A question asked of a reader, its answer dropped.
+type Asked<'a> = dyn Fn(&Reader<'_>) -> Result<(), QueryError> + 'a;
+
+#[test]
+fn a_repository_whose_reading_panics_refuses_the_question_and_every_other_is_still_read() {
+    let histories: Vec<Generated> = (0..9)
+        .map(|index| many(&format!("example.test/panics/unit-{index}"), 3, 0, 12))
+        .collect();
+    let named: Vec<String> = histories
+        .iter()
+        .map(|history| history.base.repository.clone())
+        .collect();
+    let sources = sources();
+    let setup = HistorySetup::default();
+    let unreadable = Err(QueryError::Invalid(
+        "a repository's history could not be read".into(),
+    ));
+    let questions: [(&str, &Asked<'_>); 2] = [
+        ("list", &|reader| {
+            let mut query = ListQuery::new();
+            query.units.clone_from(&named);
+            list(reader, &query).map(drop)
+        }),
+        ("shifts", &|reader| {
+            let mut query = ShiftsQuery::new();
+            query.units.clone_from(&named);
+            shifts(reader, &query).map(drop)
+        }),
+    ];
+    // One repository, read by whichever thread takes it; then every one, so that the thread
+    // asking takes one too.
+    let one = BTreeSet::from([named[2].clone()]);
+    let every: BTreeSet<String> = named.iter().cloned().collect();
+    for ((name, ask), panics) in questions
+        .iter()
+        .flat_map(|question| [(question, &one), (question, &every)])
+    {
+        let asked = std::sync::Arc::default();
+        let provider = Panicking {
+            provider: crate::testing::provider_of(&histories).expect("a provider"),
+            panics: panics.clone(),
+            asked: std::sync::Arc::clone(&asked),
+        };
+        let store = Store::new(provider, InMemory::default()).with_notice(|_| {});
+        let reader = Reader::new(&store, &sources, &setup);
+        assert_eq!(ask(&reader), unreadable, "{name}");
+        // Each thread went on to the repositories after one that panicked.
+        let asked = asked
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        assert_eq!(asked, every, "{name}");
+    }
+}

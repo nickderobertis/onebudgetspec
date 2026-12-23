@@ -1050,11 +1050,16 @@ pub const UNITS_AT_ONCE: usize = crate::history::query::UNITS_AT_ONCE;
 /// # Errors
 /// When the runs of one cannot be packed.
 pub fn store_of(histories: &[Generated]) -> Result<Store, String> {
+    Ok(Store::new(provider_of(histories)?, InMemory::default()))
+}
+
+/// The provider [`store_of`] reads through.
+pub(crate) fn provider_of(histories: &[Generated]) -> Result<impl Provider + use<>, String> {
     let mut filled = std::collections::HashMap::new();
     for history in histories {
         filled.insert(history.base.repository.clone(), history.filled(&[])?);
     }
-    Ok(Store::new(Several(filled), InMemory::default()))
+    Ok(Several(filled))
 }
 
 /// The providers of several generated histories, each answering for its own repository.

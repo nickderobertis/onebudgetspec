@@ -240,6 +240,9 @@ fn each_unit<R: Send>(
     units: &[Unit],
     work: impl Fn(&Unit) -> Result<R, QueryError> + Sync,
 ) -> Result<Vec<R>, QueryError> {
+    // Unwind safe because nothing a panicking repository leaves half done is read: its
+    // answer is an error, and every question returns the first error before it reads what
+    // the work shares, such as a list's kept rows; the cache is written a whole file at once.
     let guarded = |unit: &Unit| {
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work(unit))).unwrap_or_else(|_| {
             Err(QueryError::Invalid(
@@ -248,9 +251,6 @@ fn each_unit<R: Send>(
         })
     };
     let threads = UNITS_AT_ONCE.min(units.len());
-    if threads <= 1 {
-        return units.iter().map(guarded).collect();
-    }
     let answers: Vec<Mutex<Option<Result<R, QueryError>>>> =
         units.iter().map(|_| Mutex::new(None)).collect();
     let next = AtomicUsize::new(0);
@@ -266,8 +266,10 @@ fn each_unit<R: Send>(
     };
     let drain = &drain;
     std::thread::scope(|scope| {
-        // A thread that cannot be started leaves its repositories to the others and to this
-        // one; a worker never panics, as each repository's work is guarded.
+        // A thread the host refuses to start leaves its repositories to the others and to
+        // this one, which drains the same queue: no test can make the host refuse, and this
+        // thread alone drains it for a question of one repository, as every test of one
+        // asks. A worker never panics, as each repository's work is guarded.
         let workers: Vec<_> = (1..threads)
             .filter_map(|_| std::thread::Builder::new().spawn_scoped(scope, drain).ok())
             .collect();
