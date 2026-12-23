@@ -3100,3 +3100,79 @@ fn a_derived_file_of_the_layout_before_is_read_through_the_store_and_written_aga
     );
     assert_eq!(store.spent().since(spent).requests(), 0, "asking nothing");
 }
+
+/// A cache that holds what it is given, counting each value put under `key`.
+struct CountingPuts {
+    values: Memory,
+    key: &'static str,
+    puts: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl Cache for CountingPuts {
+    fn get(&self, key: &str) -> Result<Option<Vec<u8>>, CacheError> {
+        self.values.get(key)
+    }
+
+    fn put(&self, key: &str, value: &[u8]) -> Result<(), CacheError> {
+        if key == self.key {
+            self.puts.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+        self.values.put(key, value)
+    }
+}
+
+/// A budget whose record begins with more than the first bytes a scan of the derived file
+/// reads of each, its budgets file named by a long path, is read whole as the scan finds it,
+/// and answers as the history read whole does, the file never rebuilt.
+#[test]
+fn a_record_longer_at_its_start_than_a_scan_first_reads_is_read_whole() {
+    use onebudgetspec_core::history::{BudgetQuery, Reader};
+    let long = format!("{}budgets.yaml", "folder/".repeat(700));
+    assert!(long.len() > 4096, "past what a scan first reads");
+    let mut scenario = Scenario::new(53, 12);
+    let mut budget = BudgetScenario::new("deep", 5.0, 0.5);
+    budget.file.clone_from(&long);
+    scenario.budgets = vec![BudgetScenario::new("alongside", 3.0, 0.5), budget];
+    let generated = scenario.generate();
+    let puts = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let memory = Memory::default();
+    let store = Store::new(
+        Serving::newest(&generated),
+        CountingPuts {
+            values: memory.clone(),
+            key: DERIVED_KEY,
+            puts: std::sync::Arc::clone(&puts),
+        },
+    );
+    let unit = Unit::new("owner/repo");
+    let held = history::held(&store, &unit).unwrap();
+    assert_eq!(
+        puts.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "written once"
+    );
+    let derived = memory.value(DERIVED_KEY).unwrap();
+
+    let sources = Sources::new(env!("CARGO_MANIFEST_DIR"));
+    let setup = HistorySetup::default();
+    let reader = Reader::new(&store, &sources, &setup);
+    let mut query = BudgetQuery::new("owner/repo", "deep");
+    query.file = Some(long.clone());
+    query.since = generated
+        .base
+        .commits
+        .iter()
+        .map(|commit| commit.committed_at)
+        .min();
+    let answer = history::budget(&reader, &query).unwrap();
+    assert_eq!(answer.row.file, long);
+    let read = held.budget(&long, "deep").expect("held");
+    assert_eq!(answer.points.len(), held.measurements(read).len());
+    assert_eq!(
+        puts.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "never rebuilt"
+    );
+    let unchanged = memory.value(DERIVED_KEY).as_ref() == Some(&derived);
+    assert!(unchanged, "the derived file as it was written");
+}
