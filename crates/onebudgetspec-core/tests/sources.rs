@@ -2771,14 +2771,10 @@ impl Provider for ServingEach {
     }
 }
 
-/// A list across repositories whose derived file proves damaged only once some of its rows
-/// were offered to the page gives what it gives over files that hold together: no row twice,
-/// none of another repository's left out, the same totals and cursor, the file rebuilt.
-#[test]
-fn a_list_across_repositories_over_a_record_found_damaged_answers_as_over_whole_files() {
-    use onebudgetspec_core::history::{ListQuery, Reader};
+/// Two repositories' histories, of 30 budgets and of 12, and a window covering both.
+fn two_repositories() -> (Vec<onebudgetspec_core::testing::Generated>, Span) {
     let generate = |repository: &str, seed: u64, budgets: usize| {
-        let mut scenario = Scenario::new(seed, 8);
+        let mut scenario = Scenario::new(seed, 24);
         scenario.repository = repository.into();
         scenario.budgets = (0..budgets)
             .map(|index| {
@@ -2788,70 +2784,103 @@ fn a_list_across_repositories_over_a_record_found_damaged_answers_as_over_whole_
                     1.0,
                 );
                 if index % 3 == 0 {
-                    budget.events.push(Event::Shift { at: 4, by: 5.0 });
+                    budget.events.push(Event::Shift { at: 12, by: 8.0 });
                 }
                 budget
             })
             .collect();
         scenario.generate()
     };
-    let (alpha, beta) = ("owner/alpha", "owner/beta");
-    let histories = [generate(alpha, 41, 30), generate(beta, 43, 12)];
-    let since = histories
-        .iter()
-        .flat_map(|history| &history.base.commits)
-        .map(|commit| commit.committed_at)
-        .min()
-        .unwrap()
-        - chrono::Duration::days(1);
-    let memory = Memory::default();
-    let store = Store::new(
+    let histories = vec![generate(ALPHA, 41, 30), generate(BETA, 43, 12)];
+    let times = || {
+        histories
+            .iter()
+            .flat_map(|history| &history.base.commits)
+            .map(|commit| commit.committed_at)
+    };
+    let span = Span {
+        since: times().min().unwrap() - chrono::Duration::days(1),
+        until: times().max().unwrap() + chrono::Duration::days(1),
+    };
+    (histories, span)
+}
+
+/// A window every question of [`two_repositories`] asks over, so that answers asked apart
+/// are alike.
+#[derive(Clone, Copy)]
+struct Span {
+    since: chrono::DateTime<Utc>,
+    until: chrono::DateTime<Utc>,
+}
+
+const ALPHA: &str = "owner/alpha";
+const BETA: &str = "owner/beta";
+const ALPHA_DERIVED: &str = "v1/derived/owner/alpha/main";
+
+/// A store serving each of `histories` its own compact history through `cache`.
+fn serving_each(
+    histories: &[onebudgetspec_core::testing::Generated],
+    cache: impl Cache + 'static,
+) -> Store {
+    Store::new(
         ServingEach(
             histories
                 .iter()
                 .map(|history| (history.base.repository.clone(), Serving::newest(history)))
                 .collect(),
         ),
-        memory.clone(),
-    );
+        cache,
+    )
+}
+
+/// Derived file `bytes` with the JSON of its last record, its budget's declarations, made
+/// unreadable: a scan of its records finds nothing wrong, and every other budget is worked
+/// out before it is read.
+fn last_record_damaged(bytes: &[u8]) -> Vec<u8> {
+    let mut bytes = bytes.to_vec();
+    let needle = b"{\"versions\"";
+    let at = bytes
+        .windows(needle.len())
+        .rposition(|window| window == needle)
+        .expect("a record's declarations");
+    bytes[at] = b'#';
+    bytes
+}
+
+fn list_of(span: Span, limit: u32) -> onebudgetspec_core::history::ListQuery {
+    let mut query = onebudgetspec_core::history::ListQuery::new();
+    query.units = vec![ALPHA.into(), BETA.into()];
+    query.since = Some(span.since);
+    query.until = Some(span.until);
+    query.limit = std::num::NonZeroU32::new(limit);
+    query
+}
+
+/// A list across repositories whose derived file proves damaged only once some of its rows
+/// were offered to the page gives what it gives over files that hold together: no row twice,
+/// none of another repository's left out, the same totals and cursor, the file rebuilt.
+#[test]
+fn a_list_across_repositories_over_a_record_found_damaged_answers_as_over_whole_files() {
+    use onebudgetspec_core::history::Reader;
+    let (histories, span) = two_repositories();
+    let memory = Memory::default();
+    let store = serving_each(&histories, memory.clone());
     let sources = Sources::new(env!("CARGO_MANIFEST_DIR"));
     let setup = HistorySetup::default();
     let reader = Reader::new(&store, &sources, &setup);
-    let query = |limit: u32| {
-        let mut query = ListQuery::new();
-        query.units = vec![alpha.into(), beta.into()];
-        query.since = Some(since);
-        query.until = Some(Utc::now());
-        query.limit = std::num::NonZeroU32::new(limit);
-        query
-    };
     let answer = |limit: u32| {
-        let list = history::list(&reader, &query(limit)).unwrap();
+        let list = history::list(&reader, &list_of(span, limit)).unwrap();
         (list.rows, list.totals, list.next_cursor)
     };
     let whole = [answer(1_000), answer(10)];
     assert_eq!(whole[0].0.len(), 42, "every budget's row");
-    let alpha_key = "v1/derived/owner/alpha/main";
-    let written = memory.value(alpha_key).expect("alpha's derived file");
-
-    // The JSON of the last record, its budget's declarations, made unreadable: every other
-    // budget of alpha is worked out, and its row offered, before it is found.
-    let damaged = |bytes: &[u8]| {
-        let mut bytes = bytes.to_vec();
-        let needle = b"{\"versions\"";
-        let at = bytes
-            .windows(needle.len())
-            .rposition(|window| window == needle)
-            .expect("a record's declarations");
-        bytes[at] = b'#';
-        bytes
-    };
+    let written = memory.value(ALPHA_DERIVED).expect("alpha's derived file");
     for (limit, whole) in [1_000, 10].into_iter().zip(&whole) {
         memory
             .0
             .lock()
             .unwrap()
-            .insert(alpha_key.into(), damaged(&written));
+            .insert(ALPHA_DERIVED.into(), last_record_damaged(&written));
         let answered = answer(limit);
         let mut keys: Vec<_> = answered
             .0
@@ -2862,8 +2891,135 @@ fn a_list_across_repositories_over_a_record_found_damaged_answers_as_over_whole_
         keys.dedup();
         assert_eq!(keys.len(), answered.0.len(), "no row twice, {limit} a page");
         assert_eq!(&answered, whole, "{limit} a page");
-        assert_eq!(memory.value(alpha_key), Some(written.clone()), "rebuilt");
+        assert!(
+            memory.value(ALPHA_DERIVED).as_ref() == Some(&written),
+            "rebuilt, {limit} a page"
+        );
     }
+}
+
+/// A question of one repository, `tree`, `budget` of the budget whose record is damaged
+/// and of another, and `shifts`, over a derived file whose last record proves damaged as
+/// it is read, answers as over the file whole, which it leaves rebuilt where it read that
+/// record.
+#[test]
+fn a_question_of_one_repository_over_a_record_found_damaged_answers_and_rebuilds_the_file() {
+    use onebudgetspec_core::history::{BudgetQuery, Reader, ShiftsQuery, TreeQuery};
+    let (histories, span) = two_repositories();
+    let memory = Memory::default();
+    let store = serving_each(&histories, memory.clone());
+    let sources = Sources::new(env!("CARGO_MANIFEST_DIR"));
+    let setup = HistorySetup::default();
+    let reader = Reader::new(&store, &sources, &setup);
+    let mut tree = TreeQuery::new(ALPHA);
+    tree.since = Some(span.since);
+    tree.until = Some(span.until);
+    let budget = |id: &str| {
+        let mut budget = BudgetQuery::new(ALPHA, id);
+        budget.since = Some(span.since);
+        budget.until = Some(span.until);
+        budget
+    };
+    let mut shifts = ShiftsQuery::new();
+    shifts.units = vec![ALPHA.into()];
+    shifts.since = Some(span.since);
+    shifts.until = Some(span.until);
+    let ask = || {
+        (
+            history::tree(&reader, &tree).unwrap(),
+            history::budget(&reader, &budget("budget-29")).unwrap(),
+            history::budget(&reader, &budget("budget-03")).unwrap(),
+            history::shifts(&reader, &shifts).unwrap(),
+        )
+    };
+    let whole = ask();
+    assert!(!whole.3.shifts.is_empty(), "shifts to answer");
+    let written = memory.value(ALPHA_DERIVED).expect("alpha's derived file");
+    let damage = || {
+        memory
+            .0
+            .lock()
+            .unwrap()
+            .insert(ALPHA_DERIVED.into(), last_record_damaged(&written));
+    };
+    // Whether each reads the damaged record: one budget's question reads that budget's
+    // alone, and leaves a record it never read as it found it.
+    let questions: [(&str, bool, &dyn Fn() -> bool); 4] = [
+        ("tree", true, &|| {
+            history::tree(&reader, &tree).unwrap() == whole.0
+        }),
+        ("the damaged budget", true, &|| {
+            history::budget(&reader, &budget("budget-29")).unwrap() == whole.1
+        }),
+        ("another budget", false, &|| {
+            history::budget(&reader, &budget("budget-03")).unwrap() == whole.2
+        }),
+        ("shifts", true, &|| {
+            history::shifts(&reader, &shifts).unwrap() == whole.3
+        }),
+    ];
+    for (name, reads_it, answers_as_whole) in questions {
+        damage();
+        assert!(answers_as_whole(), "{name}");
+        let rebuilt = memory.value(ALPHA_DERIVED).as_ref() == Some(&written);
+        assert_eq!(
+            rebuilt, reads_it,
+            "{name}: rebuilt where it read the record"
+        );
+    }
+}
+
+/// A cache that holds what it is given but for repository alpha's derived file, which it
+/// keeps as it was: a rebuilt file is never read back.
+struct Forgetful(Memory);
+
+impl Cache for Forgetful {
+    fn get(&self, key: &str) -> Result<Option<Vec<u8>>, CacheError> {
+        self.0.get(key)
+    }
+
+    fn put(&self, key: &str, value: &[u8]) -> Result<(), CacheError> {
+        if key == ALPHA_DERIVED {
+            return Ok(());
+        }
+        self.0.put(key, value)
+    }
+}
+
+/// Over a derived file that stays damaged however often it is rebuilt, a list across
+/// repositories is refused, saying so, rather than answering with some rows or asking
+/// again without end; a question of that repository alone answers from the history rebuilt.
+#[test]
+fn a_list_over_a_derived_file_that_stays_damaged_is_refused() {
+    use onebudgetspec_core::history::{BudgetQuery, QueryError, Reader};
+    let (histories, span) = two_repositories();
+    let memory = Memory::default();
+    let filling = serving_each(&histories, memory.clone());
+    let sources = Sources::new(env!("CARGO_MANIFEST_DIR"));
+    let setup = HistorySetup::default();
+    let mut budget = BudgetQuery::new(ALPHA, "budget-29");
+    budget.since = Some(span.since);
+    budget.until = Some(span.until);
+    let whole = history::budget(&Reader::new(&filling, &sources, &setup), &budget).unwrap();
+    history::list(&Reader::new(&filling, &sources, &setup), &list_of(span, 50)).unwrap();
+    let written = memory.value(ALPHA_DERIVED).expect("alpha's derived file");
+    memory
+        .0
+        .lock()
+        .unwrap()
+        .insert(ALPHA_DERIVED.into(), last_record_damaged(&written));
+
+    let store = serving_each(&histories, Forgetful(memory.clone()));
+    let reader = Reader::new(&store, &sources, &setup);
+    match history::list(&reader, &list_of(span, 50)) {
+        Err(QueryError::History(error)) => assert!(
+            error.reason.contains("did not hold together, even rebuilt"),
+            "{}",
+            error.reason
+        ),
+        other => panic!("refused, not {other:?}"),
+    }
+    assert_eq!(history::budget(&reader, &budget).unwrap(), whole);
 }
 
 /// A derived file an earlier release wrote, of the layout before, over a history whose
