@@ -146,6 +146,90 @@ pub trait Cache: Send + Sync {
     }
 }
 
+/// A cached value opened to be read a part at a time: every part read is of the value as it
+/// was opened, whatever is put under its key meanwhile.
+pub(crate) trait CachedValue: Send + Sync {
+    /// How many bytes it holds.
+    fn size(&self) -> u64;
+
+    /// Fill `buffer` with its bytes from `offset` on.
+    ///
+    /// # Errors
+    /// When they cannot be read, or run past its end.
+    fn read_at(&self, offset: u64, buffer: &mut [u8]) -> Result<(), CacheError>;
+}
+
+/// `bytes`, a value got whole, as a value opened to be read a part at a time.
+pub(crate) fn in_memory(bytes: Vec<u8>) -> Box<dyn CachedValue> {
+    Box::new(InMemory(bytes))
+}
+
+/// A value got whole, its parts read from memory.
+struct InMemory(Vec<u8>);
+
+impl CachedValue for InMemory {
+    fn size(&self) -> u64 {
+        self.0.len() as u64
+    }
+
+    fn read_at(&self, offset: u64, buffer: &mut [u8]) -> Result<(), CacheError> {
+        let part = usize::try_from(offset)
+            .ok()
+            .and_then(|start| self.0.get(start..start.checked_add(buffer.len())?))
+            .ok_or_else(|| CacheError::new("a part past the end of a cached value"))?;
+        buffer.copy_from_slice(part);
+        Ok(())
+    }
+}
+
+/// A value of the host cache: its file, held open, so that a value put meanwhile, which
+/// replaces the file, leaves what is read of this one whole.
+struct OpenFile {
+    file: File,
+    size: u64,
+    path: PathBuf,
+}
+
+impl CachedValue for OpenFile {
+    fn size(&self) -> u64 {
+        self.size
+    }
+
+    fn read_at(&self, offset: u64, buffer: &mut [u8]) -> Result<(), CacheError> {
+        let past = || CacheError::new(format!("{} is shorter than it was", self.path.display()));
+        if offset
+            .checked_add(buffer.len() as u64)
+            .is_none_or(|end| end > self.size)
+        {
+            return Err(past());
+        }
+        read_exact_at(&self.file, buffer, offset).map_err(|error| {
+            CacheError::new(format!("{} cannot be read: {error}", self.path.display()))
+        })
+    }
+}
+
+#[cfg(unix)]
+fn read_exact_at(file: &File, buffer: &mut [u8], offset: u64) -> io::Result<()> {
+    std::os::unix::fs::FileExt::read_exact_at(file, buffer, offset)
+}
+
+#[cfg(windows)]
+fn read_exact_at(file: &File, mut buffer: &mut [u8], mut offset: u64) -> io::Result<()> {
+    while !buffer.is_empty() {
+        match std::os::windows::fs::FileExt::seek_read(file, buffer, offset) {
+            Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
+            Ok(read) => {
+                buffer = &mut std::mem::take(&mut buffer)[read..];
+                offset += read as u64;
+            }
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
+}
+
 /// The default cache: one directory per host and user, shared by every program that uses
 /// the library, its writes atomic. A claim is an operating system lock on a file beside the
 /// value, so it ends the moment its holder ends, however it ends; a stamp beside the lock
@@ -297,6 +381,17 @@ impl HostCache {
         write_atomically(path, &bytes).map_err(|error| self.failed(&error))
     }
 
+    /// The value held under `key`, its file held open to be read a part at a time, or
+    /// `None` when it holds none. A value put meanwhile replaces the file under its name,
+    /// on Windows too, and leaves the file held open whole.
+    pub(crate) fn open_value(&self, key: &str) -> Option<Box<dyn CachedValue>> {
+        // A file that cannot be opened is fetched again, never an error, as for `get`.
+        let path = self.value_path(key);
+        let file = open_shared(&path).ok()?;
+        let size = file.metadata().ok()?.len();
+        Some(Box::new(OpenFile { file, size, path }))
+    }
+
     fn failed(&self, error: &dyn fmt::Display) -> CacheError {
         CacheError::new(format!(
             "the cache directory {} cannot be written: {error}",
@@ -434,6 +529,24 @@ fn is_device_name(name: &str) -> bool {
 
 /// Write `bytes` to `path` whole or not at all, creating its directory.
 pub(crate) fn write_atomically(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    // A reader may hold the file it replaces open, as a question reading a derived file a
+    // part at a time does: on Windows it is replaced as POSIX renames it, the reader keeping
+    // the file it opened.
+    #[cfg(windows)]
+    let replace = windows::replace;
+    // Elsewhere a rename does that already.
+    #[cfg(not(windows))]
+    let replace = |file, _: &Path| Err(file);
+    write_replacing(path, bytes, replace)
+}
+
+/// [`write_atomically`], the file written first handed to `replace` to be put in `path`'s
+/// place, and renamed there in the ordinary way where `replace` gives it back.
+fn write_replacing(
+    path: &Path,
+    bytes: &[u8],
+    replace: impl FnOnce(tempfile::NamedTempFile, &Path) -> Result<(), tempfile::NamedTempFile>,
+) -> io::Result<()> {
     let directory = match path.parent() {
         Some(parent) if !parent.as_os_str().is_empty() => parent,
         _ => Path::new("."),
@@ -444,8 +557,13 @@ pub(crate) fn write_atomically(path: &Path, bytes: &[u8]) -> io::Result<()> {
         .prefix(".onebudgetspec-")
         .tempfile_in(directory)?;
     file.write_all(bytes)?;
-    // Windows refuses for a moment to replace a file another process has open, as a
-    // reader of this cache may; the replacement is tried again until it is let go.
+    let mut file = match replace(file, path) {
+        Ok(()) => return Ok(()),
+        Err(file) => file,
+    };
+    // Where that cannot be done, as on a file system that does not offer it, Windows
+    // refuses for a moment to replace a file another process has open; the replacement is
+    // tried again until it is let go.
     let mut tries = 1;
     loop {
         match file.persist(path) {
@@ -456,6 +574,119 @@ pub(crate) fn write_atomically(path: &Path, bytes: &[u8]) -> io::Result<()> {
                 std::thread::sleep(std::time::Duration::from_millis(20));
             }
             Err(error) => return Err(error.error),
+        }
+    }
+}
+
+/// The file at `path`, opened to be read while another is put in its place: on Windows, it
+/// lets its name be given to another file.
+fn open_shared(path: &Path) -> io::Result<File> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+        };
+        OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+            .open(path)
+    }
+    #[cfg(not(windows))]
+    File::open(path)
+}
+
+#[cfg(windows)]
+mod windows {
+    use std::io;
+    use std::os::windows::ffi::OsStrExt;
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::AsRawHandle;
+    use std::path::Path;
+
+    use tempfile::NamedTempFile;
+    use windows_sys::Win32::Storage::FileSystem::{
+        DELETE, FILE_ATTRIBUTE_NORMAL, FILE_BASIC_INFO, FILE_RENAME_INFO, FILE_SHARE_DELETE,
+        FILE_SHARE_READ, FILE_SHARE_WRITE, FileBasicInfo, FileRenameInfoEx,
+        SetFileInformationByHandle,
+    };
+
+    /// `FILE_RENAME_FLAG_REPLACE_IF_EXISTS` and `FILE_RENAME_FLAG_POSIX_SEMANTICS` of
+    /// winbase.h, which windows-sys does not define.
+    const REPLACE_IF_EXISTS: u32 = 0x1;
+    const POSIX_SEMANTICS: u32 = 0x2;
+
+    /// Give `file`'s name over to `path`, replacing the file there even where another
+    /// process has it open, which keeps reading the file it opened; `file` back where it
+    /// cannot be done.
+    pub(super) fn replace(file: NamedTempFile, path: &Path) -> Result<(), NamedTempFile> {
+        match rename(file.path(), path) {
+            Ok(()) => {
+                // Its name is now `path`'s: nothing is left to remove.
+                let _ = file.into_temp_path().keep();
+                Ok(())
+            }
+            Err(_) => Err(file),
+        }
+    }
+
+    fn rename(from: &Path, to: &Path) -> io::Result<()> {
+        // FILE_WRITE_ATTRIBUTES, to clear the temporary attribute the file was made with.
+        const WRITE_ATTRIBUTES: u32 = 0x100;
+        let source = std::fs::OpenOptions::new()
+            .access_mode(DELETE | WRITE_ATTRIBUTES)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+            .open(from)?;
+        // Its times left as they are, and kept as an ordinary file once it is the value.
+        let basic = FILE_BASIC_INFO {
+            FileAttributes: FILE_ATTRIBUTE_NORMAL,
+            ..FILE_BASIC_INFO::default()
+        };
+        let basic_size = u32::try_from(std::mem::size_of::<FILE_BASIC_INFO>())
+            .map_err(|_| io::ErrorKind::InvalidInput)?;
+        // SAFETY: the handle is `source`'s, open with the access to write its attributes,
+        // and `basic` is a `FILE_BASIC_INFO` of `basic_size` bytes.
+        let cleared = unsafe {
+            SetFileInformationByHandle(
+                source.as_raw_handle(),
+                FileBasicInfo,
+                (&raw const basic).cast(),
+                basic_size,
+            )
+        };
+        if cleared == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let name: Vec<u16> = std::path::absolute(to)?.as_os_str().encode_wide().collect();
+        let name_bytes = name.len() * 2;
+        let fixed = std::mem::offset_of!(FILE_RENAME_INFO, FileName);
+        // The fixed part, then the name and its terminating zero, in words that align it as
+        // its handle field needs.
+        let size = fixed + name_bytes + 2;
+        let mut buffer = vec![0_u64; size.div_ceil(8)];
+        let info = buffer.as_mut_ptr().cast::<FILE_RENAME_INFO>();
+        let length = u32::try_from(name_bytes).map_err(|_| io::ErrorKind::InvalidInput)?;
+        let size = u32::try_from(size).map_err(|_| io::ErrorKind::InvalidInput)?;
+        // SAFETY: `buffer` is zeroed, aligned to 8 bytes, as `FILE_RENAME_INFO` needs, and
+        // holds its fixed part and `name` after it, which is copied whole within it.
+        unsafe {
+            (*info).Anonymous.Flags = REPLACE_IF_EXISTS | POSIX_SEMANTICS;
+            (*info).FileNameLength = length;
+            std::ptr::copy_nonoverlapping(
+                name.as_ptr(),
+                (&raw mut (*info).FileName).cast::<u16>(),
+                name.len(),
+            );
+        }
+        // SAFETY: the handle is `source`'s, open with the DELETE access a rename needs, and
+        // `info` points at `size` bytes laid out as `FILE_RENAME_INFO`.
+        let renamed = unsafe {
+            SetFileInformationByHandle(source.as_raw_handle(), FileRenameInfoEx, info.cast(), size)
+        };
+        if renamed == 0 {
+            Err(io::Error::last_os_error())
+        } else {
+            Ok(())
         }
     }
 }
@@ -744,7 +975,81 @@ pub(crate) fn base64_decode(text: &str) -> Option<Vec<u8>> {
 
 #[cfg(test)]
 mod tests {
-    use super::{base64_decode, base64_encode, file_name};
+    use super::{Cache, HostCache, base64_decode, base64_encode, file_name};
+
+    /// A value opened from the host cache, as a question reading a derived file a part at
+    /// a time holds it, lets another be put under its key at once, on Windows too, and
+    /// still reads whole as it was when opened; the value put is what is read from then on.
+    #[test]
+    fn a_value_held_open_is_replaced_at_once_and_reads_as_it_was() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = HostCache::new(dir.path());
+        assert!(cache.open_value("k").is_none(), "nothing held yet");
+        cache.put("k", b"old value").unwrap();
+        let opened = cache.open_value("k").expect("a value");
+        let started = std::time::Instant::now();
+        // While it is held: a replacement Windows refused would wait for it and then fail.
+        cache.put("k", b"new").expect("replaced while held open");
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(1),
+            "replaced without waiting for the value held to be let go: {:?}",
+            started.elapsed()
+        );
+        assert_eq!(cache.get("k").unwrap(), Some(b"new".to_vec()));
+        assert_eq!(opened.size(), 9);
+        let mut part = [0; 5];
+        opened.read_at(4, &mut part).unwrap();
+        assert_eq!(&part, b"value");
+        let mut whole = [0; 9];
+        opened.read_at(0, &mut whole).unwrap();
+        assert_eq!(&whole, b"old value");
+        assert!(opened.read_at(5, &mut part).is_err(), "a part past its end");
+        // Put again while it is still held, as a later refresh would.
+        cache
+            .put("k", b"newer")
+            .expect("replaced again while held open");
+        opened.read_at(0, &mut whole).unwrap();
+        assert_eq!(&whole, b"old value");
+        drop(opened);
+        let reopened = cache.open_value("k").expect("a value");
+        let mut newer = [0; 5];
+        reopened.read_at(0, &mut newer).unwrap();
+        assert_eq!((reopened.size(), &newer), (5, b"newer"));
+        let left: Vec<_> = std::fs::read_dir(dir.path().join(super::HOST_LAYOUT).join("values"))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(left, ["k"], "no temporary file left beside the value");
+    }
+
+    /// Where the file written cannot be put in place as POSIX renames, as on a Windows file
+    /// system that does not offer it, it is renamed there in the ordinary way: the value is
+    /// what was written, whole, and nothing is left beside it.
+    #[test]
+    fn a_value_the_first_replacement_gives_back_is_renamed_into_place() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("values").join("k");
+        let refused = std::cell::Cell::new(0);
+        let refuse = |file, _: &std::path::Path| {
+            refused.set(refused.get() + 1);
+            Err(file)
+        };
+        super::write_replacing(&path, b"old value", refuse).unwrap();
+        super::write_replacing(&path, b"new", refuse).unwrap();
+        assert_eq!(refused.get(), 2, "each replacement tried first");
+        assert_eq!(std::fs::read(&path).unwrap(), b"new");
+        let left: Vec<_> = std::fs::read_dir(dir.path().join("values"))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(left, ["k"], "no temporary file left beside the value");
+        // One that puts it in place itself is the only rename.
+        super::write_replacing(&path, b"newest", |file, path| {
+            file.persist(path).map(drop).map_err(|error| error.file)
+        })
+        .unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"newest");
+    }
 
     #[test]
     fn base64_round_trips_every_length() {

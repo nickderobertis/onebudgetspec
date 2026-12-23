@@ -2386,28 +2386,25 @@ fn a_derived_file_with_impossible_samples_or_an_overflowing_number_is_rebuilt() 
     }
 
     // The first reading's position, written again as ten bytes that give the same value
-    // but for a bit past 64, its budget's section and the header's length grown to hold
-    // them: a decoder dropping that bit would read the file as it was.
+    // but for a bit past 64, its record's length grown to hold them: a decoder dropping
+    // that bit would read the file as it was.
     {
         let mut values = memory.0.lock().unwrap();
         let bytes = values.get_mut(derived_key).unwrap();
-        let length = usize::try_from(u64::from_le_bytes(bytes[..8].try_into().unwrap())).unwrap();
-        let mut header: serde_json::Value = serde_json::from_slice(&bytes[8..8 + length]).unwrap();
-        let readings = bytes[8 + length..].to_vec();
-        let first = readings.iter().position(|byte| byte & 0x80 == 0).unwrap() + 1;
+        let mut raw = Raw::of(bytes);
+        let first = raw
+            .readings
+            .iter()
+            .position(|byte| byte & 0x80 == 0)
+            .unwrap()
+            + 1;
         assert_eq!(first, 1, "a position of one byte");
-        let mut overflowing = vec![readings[0] | 0x80];
+        let mut overflowing = vec![raw.readings[0] | 0x80];
         overflowing.extend([0x80; 8]);
         overflowing.push(0x02);
-        let grown = overflowing.len() - first;
-        let section = &mut header["budgets"][0]["encoded_bytes"];
-        *section = serde_json::json!(section.as_u64().unwrap() + grown as u64);
-        let header = serde_json::to_vec(&header).unwrap();
-        let mut damaged = (header.len() as u64).to_le_bytes().to_vec();
-        damaged.extend_from_slice(&header);
-        damaged.extend_from_slice(&overflowing);
-        damaged.extend_from_slice(&readings[first..]);
-        *bytes = damaged;
+        overflowing.extend_from_slice(&raw.readings[first..]);
+        raw.readings = overflowing;
+        *bytes = raw.bytes(0);
     }
     assert_eq!(history::held(&store, &unit).unwrap(), held);
     assert_eq!(
@@ -2542,16 +2539,92 @@ impl Layout {
     }
 }
 
-/// A derived file whose bytes do not hold together, in its header or in a reading, is read
-/// as none and rebuilt from the entries held.
+/// A derived file of one budget taken apart as it is written: the JSON at its head, then
+/// its one record's length, the record's kind, file, id and positions, its JSON, and its
+/// readings.
+#[derive(Clone)]
+struct Raw {
+    head: serde_json::Value,
+    prefix: Vec<u8>,
+    doc: serde_json::Value,
+    readings: Vec<u8>,
+}
+
+/// A variable-length number at the start of `bytes`, and the bytes it takes.
+fn number(bytes: &[u8]) -> (usize, usize) {
+    let mut value = 0;
+    for (index, byte) in bytes.iter().enumerate() {
+        value |= usize::from(byte & 0x7f) << (7 * index);
+        if byte & 0x80 == 0 {
+            return (value, index + 1);
+        }
+    }
+    panic!("a number cut short")
+}
+
+impl Raw {
+    fn of(derived: &[u8]) -> Self {
+        let length = usize::try_from(u64::from_le_bytes(derived[..8].try_into().unwrap())).unwrap();
+        let head: serde_json::Value = serde_json::from_slice(&derived[8..8 + length]).unwrap();
+        assert_eq!(head["records"], 1, "one budget");
+        let rest = &derived[8 + length..];
+        let record = usize::try_from(u64::from_le_bytes(rest[..8].try_into().unwrap())).unwrap();
+        let body = &rest[8..];
+        assert_eq!(body.len(), record, "one record ending the file");
+        // Its kind, then its file and id as lengths and text, then its positions.
+        let mut at = 1;
+        for _ in 0..2 {
+            let (text, taken) = number(&body[at..]);
+            at += taken + text;
+        }
+        let (positions, taken) = number(&body[at..]);
+        at += taken;
+        for _ in 0..positions {
+            at += number(&body[at..]).1;
+        }
+        let prefix = body[..at].to_vec();
+        let (doc, taken) = number(&body[at..]);
+        at += taken;
+        Self {
+            head,
+            prefix,
+            doc: serde_json::from_slice(&body[at..at + doc]).unwrap(),
+            readings: body[at + doc..].to_vec(),
+        }
+    }
+
+    /// The file it describes, its record's length stated `more` bytes longer than it is.
+    fn bytes(&self, more: u64) -> Vec<u8> {
+        let head = serde_json::to_vec(&self.head).unwrap();
+        let doc = serde_json::to_vec(&self.doc).unwrap();
+        let mut body = self.prefix.clone();
+        let mut length = doc.len();
+        loop {
+            let low = u8::try_from(length & 0x7f).unwrap();
+            length >>= 7;
+            if length == 0 {
+                body.push(low);
+                break;
+            }
+            body.push(low | 0x80);
+        }
+        body.extend_from_slice(&doc);
+        body.extend_from_slice(&self.readings);
+        let mut bytes = (head.len() as u64).to_le_bytes().to_vec();
+        bytes.extend_from_slice(&head);
+        bytes.extend_from_slice(&(body.len() as u64 + more).to_le_bytes());
+        bytes.extend_from_slice(&body);
+        bytes
+    }
+}
+
+/// A derived file whose bytes do not hold together, in its head, its record or a reading,
+/// is read as none and rebuilt from the entries held.
 #[test]
 fn a_derived_file_whose_bytes_do_not_hold_together_is_rebuilt() {
     let case = DerivedCase::new();
-    let derived = &case.derived;
-    let length = usize::try_from(u64::from_le_bytes(derived[..8].try_into().unwrap())).unwrap();
-    let header: serde_json::Value = serde_json::from_slice(&derived[8..8 + length]).unwrap();
-    let readings = derived[8 + length..].to_vec();
-    assert_eq!(header["budgets"].as_array().unwrap().len(), 1, "one budget");
+    let raw = Raw::of(&case.derived);
+    let readings = raw.readings.clone();
     let Layout {
         flags,
         first_time,
@@ -2559,78 +2632,930 @@ fn a_derived_file_whose_bytes_do_not_hold_together_is_rebuilt() {
         sample_values,
     } = Layout::of(&readings);
 
-    let write = |header: &serde_json::Value, readings: &[u8]| {
-        let header = serde_json::to_vec(header).unwrap();
-        let mut bytes = (header.len() as u64).to_le_bytes().to_vec();
-        bytes.extend_from_slice(&header);
-        bytes.extend_from_slice(readings);
+    let write = |bytes: Vec<u8>| {
         case.memory
             .0
             .lock()
             .unwrap()
             .insert(DERIVED_KEY.to_owned(), bytes);
     };
-    let with = |pointer: &str, change: &dyn Fn(u64) -> u64| {
-        let mut header = header.clone();
-        let at = header.pointer_mut(pointer).unwrap();
-        *at = serde_json::json!(change(at.as_u64().unwrap()));
-        header
-    };
-    let at = |offset: usize, bytes: &[u8]| {
-        let mut changed = readings.clone();
-        changed[offset..offset + bytes.len()].copy_from_slice(bytes);
+    let with = |change: &dyn Fn(&mut Raw)| {
+        let mut changed = raw.clone();
+        change(&mut changed);
         changed
     };
-    let one_more = [&readings[..], &[0]].concat();
-    let raw_damages: Vec<(&str, serde_json::Value, Vec<u8>)> = vec![
+    let at = |offset: usize, bytes: &[u8]| {
+        with(&|raw| raw.readings[offset..offset + bytes.len()].copy_from_slice(bytes))
+    };
+    // Taken apart and put together again, it is read as it is, nothing rebuilt.
+    write(raw.bytes(0));
+    assert_eq!(history::held(&case.store, &case.unit).unwrap(), case.held);
+    assert_eq!(case.memory.value(DERIVED_KEY), Some(raw.bytes(0)));
+    let raw_damages: Vec<(&str, Vec<u8>)> = vec![
+        ("a record past the end of the file", raw.bytes(5)),
         (
-            "a section past the end of the file",
-            with("/budgets/0/encoded_bytes", &|bytes| bytes + 5),
-            readings.clone(),
+            "a byte after the last record",
+            [raw.bytes(0), vec![0]].concat(),
         ),
         (
-            "a byte after the last section",
-            header.clone(),
-            one_more.clone(),
+            "more records than the file holds",
+            with(&|raw| raw.head["records"] = serde_json::json!(2)).bytes(0),
         ),
         (
-            "more readings than the section could hold",
-            with("/budgets/0/encoded", &|_| 1_000_000),
-            readings.clone(),
+            "more records than any file holds",
+            with(&|raw| raw.head["records"] = serde_json::json!(usize::MAX)).bytes(0),
         ),
         (
-            "a byte after a section's last reading",
-            with("/budgets/0/encoded_bytes", &|bytes| bytes + 1),
-            one_more,
+            "more readings than the record could hold",
+            with(&|raw| raw.doc["encoded"] = serde_json::json!(1_000_000)).bytes(0),
         ),
         (
-            "a flag no reading writes",
-            header.clone(),
-            at(2, &[flags | 0x80]),
+            "a byte after a record's last reading",
+            with(&|raw| raw.readings.push(0)).bytes(0),
         ),
+        (
+            "positions other than its readings'",
+            with(&|raw| {
+                let last = raw.prefix.len() - 1;
+                raw.prefix[last] = raw.prefix[last].wrapping_add(1) & 0x7f;
+            })
+            .bytes(0),
+        ),
+        (
+            "a kind no record is",
+            with(&|raw| raw.prefix[0] = 7).bytes(0),
+        ),
+        ("a flag no reading writes", at(2, &[flags | 0x80]).bytes(0)),
         (
             "a time outside the calendar",
-            header.clone(),
-            at(first_time, &i64::MAX.to_le_bytes()),
+            at(first_time, &i64::MAX.to_le_bytes()).bytes(0),
         ),
         (
             "an address that is not http",
-            header.clone(),
-            at(url_text, b"ftpss"),
+            at(url_text, b"ftpss").bytes(0),
         ),
-        (
-            "text that is not UTF-8",
-            header.clone(),
-            at(url_text, &[0xff]),
-        ),
+        ("text that is not UTF-8", at(url_text, &[0xff]).bytes(0)),
         (
             "more sample values than are left",
-            header.clone(),
-            at(sample_values, &[0x7f]),
+            at(sample_values, &[0x7f]).bytes(0),
         ),
     ];
-    for (what, header, readings) in raw_damages {
-        write(&header, &readings);
+    for (what, bytes) in raw_damages {
+        write(bytes);
         case.rebuilt(what);
     }
+}
+
+/// A provider in process serving each repository its own compact history entry.
+struct ServingEach(HashMap<String, Serving>);
+
+impl ServingEach {
+    fn of(&self, repository: &str) -> Result<&Serving, ProviderError> {
+        self.0
+            .get(repository)
+            .ok_or_else(|| ProviderError::new(format!("no repository {repository}")))
+    }
+}
+
+impl Provider for ServingEach {
+    fn workspace(&self, _: &Path) -> Result<Workspace, ProviderError> {
+        Err(ProviderError::new("no checkout"))
+    }
+
+    fn entries(&self, query: &EntriesQuery) -> Result<Listing, ProviderError> {
+        self.of(&query.repository)?.entries(query)
+    }
+
+    fn entry(
+        &self,
+        repository: &str,
+        key: &str,
+        output: &Path,
+    ) -> Result<Downloaded, ProviderError> {
+        self.of(repository)?.entry(repository, key, output)
+    }
+
+    fn commits(&self, query: &CommitsQuery) -> Result<CommitListing, ProviderError> {
+        self.of(&query.repository)?.commits(query)
+    }
+}
+
+/// Two repositories' histories, of 30 budgets and of 12, and a window covering both.
+fn two_repositories() -> (Vec<onebudgetspec_core::testing::Generated>, Span) {
+    let generate = |repository: &str, seed: u64, budgets: usize| {
+        let mut scenario = Scenario::new(seed, 24);
+        scenario.repository = repository.into();
+        scenario.budgets = (0..budgets)
+            .map(|index| {
+                let mut budget = BudgetScenario::new(
+                    format!("budget-{index:02}"),
+                    10.0 + f64::from(u32::try_from(index).unwrap()),
+                    1.0,
+                );
+                if index % 3 == 0 {
+                    budget.events.push(Event::Shift { at: 12, by: 8.0 });
+                }
+                budget
+            })
+            .collect();
+        scenario.generate()
+    };
+    let histories = vec![generate(ALPHA, 41, 30), generate(BETA, 43, 12)];
+    let times = || {
+        histories
+            .iter()
+            .flat_map(|history| &history.base.commits)
+            .map(|commit| commit.committed_at)
+    };
+    let span = Span {
+        since: times().min().unwrap() - chrono::Duration::days(1),
+        until: times().max().unwrap() + chrono::Duration::days(1),
+    };
+    (histories, span)
+}
+
+/// A window every question of [`two_repositories`] asks over, so that answers asked apart
+/// are alike.
+#[derive(Clone, Copy)]
+struct Span {
+    since: chrono::DateTime<Utc>,
+    until: chrono::DateTime<Utc>,
+}
+
+const ALPHA: &str = "owner/alpha";
+const BETA: &str = "owner/beta";
+const ALPHA_DERIVED: &str = "v1/derived/owner/alpha/main";
+
+/// A store serving each of `histories` its own compact history through `cache`.
+fn serving_each(
+    histories: &[onebudgetspec_core::testing::Generated],
+    cache: impl Cache + 'static,
+) -> Store {
+    Store::new(
+        ServingEach(
+            histories
+                .iter()
+                .map(|history| (history.base.repository.clone(), Serving::newest(history)))
+                .collect(),
+        ),
+        cache,
+    )
+}
+
+/// Derived file `bytes` with the JSON of its last record, its budget's declarations, made
+/// unreadable: a scan of its records finds nothing wrong, and every other budget is worked
+/// out before it is read.
+fn last_record_damaged(bytes: &[u8]) -> Vec<u8> {
+    let mut bytes = bytes.to_vec();
+    let needle = b"{\"versions\"";
+    let at = bytes
+        .windows(needle.len())
+        .rposition(|window| window == needle)
+        .expect("a record's declarations");
+    bytes[at] = b'#';
+    bytes
+}
+
+fn list_of(span: Span, limit: u32) -> onebudgetspec_core::history::ListQuery {
+    let mut query = onebudgetspec_core::history::ListQuery::new();
+    query.units = vec![ALPHA.into(), BETA.into()];
+    query.since = Some(span.since);
+    query.until = Some(span.until);
+    query.limit = std::num::NonZeroU32::new(limit);
+    query
+}
+
+/// A list across repositories whose derived file proves damaged only once some of its rows
+/// were offered to the page gives what it gives over files that hold together: no row twice,
+/// none of another repository's left out, the same totals and cursor, the file rebuilt.
+#[test]
+fn a_list_across_repositories_over_a_record_found_damaged_answers_as_over_whole_files() {
+    use onebudgetspec_core::history::Reader;
+    let (histories, span) = two_repositories();
+    let memory = Memory::default();
+    let store = serving_each(&histories, memory.clone());
+    let sources = Sources::new(env!("CARGO_MANIFEST_DIR"));
+    let setup = HistorySetup::default();
+    let reader = Reader::new(&store, &sources, &setup);
+    let answer = |limit: u32| {
+        let list = history::list(&reader, &list_of(span, limit)).unwrap();
+        (list.rows, list.totals, list.next_cursor)
+    };
+    let whole = [answer(1_000), answer(10)];
+    assert_eq!(whole[0].0.len(), 42, "every budget's row");
+    let written = memory.value(ALPHA_DERIVED).expect("alpha's derived file");
+    for (limit, whole) in [1_000, 10].into_iter().zip(&whole) {
+        memory
+            .0
+            .lock()
+            .unwrap()
+            .insert(ALPHA_DERIVED.into(), last_record_damaged(&written));
+        let answered = answer(limit);
+        let mut keys: Vec<_> = answered
+            .0
+            .iter()
+            .map(|row| (&row.unit, &row.file, &row.id))
+            .collect();
+        keys.sort();
+        keys.dedup();
+        assert_eq!(keys.len(), answered.0.len(), "no row twice, {limit} a page");
+        assert_eq!(&answered, whole, "{limit} a page");
+        assert!(
+            memory.value(ALPHA_DERIVED).as_ref() == Some(&written),
+            "rebuilt, {limit} a page"
+        );
+    }
+}
+
+/// A question of one repository, `tree`, `budget` of the budget whose record is damaged
+/// and of another, and `shifts`, over a derived file whose last record proves damaged as
+/// it is read, answers as over the file whole, which it leaves rebuilt where it read that
+/// record.
+#[test]
+fn a_question_of_one_repository_over_a_record_found_damaged_answers_and_rebuilds_the_file() {
+    use onebudgetspec_core::history::{BudgetQuery, Reader, ShiftsQuery, TreeQuery};
+    let (histories, span) = two_repositories();
+    let memory = Memory::default();
+    let store = serving_each(&histories, memory.clone());
+    let sources = Sources::new(env!("CARGO_MANIFEST_DIR"));
+    let setup = HistorySetup::default();
+    let reader = Reader::new(&store, &sources, &setup);
+    let mut tree = TreeQuery::new(ALPHA);
+    tree.since = Some(span.since);
+    tree.until = Some(span.until);
+    let budget = |id: &str| {
+        let mut budget = BudgetQuery::new(ALPHA, id);
+        budget.since = Some(span.since);
+        budget.until = Some(span.until);
+        budget
+    };
+    let mut shifts = ShiftsQuery::new();
+    shifts.units = vec![ALPHA.into()];
+    shifts.since = Some(span.since);
+    shifts.until = Some(span.until);
+    let ask = || {
+        (
+            history::tree(&reader, &tree).unwrap(),
+            history::budget(&reader, &budget("budget-29")).unwrap(),
+            history::budget(&reader, &budget("budget-03")).unwrap(),
+            history::shifts(&reader, &shifts).unwrap(),
+        )
+    };
+    let whole = ask();
+    assert!(!whole.3.shifts.is_empty(), "shifts to answer");
+    let written = memory.value(ALPHA_DERIVED).expect("alpha's derived file");
+    let damage = || {
+        memory
+            .0
+            .lock()
+            .unwrap()
+            .insert(ALPHA_DERIVED.into(), last_record_damaged(&written));
+    };
+    // Whether each reads the damaged record: one budget's question reads that budget's
+    // alone, and leaves a record it never read as it found it.
+    let questions: [(&str, bool, &dyn Fn() -> bool); 4] = [
+        ("tree", true, &|| {
+            history::tree(&reader, &tree).unwrap() == whole.0
+        }),
+        ("the damaged budget", true, &|| {
+            history::budget(&reader, &budget("budget-29")).unwrap() == whole.1
+        }),
+        ("another budget", false, &|| {
+            history::budget(&reader, &budget("budget-03")).unwrap() == whole.2
+        }),
+        ("shifts", true, &|| {
+            history::shifts(&reader, &shifts).unwrap() == whole.3
+        }),
+    ];
+    for (name, reads_it, answers_as_whole) in questions {
+        damage();
+        assert!(answers_as_whole(), "{name}");
+        let rebuilt = memory.value(ALPHA_DERIVED).as_ref() == Some(&written);
+        assert_eq!(
+            rebuilt, reads_it,
+            "{name}: rebuilt where it read the record"
+        );
+    }
+}
+
+/// A cache that holds what it is given but for the value under its key, a derived file it
+/// keeps as it was: a rebuilt file is never read back.
+struct Forgetful(Memory, String);
+
+impl Cache for Forgetful {
+    fn get(&self, key: &str) -> Result<Option<Vec<u8>>, CacheError> {
+        self.0.get(key)
+    }
+
+    fn put(&self, key: &str, value: &[u8]) -> Result<(), CacheError> {
+        if key == self.1 {
+            return Ok(());
+        }
+        self.0.put(key, value)
+    }
+}
+
+/// Over a derived file that stays damaged however often it is rebuilt, a list across
+/// repositories is refused, saying so, rather than answering with some rows or asking
+/// again without end; a question of that repository alone answers from the history rebuilt.
+#[test]
+fn a_list_over_a_derived_file_that_stays_damaged_is_refused() {
+    use onebudgetspec_core::history::{BudgetQuery, QueryError, Reader};
+    let (histories, span) = two_repositories();
+    let memory = Memory::default();
+    let filling = serving_each(&histories, memory.clone());
+    let sources = Sources::new(env!("CARGO_MANIFEST_DIR"));
+    let setup = HistorySetup::default();
+    let mut budget = BudgetQuery::new(ALPHA, "budget-29");
+    budget.since = Some(span.since);
+    budget.until = Some(span.until);
+    let whole = history::budget(&Reader::new(&filling, &sources, &setup), &budget).unwrap();
+    history::list(&Reader::new(&filling, &sources, &setup), &list_of(span, 50)).unwrap();
+    let written = memory.value(ALPHA_DERIVED).expect("alpha's derived file");
+    memory
+        .0
+        .lock()
+        .unwrap()
+        .insert(ALPHA_DERIVED.into(), last_record_damaged(&written));
+
+    let store = serving_each(&histories, Forgetful(memory.clone(), ALPHA_DERIVED.into()));
+    let reader = Reader::new(&store, &sources, &setup);
+    match history::list(&reader, &list_of(span, 50)) {
+        Err(QueryError::History(error)) => assert!(
+            error.reason.contains("did not hold together, even rebuilt"),
+            "{}",
+            error.reason
+        ),
+        other => panic!("refused, not {other:?}"),
+    }
+    assert_eq!(history::budget(&reader, &budget).unwrap(), whole);
+}
+
+/// A derived file an earlier release wrote, of the layout before, over a history whose
+/// compact file carries older steps and a budget removed before its runs, is read through
+/// the store as it was, by a question reading it a budget at a time and by
+/// [`history::held`] reading it whole: each answers as over a file of this layout, asks the
+/// provider nothing, and leaves it written again in this layout.
+#[test]
+fn a_derived_file_of_the_layout_before_is_read_through_the_store_and_written_again() {
+    use onebudgetspec_core::history::{ListQuery, Reader};
+    let mut scenario = Scenario::new(47, 230);
+    let mut shifted = BudgetScenario::new("a-shifted", 100.0, 2.0);
+    shifted.events.push(Event::Shift { at: 15, by: 10.0 });
+    let mut removed = BudgetScenario::new("b-removed", 10.0, 1.0);
+    removed.events.push(Event::Shift { at: 10, by: 4.0 });
+    removed.events.push(Event::Remove { at: 25 });
+    scenario.budgets = vec![shifted, removed, BudgetScenario::new("c-steady", 5.0, 0.5)];
+    let generated = scenario.generate();
+    let serving = Serving::newest(&generated);
+    let pack = serving.pack.clone();
+    let memory = Memory::default();
+    let store = Store::new(serving, memory.clone());
+    let unit = Unit::new("owner/repo");
+    let held = history::held(&store, &unit).unwrap();
+    let current = memory.value(DERIVED_KEY).unwrap();
+    let before = onebudgetspec_core::testing::derived_in_layout_before(&current, &pack)
+        .expect("written in the layout before");
+    assert_ne!(before, current, "another layout");
+    assert!(
+        onebudgetspec_core::testing::derived_view(&before).is_none(),
+        "not a file of this layout"
+    );
+
+    let sources = Sources::new(env!("CARGO_MANIFEST_DIR"));
+    let setup = HistorySetup::default();
+    let reader = Reader::new(&store, &sources, &setup);
+    let mut query = ListQuery::new();
+    query.units = vec![unit.repository.clone()];
+    query.since = generated
+        .base
+        .commits
+        .iter()
+        .map(|commit| commit.committed_at)
+        .min();
+    let ask = || {
+        let list = history::list(&reader, &query).unwrap();
+        (list.rows, list.totals, list.notes)
+    };
+    let answer = ask();
+    assert_eq!(answer.0.len(), 2, "the two budgets still declared");
+
+    let put_before = || {
+        memory
+            .0
+            .lock()
+            .unwrap()
+            .insert(DERIVED_KEY.to_owned(), before.clone());
+    };
+    put_before();
+    let spent = store.spent();
+    assert_eq!(ask(), answer, "a question");
+    assert!(
+        memory.value(DERIVED_KEY).as_ref() == Some(&current),
+        "a question leaves it written again in this layout"
+    );
+    assert_eq!(store.spent().since(spent).requests(), 0, "asking nothing");
+
+    put_before();
+    let spent = store.spent();
+    assert_eq!(history::held(&store, &unit).unwrap(), held, "read whole");
+    assert!(
+        memory.value(DERIVED_KEY).as_ref() == Some(&current),
+        "reading it whole leaves it written again in this layout"
+    );
+    assert_eq!(store.spent().since(spent).requests(), 0, "asking nothing");
+
+    // A budget of it counting more encoded readings than any file holds, beside one stated
+    // in its JSON, is a file to rebuild, never a count that overflows.
+    let (length, rest) = before.split_first_chunk::<8>().unwrap();
+    let length = usize::try_from(u64::from_le_bytes(*length)).unwrap();
+    let mut header: serde_json::Value = serde_json::from_slice(&rest[..length]).unwrap();
+    let reading =
+        onebudgetspec_core::testing::derived_view(&current).unwrap()["budgets"][0]["reads"][0]
+            .clone();
+    header["budgets"][0]["encoded"] = serde_json::json!(u64::MAX);
+    header["budgets"][0]["reads"] = serde_json::json!([reading]);
+    let header = serde_json::to_vec(&header).unwrap();
+    let mut miscounted = (header.len() as u64).to_le_bytes().to_vec();
+    miscounted.extend(header);
+    miscounted.extend(&rest[length..]);
+    memory
+        .0
+        .lock()
+        .unwrap()
+        .insert(DERIVED_KEY.to_owned(), miscounted);
+    assert_eq!(ask(), answer, "a miscounted budget");
+    assert!(
+        memory.value(DERIVED_KEY).as_ref() == Some(&current),
+        "a miscounted budget's file rebuilt"
+    );
+}
+
+/// A cache that holds what it is given, counting each value put under `key`.
+struct CountingPuts {
+    values: Memory,
+    key: &'static str,
+    puts: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl Cache for CountingPuts {
+    fn get(&self, key: &str) -> Result<Option<Vec<u8>>, CacheError> {
+        self.values.get(key)
+    }
+
+    fn put(&self, key: &str, value: &[u8]) -> Result<(), CacheError> {
+        if key == self.key {
+            self.puts.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+        self.values.put(key, value)
+    }
+}
+
+/// A budget whose record begins with more than the first bytes a scan of the derived file
+/// reads of each, its budgets file named by a long path, is read whole as the scan finds it,
+/// and answers as the history read whole does, the file never rebuilt.
+#[test]
+fn a_record_longer_at_its_start_than_a_scan_first_reads_is_read_whole() {
+    use onebudgetspec_core::history::{BudgetQuery, Reader};
+    let long = format!("{}budgets.yaml", "folder/".repeat(700));
+    assert!(long.len() > 4096, "past what a scan first reads");
+    let mut scenario = Scenario::new(53, 12);
+    let mut budget = BudgetScenario::new("deep", 5.0, 0.5);
+    budget.file.clone_from(&long);
+    scenario.budgets = vec![BudgetScenario::new("alongside", 3.0, 0.5), budget];
+    let generated = scenario.generate();
+    let puts = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let memory = Memory::default();
+    let store = Store::new(
+        Serving::newest(&generated),
+        CountingPuts {
+            values: memory.clone(),
+            key: DERIVED_KEY,
+            puts: std::sync::Arc::clone(&puts),
+        },
+    );
+    let unit = Unit::new("owner/repo");
+    let held = history::held(&store, &unit).unwrap();
+    assert_eq!(
+        puts.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "written once"
+    );
+    let derived = memory.value(DERIVED_KEY).unwrap();
+
+    let sources = Sources::new(env!("CARGO_MANIFEST_DIR"));
+    let setup = HistorySetup::default();
+    let reader = Reader::new(&store, &sources, &setup);
+    let mut query = BudgetQuery::new("owner/repo", "deep");
+    query.file = Some(long.clone());
+    query.since = generated
+        .base
+        .commits
+        .iter()
+        .map(|commit| commit.committed_at)
+        .min();
+    let answer = history::budget(&reader, &query).unwrap();
+    assert_eq!(answer.row.file, long);
+    let read = held.budget(&long, "deep").expect("held");
+    assert_eq!(answer.points.len(), held.measurements(read).len());
+    assert_eq!(
+        puts.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "never rebuilt"
+    );
+    let unchanged = memory.value(DERIVED_KEY).as_ref() == Some(&derived);
+    assert!(unchanged, "the derived file as it was written");
+}
+
+/// Every value the cache a release of the layout before left holds, by its key: the files
+/// under `fixtures/layout-3-cache`, which 0.3.5's `history::held` wrote over the history
+/// [`a_derived_file_of_the_layout_before_is_read_through_the_store_and_written_again`]
+/// generates, kept byte for byte.
+fn left_by_the_release_before() -> Memory {
+    fn walk(root: &Path, directory: &Path, memory: &Memory) {
+        for entry in fs::read_dir(directory).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                walk(root, &path, memory);
+            } else {
+                let key = path
+                    .strip_prefix(root)
+                    .unwrap()
+                    .components()
+                    .map(|part| part.as_os_str().to_str().unwrap())
+                    .collect::<Vec<_>>()
+                    .join("/");
+                memory.put(&key, &fs::read(&path).unwrap()).unwrap();
+            }
+        }
+    }
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/layout-3-cache");
+    let memory = Memory::default();
+    walk(&root, &root, &memory);
+    memory
+}
+
+/// The cache a release of the layout before left, its derived file as that release wrote
+/// it, answers every question as the same cache does once its derived file is rebuilt from
+/// the entry it holds, asks the provider nothing, and is left holding that rebuilt file:
+/// what this release reads as the layout before is what that release wrote, not only what
+/// this release's own writer of it gives.
+#[test]
+fn a_cache_the_release_before_left_answers_as_rebuilt_and_is_written_again() {
+    use onebudgetspec_core::history::{BudgetQuery, ListQuery, Reader, ShiftsQuery, TreeQuery};
+    let left = left_by_the_release_before();
+    let written_before = left.value(DERIVED_KEY).expect("a derived file");
+    assert!(
+        onebudgetspec_core::testing::derived_view(&written_before).is_none(),
+        "not a file of this layout"
+    );
+    let sources = Sources::new(env!("CARGO_MANIFEST_DIR"));
+    let setup = HistorySetup::default();
+    let unit = Unit::new("owner/repo");
+    let ask = |memory: &Memory| {
+        let recorder = Recorder {
+            asked: Mutex::new(Vec::new()),
+        };
+        let store = Store::new(Asking(recorder), memory.clone());
+        let reader = Reader::new(&store, &sources, &setup);
+        let since = chrono::DateTime::parse_from_rfc3339("2025-12-01T00:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let mut list = ListQuery::new();
+        list.units = vec![unit.repository.clone()];
+        list.since = Some(since);
+        let mut tree = TreeQuery::new(&unit.repository);
+        tree.since = Some(since);
+        let mut budget = BudgetQuery::new(&unit.repository, "a-shifted");
+        budget.since = Some(since);
+        let mut shifts = ShiftsQuery::new();
+        shifts.units = vec![unit.repository.clone()];
+        shifts.since = Some(since);
+        let list = history::list(&reader, &list).unwrap();
+        let answers = (
+            (list.rows, list.totals, list.notes),
+            history::tree(&reader, &tree).unwrap().children,
+            history::budget(&reader, &budget).unwrap().stretches,
+            history::shifts(&reader, &shifts).unwrap().shifts,
+            history::held(&store, &unit).unwrap(),
+        );
+        (answers, store.spent().requests())
+    };
+    let rebuilt = left_by_the_release_before();
+    rebuilt.0.lock().unwrap().remove(DERIVED_KEY);
+    let (over_rebuilt, _) = ask(&rebuilt);
+    assert_eq!(over_rebuilt.0.0.len(), 2, "the two budgets still declared");
+    assert!(!over_rebuilt.3.is_empty(), "shifts to answer");
+    let (over_left, requests) = ask(&left);
+    assert_eq!(over_left, over_rebuilt);
+    assert_eq!(requests, 0, "asking nothing");
+
+    assert!(
+        left.value(DERIVED_KEY) == rebuilt.value(DERIVED_KEY),
+        "written again in this layout"
+    );
+}
+
+/// One way to damage a derived file's view, named.
+type ViewDamage = (&'static str, fn(&mut serde_json::Value));
+
+/// The record of budget `id` in a derived file's view.
+fn record_of<'v>(view: &'v mut serde_json::Value, id: &str) -> &'v mut serde_json::Value {
+    view["budgets"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|budget| budget["id"] == id)
+        .unwrap()
+}
+
+/// The questions [`a_carried_history_found_damaged_is_answered_around_and_its_file_rebuilt`]
+/// asks, each over the whole of one generated history and of one change's result.
+struct CarriedQuestions<'r> {
+    reader: onebudgetspec_core::history::Reader<'r>,
+    repository: String,
+    head: String,
+    since: chrono::DateTime<Utc>,
+    until: chrono::DateTime<Utc>,
+    out: tempfile::TempDir,
+}
+
+impl CarriedQuestions<'_> {
+    /// Every question it asks, by name.
+    const NAMES: [&'static str; 6] = ["list", "tree", "budget", "shifts", "change", "export"];
+
+    /// The answer to question `name`, comparable.
+    fn answer(&self, name: &str) -> String {
+        use onebudgetspec_core::history::{
+            BudgetQuery, ChangeQuery, ChangeRowsQuery, ExportChange, ExportQuery, ListQuery,
+            ShiftsQuery, TreeQuery,
+        };
+        let (reader, repository) = (&self.reader, &self.repository);
+        let (since, until) = (Some(self.since), Some(self.until));
+        match name {
+            "list" => {
+                let mut list = ListQuery::new();
+                list.units = vec![repository.clone()];
+                (list.since, list.until) = (since, until);
+                let list = history::list(reader, &list).unwrap();
+                format!("{:?}", (list.rows, list.totals))
+            }
+            "tree" => {
+                let mut tree = TreeQuery::new(repository);
+                (tree.since, tree.until) = (since, until);
+                format!("{:?}", history::tree(reader, &tree).unwrap())
+            }
+            "budget" => {
+                let mut budget = BudgetQuery::new(repository, "a-shifted");
+                (budget.since, budget.until) = (since, until);
+                format!("{:?}", history::budget(reader, &budget).unwrap())
+            }
+            "shifts" => {
+                let mut shifts = ShiftsQuery::new();
+                shifts.units = vec![repository.clone()];
+                (shifts.since, shifts.until) = (since, until);
+                format!("{:?}", history::shifts(reader, &shifts).unwrap())
+            }
+            "change" => {
+                let change = ChangeQuery::new("change-0").head(self.head.clone());
+                let asked = ChangeRowsQuery::new(repository, change);
+                format!("{:?}", history::query::change(reader, &asked).unwrap())
+            }
+            _ => {
+                let mut export = ExportQuery::new(self.out.path());
+                export.units = vec![repository.clone()];
+                let change = ExportChange::new(repository, "change-0", Some(self.head.clone()));
+                export.changes = vec![change];
+                let index = history::export(reader, &export).unwrap();
+                let mut changes: Vec<(String, String)> =
+                    fs::read_dir(self.out.path().join("changes"))
+                        .unwrap()
+                        .map(|entry| {
+                            let path = entry.unwrap().path();
+                            let text = fs::read_to_string(&path).unwrap();
+                            (path.display().to_string(), text)
+                        })
+                        .collect();
+                changes.sort();
+                format!("{:?}", (index.rows, index.totals, changes))
+            }
+        }
+    }
+}
+
+/// Each way [`a_carried_history_found_damaged_is_answered_around_and_its_file_rebuilt`]
+/// damages a derived file's view, and whether a question of the base alone reads what it
+/// damaged.
+fn carried_damages() -> [(ViewDamage, bool); 3] {
+    [
+        (
+            ("a record carrying another budget's history", |view| {
+                let other = record_of(view, "b-shifted")["carried"].clone();
+                record_of(view, "a-shifted")["carried"] = other;
+            }),
+            true,
+        ),
+        (
+            (
+                "a carried history naming steps its file does not hold",
+                |view| {
+                    record_of(view, "a-shifted")["carried"]["item"]["steps"][0][0] =
+                        serde_json::json!(1_000_000);
+                },
+            ),
+            true,
+        ),
+        // Its readings set aside, the budget is held by its carried history alone, which no
+        // question of the base reads, but a change's result declaring it does.
+        (
+            ("a carried history alone, damaged", |view| {
+                let budgets = view["budgets"].as_array_mut().unwrap();
+                let at = budgets
+                    .iter()
+                    .position(|budget| budget["id"] == "c-shifted")
+                    .unwrap();
+                let mut carried = budgets.remove(at)["carried"].clone();
+                carried["item"]["steps"][0][0] = serde_json::json!(1_000_000);
+                view["carried_only"] = serde_json::json!([carried]);
+            }),
+            false,
+        ),
+    ]
+}
+
+/// A history of three budgets that shifted early and late, whose compact file carries each
+/// one's older steps, and a change's result at a head of its own.
+fn carried_history() -> (
+    onebudgetspec_core::testing::Generated,
+    onebudgetspec_core::measured::MeasuredRun,
+) {
+    let mut scenario = Scenario::new(61, 230);
+    scenario.budgets = ["a-shifted", "b-shifted", "c-shifted"]
+        .into_iter()
+        .zip(0_u32..)
+        .map(|(id, index)| {
+            let mut budget = BudgetScenario::new(id, 10.0 + f64::from(index), 1.0);
+            let at = 10 + 5 * usize::try_from(index).unwrap();
+            budget.events.push(Event::Shift { at, by: 8.0 });
+            budget.events.push(Event::Shift { at: 220, by: 8.0 });
+            budget
+        })
+        .collect();
+    let generated = scenario.generate();
+    let mut pull = generated.runs.last().unwrap().clone();
+    pull.run.head_sha = "c".repeat(40);
+    pull.run.run_id = "pull-run".into();
+    (generated, pull)
+}
+
+/// Over a history whose compact file carries older steps, a derived file whose carried
+/// history does not hold together is found so as each question reads it: a budget's record
+/// carrying another budget's history, or one naming steps its file does not hold, and a
+/// budget whose readings no run kept, its carried history alone, damaged where only a
+/// change's result declaring it reads it. Each question, `change` and `export` among them,
+/// answers as over the file whole, and leaves it rebuilt.
+#[test]
+fn a_carried_history_found_damaged_is_answered_around_and_its_file_rebuilt() {
+    let (generated, pull) = carried_history();
+    let memory = Memory::default();
+    let store = generated
+        .store_in(std::slice::from_ref(&pull), memory.clone())
+        .unwrap();
+    let sources = Sources::new(env!("CARGO_MANIFEST_DIR"));
+    let setup = HistorySetup::default();
+    let unit = generated.unit();
+    let derived = format!("v1/derived/{}/{}", unit.repository, unit.base_ref);
+    let questions = CarriedQuestions {
+        reader: onebudgetspec_core::history::Reader::new(&store, &sources, &setup),
+        repository: unit.repository.clone(),
+        head: pull.run.head_sha.clone(),
+        since: generated
+            .base
+            .commits
+            .iter()
+            .map(|commit| commit.committed_at)
+            .min()
+            .unwrap()
+            - chrono::Duration::days(1),
+        until: Utc::now(),
+        out: tempfile::tempdir().unwrap(),
+    };
+    let whole: Vec<String> = CarriedQuestions::NAMES
+        .iter()
+        .map(|name| questions.answer(name))
+        .collect();
+    for id in ["a-shifted", "b-shifted", "c-shifted"] {
+        assert!(whole[0].contains(id), "{id}'s row");
+        assert!(whole[4].contains(id), "{id} in the change");
+    }
+    assert!(
+        whole[3].contains("Shift {"),
+        "shifts to answer: {}",
+        whole[3]
+    );
+    let written = memory.value(&derived).expect("a derived file");
+    let view = onebudgetspec_core::testing::derived_view(&written).unwrap();
+    for id in ["a-shifted", "b-shifted", "c-shifted"] {
+        assert!(
+            record_of(&mut view.clone(), id).get("carried").is_some(),
+            "{id}'s older steps are carried"
+        );
+    }
+    for ((damage, change), base_reads_it) in carried_damages() {
+        let mut changed = view.clone();
+        change(&mut changed);
+        let bytes = onebudgetspec_core::testing::derived_from_view(&changed).unwrap();
+        for (name, whole) in CarriedQuestions::NAMES.iter().zip(&whole) {
+            // A budget set aside to its carried history alone answers otherwise until its
+            // file is rebuilt, so that damage is asked of the questions that read it.
+            if !base_reads_it && !["change", "export"].contains(name) {
+                continue;
+            }
+            memory
+                .0
+                .lock()
+                .unwrap()
+                .insert(derived.clone(), bytes.clone());
+            assert!(
+                questions.answer(name) == *whole,
+                "{name} over {damage}: as over the file whole"
+            );
+            assert!(
+                memory.value(&derived).as_ref() == Some(&written),
+                "{name} over {damage}: rebuilt"
+            );
+        }
+    }
+}
+
+/// Over a cache that keeps a derived file damaged in a budget held by its carried history
+/// alone however often it is rebuilt, an export telling a change whose result declares that
+/// budget is refused, saying so, and writes no file, rather than telling the change without
+/// it; the change asked alone answers as over the file whole, from the history rebuilt.
+#[test]
+fn an_export_over_a_carried_history_that_stays_damaged_is_refused() {
+    use onebudgetspec_core::history::{
+        ChangeQuery, ChangeRowsQuery, ExportChange, ExportQuery, QueryError, Reader,
+    };
+    let (generated, pull) = carried_history();
+    let memory = Memory::default();
+    let filling = generated
+        .store_in(std::slice::from_ref(&pull), memory.clone())
+        .unwrap();
+    let sources = Sources::new(env!("CARGO_MANIFEST_DIR"));
+    let setup = HistorySetup::default();
+    let unit = generated.unit();
+    let derived = format!("v1/derived/{}/{}", unit.repository, unit.base_ref);
+    let asked = ChangeRowsQuery::new(
+        &unit.repository,
+        ChangeQuery::new("change-0").head(pull.run.head_sha.clone()),
+    );
+    let whole = history::query::change(&Reader::new(&filling, &sources, &setup), &asked).unwrap();
+    assert!(
+        format!("{whole:?}").contains("c-shifted"),
+        "the change tells the budget its carried history holds"
+    );
+    let written = memory.value(&derived).expect("a derived file");
+    let mut view = onebudgetspec_core::testing::derived_view(&written).unwrap();
+    let ((damage, change), _) = carried_damages()
+        .into_iter()
+        .find(|(_, base_reads_it)| !base_reads_it)
+        .unwrap();
+    change(&mut view);
+    let damaged = onebudgetspec_core::testing::derived_from_view(&view).unwrap();
+    memory.0.lock().unwrap().insert(derived.clone(), damaged);
+
+    let store = generated
+        .store_in(
+            std::slice::from_ref(&pull),
+            Forgetful(memory.clone(), derived.clone()),
+        )
+        .unwrap();
+    let reader = Reader::new(&store, &sources, &setup);
+    let out = tempfile::tempdir().unwrap();
+    let mut export = ExportQuery::new(out.path());
+    export.units = vec![unit.repository.clone()];
+    export.changes = vec![ExportChange::new(
+        &unit.repository,
+        "change-0",
+        Some(pull.run.head_sha.clone()),
+    )];
+    match history::export(&reader, &export) {
+        Err(QueryError::History(error)) => assert!(
+            error.reason.contains("did not hold together, even rebuilt"),
+            "{damage}: {}",
+            error.reason
+        ),
+        other => panic!("{damage}: refused, not {other:?}"),
+    }
+    assert_eq!(
+        fs::read_dir(out.path()).unwrap().count(),
+        0,
+        "{damage}: nothing written"
+    );
+    assert_eq!(
+        history::query::change(&reader, &asked).unwrap(),
+        whole,
+        "{damage}: the change alone"
+    );
 }

@@ -885,7 +885,20 @@ impl Generated {
     /// # Errors
     /// When the runs cannot be packed.
     pub fn store(&self, changes: &[MeasuredRun]) -> Result<Store, String> {
-        Ok(Store::new(self.filled(changes)?, InMemory::default()))
+        self.store_in(changes, InMemory::default())
+    }
+
+    /// [`Generated::store`] over `cache`, so that a test can read and damage what the
+    /// questions leave in it.
+    ///
+    /// # Errors
+    /// When the runs cannot be packed.
+    pub fn store_in(
+        &self,
+        changes: &[MeasuredRun],
+        cache: impl Cache + 'static,
+    ) -> Result<Store, String> {
+        Ok(Store::new(self.filled(changes)?, cache))
     }
 
     /// Its repository's base branch, as a question names it.
@@ -1040,6 +1053,62 @@ impl Provider for Filled {
     }
 }
 
+/// The most repositories a question asked across several reads and analyses at once.
+pub const UNITS_AT_ONCE: usize = crate::history::query::UNITS_AT_ONCE;
+
+/// A store over a cache held in memory whose provider has saved each of `histories` under
+/// its own repository, as [`Generated::store`] saves one with no change's result: a history
+/// of several repositories, each asked about by its [`Generated::unit`].
+///
+/// # Errors
+/// When the runs of one cannot be packed.
+pub fn store_of(histories: &[Generated]) -> Result<Store, String> {
+    Ok(Store::new(provider_of(histories)?, InMemory::default()))
+}
+
+/// The provider [`store_of`] reads through.
+pub(crate) fn provider_of(histories: &[Generated]) -> Result<impl Provider + use<>, String> {
+    let mut filled = std::collections::HashMap::new();
+    for history in histories {
+        filled.insert(history.base.repository.clone(), history.filled(&[])?);
+    }
+    Ok(Several(filled))
+}
+
+/// The providers of several generated histories, each answering for its own repository.
+struct Several(std::collections::HashMap<String, Filled>);
+
+impl Several {
+    fn of(&self, repository: &str) -> Result<&Filled, ProviderError> {
+        self.0
+            .get(repository)
+            .ok_or_else(|| ProviderError::new(format!("no repository {repository}")))
+    }
+}
+
+impl Provider for Several {
+    fn workspace(&self, _: &Path) -> Result<Workspace, ProviderError> {
+        Err(ProviderError::new("a generated history has no checkout"))
+    }
+
+    fn entries(&self, query: &EntriesQuery) -> Result<Listing, ProviderError> {
+        self.of(&query.repository)?.entries(query)
+    }
+
+    fn entry(
+        &self,
+        repository: &str,
+        key: &str,
+        output: &Path,
+    ) -> Result<Downloaded, ProviderError> {
+        self.of(repository)?.entry(repository, key, output)
+    }
+
+    fn commits(&self, query: &CommitsQuery) -> Result<CommitListing, ProviderError> {
+        self.of(&query.repository)?.commits(query)
+    }
+}
+
 /// A cache held in memory, which offers no claims.
 #[derive(Default)]
 pub(crate) struct InMemory(std::sync::Mutex<std::collections::HashMap<String, Vec<u8>>>);
@@ -1061,6 +1130,15 @@ impl Cache for InMemory {
             .insert(key.to_owned(), value.to_vec());
         Ok(())
     }
+}
+
+/// Derived file `bytes` of the host cache written as a release before this one wrote it,
+/// `pack` the compact history it was built from, for a test to see it read as it was and
+/// written again; `None` for bytes that are not a derived file this release writes, or a
+/// `pack` that is no compact history.
+#[must_use]
+pub fn derived_in_layout_before(bytes: &[u8], pack: &[u8]) -> Option<Vec<u8>> {
+    crate::history::derived_in_layout_before(bytes, pack)
 }
 
 /// A derived file of the host cache as JSON, its readings among the rest, for a test to

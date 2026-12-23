@@ -30,13 +30,16 @@ import {
 afterAll(cleanScratch);
 
 // A test here runs the generator up to three times, and each run starts the binary and the
-// formatter: seconds apiece on a Windows runner, past the 5-second default.
+// formatter for every model at once: seconds apiece on a Windows runner, past the 5-second
+// default. A test whose files end as committed needs no last `--check`, since the first test
+// shows the committed files pass it.
 setDefaultTimeout(60_000);
 
 const PACKAGE = join(ROOT, "sdks", "typescript");
 
-/** A copy of the workspace holding just what the generator reads; returns its package. */
-function workspace(): string {
+/** A copy of the workspace holding just what the generator reads; returns its package. Its
+ * formatter is the installed biome, else a stand-in whose entry script is `formatter`. */
+function workspace(formatter?: string): string {
   const root = join(scratch(), "workspace");
   const copy = join(root, "sdks", "typescript");
   mkdirSync(join(copy, "src"), { recursive: true });
@@ -44,7 +47,19 @@ function workspace(): string {
   cpSync(join(PACKAGE, "src", "generated"), join(copy, "src", "generated"), { recursive: true });
   for (const file of ["biome.json", ".gitignore"]) cpSync(join(ROOT, file), join(root, file));
   // Junctions on Windows, which need no privilege there; directory symlinks elsewhere.
-  symlinkSync(join(ROOT, "node_modules"), join(root, "node_modules"), "junction");
+  if (formatter === undefined) {
+    symlinkSync(join(ROOT, "node_modules"), join(root, "node_modules"), "junction");
+  } else {
+    const bin = join(root, "node_modules", "@biomejs", "biome", "bin");
+    mkdirSync(bin, { recursive: true });
+    writeFileSync(join(bin, "biome"), formatter);
+    // The package's own links into the store are relative, and Windows resolves them from
+    // this copy rather than the tree, so everything else installed is linked in beside it.
+    for (const name of readdirSync(join(ROOT, "node_modules"))) {
+      if (name === "@biomejs" || name === ".bin") continue;
+      symlinkSync(join(ROOT, "node_modules", name), join(root, "node_modules", name), "junction");
+    }
+  }
   symlinkSync(join(PACKAGE, "node_modules"), join(copy, "node_modules"), "junction");
   return copy;
 }
@@ -205,7 +220,6 @@ test("a directory where a model belongs is named stale and replaced", () => {
 
   expect(generate(copy, builtBinary())).toEqual({ status: 0, stderr: "" });
   expect(contents(copy)).toEqual(committed);
-  expect(generate(copy, builtBinary(), "--check").status).toBe(0);
 });
 
 // A symlink to a file needs a privilege on Windows; see SYMLINKS.
@@ -255,4 +269,32 @@ test("an unexpected directory and a link to one outside are named and removed", 
   expect(contents(copy)).toEqual(committed);
   expect(readFileSync(join(outside, "keep.txt"), "utf8")).toBe("keep me\n");
   expect(generate(copy, builtBinary(), "--check").status).toBe(0);
+});
+
+test.each([
+  [
+    "fails",
+    'process.stderr.write("format: broken\\n");\nprocess.exitCode = 2;\n',
+    "format: broken",
+  ],
+  // It exits as if it had formatted its input without reading it, so the schemas, larger
+  // than a pipe holds, cannot all be handed to it; which model is told first varies.
+  [
+    "stops reading",
+    'process.stdout.write("// x\\n");\n',
+    "the formatter ended before reading all of",
+  ],
+  // A signal ends a process only on Unix; on Windows this one exits with a status, told above.
+  ...(process.platform === "win32"
+    ? []
+    : [["is killed", 'process.kill(process.pid, "SIGKILL");\n', "was ended by SIGKILL"]]),
+])("a formatter that %s is refused with a next step, writing nothing", (_, formatter, reason) => {
+  const copy = workspace(formatter);
+  const before = contents(copy);
+  const refused = generate(copy, builtBinary());
+  expect(refused.status).toBe(1);
+  expect(refused.stderr).toContain(reason);
+  expect(refused.stderr).toContain("run 'just bootstrap'");
+  expect(refused.stderr).not.toContain("    at ");
+  expect(contents(copy)).toEqual(before);
 });

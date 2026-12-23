@@ -25,6 +25,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::{self, Write as _};
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
+use std::sync::{Mutex, PoisonError};
 
 use chrono::{DateTime, Utc};
 use sha2::{Digest, Sha256};
@@ -37,12 +39,13 @@ use super::documents::{
     IndexRemoved, IndexRow, ListedUnit, Shift, ShiftsUnit, TreeChild, TreeKind,
 };
 use super::rows::{budget_row, position_of};
+use super::store::{held_opened, held_rebuilt};
 use super::{
     AnalysisSettings, Baseline, BudgetHistory, BudgetRow, BudgetState, ChangeKind, ChangeQuery,
     Commit, Dropped, EarlierLeftOut, Found, Held, History, HistoryChange, HistoryError,
     HistorySetup, Measurements, Reach, RegressionState, Rejected, Store, Stretch, Suspects, Totals,
-    Unit, Window, between, held, held_branch_head, held_change_result, overview, refresh,
-    refreshed_at, totals,
+    Unit, Window, between, held_branch_head, held_change_result, overview, refresh, refreshed_at,
+    totals,
 };
 use crate::Direction;
 use crate::config::{self, Analysis, ConfigError, Sources};
@@ -134,17 +137,59 @@ impl<'a> Reader<'a> {
             .ok_or_else(|| QueryError::Invalid(format!("no repository {named}")))
     }
 
+    /// `work` of what the cache holds of `unit`, its budgets read from its derived file one
+    /// at a time as `work` works them out; where what was read did not hold together, the
+    /// derived file is rebuilt and `work` done again over it.
+    fn with_held<T>(
+        &self,
+        unit: &Unit,
+        work: impl Fn(&Held) -> Result<T, QueryError>,
+    ) -> Result<T, QueryError> {
+        let held = held_opened(self.store, unit)?;
+        let done = work(&held);
+        if !held.is_damaged() {
+            release(held);
+            return done;
+        }
+        // Let go of the file read before it is written again.
+        drop((done, held));
+        let held = held_rebuilt(self.store, unit)?;
+        let done = work(&held);
+        release(held);
+        done
+    }
+
+    /// `work` of what the cache holds of `unit`, as [`Reader::with_held`] does it but once:
+    /// `None` where what was read did not hold together, the derived file then rebuilt for
+    /// the next question to read, so that whatever `work` shares is begun again whole.
+    fn with_held_once<T>(
+        &self,
+        unit: &Unit,
+        work: impl Fn(&Held) -> Result<T, QueryError>,
+    ) -> Result<Option<T>, QueryError> {
+        let held = held_opened(self.store, unit)?;
+        let done = work(&held);
+        if !held.is_damaged() {
+            release(held);
+            return done.map(Some);
+        }
+        drop((done, held));
+        release(held_rebuilt(self.store, unit)?);
+        Ok(None)
+    }
+
     /// What the cache holds of `unit`, judged by its own settings.
     fn load(&self, unit: &Unit) -> Result<Loaded, QueryError> {
-        let held = held(self.store, unit)?;
-        let analysis = self.analysis_of(&held)?;
-        let history = held.analyse(None, &analysis.values());
-        Ok(Loaded {
-            refreshed_at: refreshed_at(self.store, unit)?,
-            unit: unit.clone(),
-            held,
-            analysis,
-            history,
+        self.with_held(unit, |held| {
+            let analysis = self.analysis_of(held)?;
+            let history = held.analyse(None, &analysis.values());
+            Ok(Loaded {
+                refreshed_at: refreshed_at(self.store, unit)?,
+                unit: unit.clone(),
+                held: held.clone(),
+                analysis,
+                history,
+            })
         })
     }
 
@@ -152,20 +197,62 @@ impl<'a> Reader<'a> {
         each_unit(units, |unit| self.load(unit))
     }
 
-    /// The rows of `unit` over `window`, ranked, and what a list says of it beside them.
-    /// Each budget's history is dropped once its row is worked out, and what the cache held
-    /// once every row is, so a large repository is never held whole beside the others.
-    fn load_rows(
+    /// `each` of the row of every budget of `unit` over `window`, by file then id, and what
+    /// a list says of it beside them. Each budget's history is dropped once its row is
+    /// worked out, and what the cache held once every row is, so a large repository is never
+    /// held whole beside the others. `None` where its derived file did not hold together:
+    /// `each` has then been given rows of it that no answer may count, and the file is
+    /// rebuilt for the question to be asked again.
+    fn load_rows<R: Send>(
         &self,
         unit: &Unit,
         window: &Window,
-    ) -> Result<(Summary, Vec<BudgetRow>), QueryError> {
-        let held = held(self.store, unit)?;
-        let analysis = self.analysis_of(&held)?;
-        let rows = held.rows(&analysis.values(), &unit.repository, window);
-        let summary = Summary::new(unit, &held, analysis, refreshed_at(self.store, unit)?);
-        release(held);
-        Ok((summary, rows))
+        each: impl Fn(BudgetRow) -> Option<R> + Sync,
+    ) -> Result<Option<(Summary, Vec<R>)>, QueryError> {
+        self.with_held_once(unit, |held| {
+            let analysis = self.analysis_of(held)?;
+            let rows = held.each_row(
+                &analysis.values(),
+                &unit.repository,
+                window,
+                |_, _| true,
+                &each,
+            );
+            let summary = Summary::new(unit, held, analysis, refreshed_at(self.store, unit)?);
+            Ok((summary, rows))
+        })
+    }
+
+    /// The shifts of `unit` that began inside `window`, unranked, and its settings; each
+    /// budget's history is worked out and dropped in turn once its shifts are taken. With no
+    /// window, as for a question refused once each repository is read, none are taken.
+    fn load_shifts(
+        &self,
+        unit: &Unit,
+        window: Option<&Window>,
+    ) -> Result<(ShiftsUnit, Vec<Shift>), QueryError> {
+        self.with_held(unit, |held| {
+            let analysis = self.analysis_of(held)?;
+            // Read as `load` reads it, so that a repository whose cache cannot say when it
+            // was refreshed is refused here as there.
+            refreshed_at(self.store, unit)?;
+            let shifts = window.map_or_else(Vec::new, |window| {
+                held.analyse_each(
+                    None,
+                    None,
+                    &analysis.values(),
+                    false,
+                    |_, _, _| true,
+                    |budget| budget_shifts(&unit.repository, &budget, window),
+                )
+                .concat()
+            });
+            let listed = ShiftsUnit {
+                unit: unit.repository.clone(),
+                analysis,
+            };
+            Ok((listed, shifts))
+        })
     }
 
     /// The settings `held`'s repository is judged by: its newest saved run's.
@@ -188,33 +275,69 @@ impl<'a> Reader<'a> {
     }
 }
 
-/// A thread a repository; one that panics answers as a history that could not be read.
+/// The most repositories a question asked across several reads and analyses at once: each
+/// one's analysis already spreads over the threads the host offers, so more side by side
+/// would only hold more histories at once.
+pub(crate) const UNITS_AT_ONCE: usize = 4;
+
+/// `work` of each repository, in their order, no more than [`UNITS_AT_ONCE`] at once, each
+/// thread taking the next repository as it finishes the last; one that panics answers as a
+/// history that could not be read.
 fn each_unit<R: Send>(
     units: &[Unit],
     work: impl Fn(&Unit) -> Result<R, QueryError> + Sync,
 ) -> Result<Vec<R>, QueryError> {
-    let work = &work;
+    // Unwind safe because nothing a panicking repository leaves half done is read: its
+    // answer is an error, and every question returns the first error before it reads what
+    // the work shares, such as a list's kept rows; the cache is written a whole file at once.
+    let guarded = |unit: &Unit| {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work(unit))).unwrap_or_else(|_| {
+            Err(QueryError::Invalid(
+                "a repository's history could not be read".into(),
+            ))
+        })
+    };
+    let threads = UNITS_AT_ONCE.min(units.len());
+    let answers: Vec<Mutex<Option<Result<R, QueryError>>>> =
+        units.iter().map(|_| Mutex::new(None)).collect();
+    let next = AtomicUsize::new(0);
+    let drain = || {
+        loop {
+            let index = next.fetch_add(1, AtomicOrdering::Relaxed);
+            let (Some(unit), Some(answer)) = (units.get(index), answers.get(index)) else {
+                break;
+            };
+            let worked = guarded(unit);
+            *answer.lock().unwrap_or_else(PoisonError::into_inner) = Some(worked);
+        }
+    };
+    let drain = &drain;
     std::thread::scope(|scope| {
-        let loading: Vec<_> = units
-            .iter()
-            .map(|unit| {
-                let started = std::thread::Builder::new().spawn_scoped(scope, move || work(unit));
-                (unit, started)
-            })
+        // A thread the host refuses to start leaves its repositories to the others and to
+        // this one, which drains the same queue: no test can make the host refuse, and this
+        // thread alone drains it for a question of one repository, as every test of one
+        // asks. A worker never panics, as each repository's work is guarded.
+        let workers: Vec<_> = (1..threads)
+            .filter_map(|_| std::thread::Builder::new().spawn_scoped(scope, drain).ok())
             .collect();
-        loading
-            .into_iter()
-            .map(|(unit, started)| match started {
-                Ok(handle) => handle.join().unwrap_or_else(|_| {
+        drain();
+        for worker in workers {
+            let _ = worker.join();
+        }
+    });
+    answers
+        .into_iter()
+        .map(|answer| {
+            answer
+                .into_inner()
+                .unwrap_or_else(PoisonError::into_inner)
+                .unwrap_or_else(|| {
                     Err(QueryError::Invalid(
                         "a repository's history could not be read".into(),
                     ))
-                }),
-                // No thread could be started: this repository is read here instead.
-                Err(_) => work(unit),
-            })
-            .collect()
-    })
+                })
+        })
+        .collect()
 }
 
 /// A repository's history as the cache holds it, judged.
@@ -701,28 +824,94 @@ impl fmt::Display for Cursor {
 
 /// The page of `rows` `cursor` starts and `limit` holds, and the next page's cursor.
 fn page<T>(
+    rows: Vec<T>,
+    limit: Option<NonZeroU32>,
+    cursor: Option<Cursor>,
+) -> Result<(Vec<T>, Option<String>), QueryError> {
+    let matched = rows.len();
+    page_of(rows, matched, limit, cursor)
+}
+
+/// [`page`] of `matched` rows in order, of which `rows` holds at least the first the page
+/// ends at.
+fn page_of<T>(
     mut rows: Vec<T>,
+    matched: usize,
     limit: Option<NonZeroU32>,
     cursor: Option<Cursor>,
 ) -> Result<(Vec<T>, Option<String>), QueryError> {
     let limit = limit.unwrap_or(PAGE_ROWS).get();
     let start = match cursor {
         None => 0,
-        Some(Cursor(start)) if start <= rows.len() => start,
+        Some(Cursor(start)) if start <= matched => start,
         Some(cursor) => {
             return Err(QueryError::Invalid(format!(
                 "\"{cursor}\" is not a cursor this question gave; start again without one"
             )));
         }
     };
-    let end = start.saturating_add(limit as usize).min(rows.len());
-    let next = (end < rows.len()).then(|| Cursor(end).to_string());
+    let end = start.saturating_add(limit as usize).min(matched);
+    let next = (end < matched).then(|| Cursor(end).to_string());
     rows.truncate(end);
-    rows.drain(..start);
+    rows.drain(..start.min(rows.len()));
     Ok((rows, next))
 }
 
-/// Every budget's row across the repositories asked about, ranked, a page at a time.
+/// The most times a list is worked out, each after a damaged derived file was rebuilt: a
+/// file just rebuilt holds together unless the cache does not keep what it is given.
+const LIST_PASSES: usize = 3;
+
+/// The first rows in a question's order of those offered, as many as its page ends at, and
+/// how many were offered: never more than twice those rows at once, whatever is offered.
+struct Leading {
+    sort: Sort,
+    keep: usize,
+    rows: Vec<BudgetRow>,
+    offered: usize,
+}
+
+impl Leading {
+    fn new(sort: Sort, limit: Option<NonZeroU32>, cursor: Option<Cursor>) -> Self {
+        let limit = limit.unwrap_or(PAGE_ROWS).get() as usize;
+        let start = cursor.map_or(0, |Cursor(start)| start);
+        Self {
+            sort,
+            keep: start.saturating_add(limit),
+            rows: Vec::new(),
+            offered: 0,
+        }
+    }
+
+    fn offer(&mut self, row: BudgetRow) {
+        self.offered += 1;
+        self.rows.push(row);
+        if self.rows.len() >= self.keep.saturating_mul(2) {
+            self.cut();
+        }
+    }
+
+    /// Only the first `keep` rows, in order. Rows that compare equal are of one budget of a
+    /// repository asked about twice, alike whichever is kept.
+    fn cut(&mut self) {
+        let sort = self.sort;
+        self.rows.sort_by(|left, right| compare(sort, left, right));
+        self.rows.truncate(self.keep);
+    }
+
+    fn page(
+        mut self,
+        limit: Option<NonZeroU32>,
+        cursor: Option<Cursor>,
+    ) -> Result<(Vec<BudgetRow>, Option<String>), QueryError> {
+        self.cut();
+        page_of(self.rows, self.offered, limit, cursor)
+    }
+}
+
+/// Every budget's row across the repositories asked about, ranked, a page at a time. No
+/// more than a fixed few repositories are read and analysed at once, however many are
+/// asked about, and no more rows
+/// are kept than the page and those before it, beside what each budget counts for.
 ///
 /// # Errors
 /// When a setting is invalid, the cache or provider fails, or the cursor or limit is one
@@ -731,23 +920,51 @@ pub fn list(reader: &Reader<'_>, query: &ListQuery) -> Result<HistoryList, Query
     let units = reader.units(&query.units)?;
     reader.refreshed(&units, query.refresh)?;
     let window = window_of(query.since, query.until)?;
-    let loaded = each_unit(&units, |unit| reader.load_rows(unit, &window))?;
-    let mut rows = Vec::new();
+    // Every repository's rows are offered to one page, so a repository whose derived file
+    // proves damaged once some of its rows are offered begins the page again, over the file
+    // rebuilt, rather than offering its rows twice.
+    let mut passes = 0;
+    let (leading, loaded) = loop {
+        let leading = Mutex::new(Leading::new(query.sort, query.limit, query.cursor));
+        let loaded = each_unit(&units, |unit| {
+            reader.load_rows(unit, &window, |row| {
+                if !query.filter.keeps(&row) {
+                    return None;
+                }
+                let counted = (row.state, row.over_limit);
+                if query.states.is_empty() || query.states.contains(&row.state) {
+                    leading
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .offer(row);
+                }
+                Some(counted)
+            })
+        })?;
+        if let Some(loaded) = loaded.into_iter().collect::<Option<Vec<_>>>() {
+            break (leading, loaded);
+        }
+        passes += 1;
+        if passes == LIST_PASSES {
+            return Err(QueryError::History(HistoryError::new(
+                "a repository's derived history did not hold together, even rebuilt",
+            )));
+        }
+    };
+    let mut all = Totals::default();
     let mut listed = Vec::new();
     let mut summaries = Vec::new();
-    for (summary, unit_rows) in loaded {
-        let kept: Vec<BudgetRow> = unit_rows
-            .into_iter()
-            .filter(|row| query.filter.keeps(row))
-            .collect();
-        listed.push(listed_unit(&summary, totals(&kept)));
+    for (summary, counted) in loaded {
+        let mut unit_totals = Totals::default();
+        for (state, over_limit) in counted {
+            unit_totals.count(state, over_limit);
+            all.count(state, over_limit);
+        }
+        listed.push(listed_unit(&summary, unit_totals));
         summaries.push(summary);
-        rows.extend(kept);
     }
-    let all = totals(&rows);
-    rows.retain(|row| query.states.is_empty() || query.states.contains(&row.state));
-    rows.sort_by(|left, right| compare(query.sort, left, right));
-    let (rows, next_cursor) = page(rows, query.limit, query.cursor)?;
+    let leading = leading.into_inner().unwrap_or_else(PoisonError::into_inner);
+    let (rows, next_cursor) = leading.page(query.limit, query.cursor)?;
     let notes = notes(&summaries);
     Ok(HistoryList {
         schema_version: SCHEMA_VERSION,
@@ -784,8 +1001,17 @@ struct Counted {
 pub fn tree(reader: &Reader<'_>, query: &TreeQuery) -> Result<HistoryTree, QueryError> {
     let unit = reader.unit(&query.unit)?;
     reader.refreshed(std::slice::from_ref(&unit), query.refresh)?;
-    let held = held(reader.store, &unit)?;
-    let analysis = reader.analysis_of(&held)?;
+    reader.with_held(&unit, |held| tree_of(reader, query, &unit, held))
+}
+
+/// [`tree`] of what the cache holds of `unit`.
+fn tree_of(
+    reader: &Reader<'_>,
+    query: &TreeQuery,
+    unit: &Unit,
+    held: &Held,
+) -> Result<HistoryTree, QueryError> {
+    let analysis = reader.analysis_of(held)?;
     let window = window_of(query.since, query.until)?;
     let path = query.filter.path().to_owned();
     // Only the budgets under the level are worked out, each kept as its state and the child
@@ -817,7 +1043,6 @@ pub fn tree(reader: &Reader<'_>, query: &TreeQuery) -> Result<HistoryTree, Query
             })
         },
     );
-    release(held);
     let mut all = Totals::default();
     let mut children: BTreeMap<String, (TreeKind, Totals)> = BTreeMap::new();
     for counted in kept {
@@ -897,8 +1122,17 @@ fn find<'h>(
 pub fn budget(reader: &Reader<'_>, query: &BudgetQuery) -> Result<HistoryBudget, QueryError> {
     let unit = reader.unit(&query.unit)?;
     reader.refreshed(std::slice::from_ref(&unit), query.refresh)?;
-    let held = held(reader.store, &unit)?;
-    let analysis = reader.analysis_of(&held)?;
+    reader.with_held(&unit, |held| budget_of(reader, query, &unit, held))
+}
+
+/// [`budget`] of what the cache holds of `unit`.
+fn budget_of(
+    reader: &Reader<'_>,
+    query: &BudgetQuery,
+    unit: &Unit,
+    held: &Held,
+) -> Result<HistoryBudget, QueryError> {
+    let analysis = reader.analysis_of(held)?;
     let window = window_of(query.since, query.until)?;
     let settings = analysis.values();
     let file = query.file.as_deref();
@@ -914,7 +1148,7 @@ pub fn budget(reader: &Reader<'_>, query: &BudgetQuery) -> Result<HistoryBudget,
     let found = find(&named, &unit.repository, &query.id, file)?;
     let document = budget_document(
         &Described {
-            held: &held,
+            held,
             analysis: &analysis,
             settings: &settings,
             unit: &unit.repository,
@@ -922,7 +1156,6 @@ pub fn budget(reader: &Reader<'_>, query: &BudgetQuery) -> Result<HistoryBudget,
         found,
         &window,
     );
-    release(held);
     Ok(document)
 }
 
@@ -1222,24 +1455,32 @@ fn suspect(stretch: &Stretch, found: &Found) -> Option<Commit> {
 
 /// Every substantial shift and gradual move of `loaded` that began inside `window`.
 fn shifts_of(loaded: &Loaded, window: &Window) -> Vec<Shift> {
+    loaded
+        .history
+        .budgets
+        .iter()
+        .flat_map(|budget| budget_shifts(&loaded.unit.repository, budget, window))
+        .collect()
+}
+
+/// Every substantial shift and gradual move of `budget` of `unit` that began inside `window`.
+fn budget_shifts(unit: &str, budget: &BudgetHistory, window: &Window) -> Vec<Shift> {
     let mut shifts = Vec::new();
-    for budget in &loaded.history.budgets {
-        for stretch in &budget.stretches {
-            for found in &stretch.changes {
-                if found.change.kind == ChangeKind::Result || !window.contains(found.begins) {
-                    continue;
-                }
-                shifts.push(Shift {
-                    unit: loaded.unit.repository.clone(),
-                    file: budget.file.clone(),
-                    id: budget.id.clone(),
-                    commit: suspect(stretch, found),
-                    at: found.begins,
-                    gradual: found.change.kind == ChangeKind::Gradual,
-                    state: found_state(stretch, found),
-                    noise_ratio: found.change.noise_ratio,
-                });
+    for stretch in &budget.stretches {
+        for found in &stretch.changes {
+            if found.change.kind == ChangeKind::Result || !window.contains(found.begins) {
+                continue;
             }
+            shifts.push(Shift {
+                unit: unit.to_owned(),
+                file: budget.file.clone(),
+                id: budget.id.clone(),
+                commit: suspect(stretch, found),
+                at: found.begins,
+                gradual: found.change.kind == ChangeKind::Gradual,
+                state: found_state(stretch, found),
+                noise_ratio: found.change.noise_ratio,
+            });
         }
     }
     shifts
@@ -1258,32 +1499,33 @@ fn rank_shifts(shifts: &mut [Shift]) {
 }
 
 /// Every substantial lasting shift and gradual move that began inside the window, largest
-/// first. A shift that later settled under the smallest size is not one.
+/// first. A shift that later settled under the smallest size is not one. No more than the
+/// fixed few repositories [`list`] reads are read at once, and each budget's history is worked out
+/// and dropped in turn once its shifts are taken.
 ///
 /// # Errors
 /// As [`list`].
 pub fn shifts(reader: &Reader<'_>, query: &ShiftsQuery) -> Result<HistoryShifts, QueryError> {
     let units = reader.units(&query.units)?;
     reader.refreshed(&units, query.refresh)?;
-    let loaded = reader.load_all(&units)?;
-    let window = window_of(query.since, query.until)?;
-    let mut shifts: Vec<Shift> = loaded
-        .iter()
-        .flat_map(|loaded| shifts_of(loaded, &window))
-        .collect();
+    // A window refused is told once every repository is read, so that one that cannot be
+    // read is told first.
+    let window = window_of(query.since, query.until);
+    let loaded = each_unit(&units, |unit| {
+        reader.load_shifts(unit, window.as_ref().ok())
+    })?;
+    let window = window?;
+    let mut shifts = Vec::new();
+    let mut listed = Vec::new();
+    for (unit, found) in loaded {
+        listed.push(unit);
+        shifts.extend(found);
+    }
     rank_shifts(&mut shifts);
-    let units = loaded
-        .iter()
-        .map(|loaded| ShiftsUnit {
-            unit: loaded.unit.repository.clone(),
-            analysis: loaded.analysis.clone(),
-        })
-        .collect();
-    release(loaded);
     Ok(HistoryShifts {
         schema_version: SCHEMA_VERSION,
         window,
-        units,
+        units: listed,
         shifts,
     })
 }
@@ -1298,8 +1540,9 @@ pub fn change(reader: &Reader<'_>, query: &ChangeRowsQuery) -> Result<HistoryCha
     let unit = reader.unit(&query.unit)?;
     unaskable(&unit, &query.change)?;
     reader.refreshed(std::slice::from_ref(&unit), query.refresh)?;
-    let held = held(reader.store, &unit)?;
-    let mut document = judged_change(reader, &unit, &held, &query.change)?;
+    let mut document = reader.with_held(&unit, |held| {
+        judged_change(reader, &unit, held, &query.change)
+    })?;
     document.rows.retain(|row| {
         searched(query.search.as_deref(), row)
             && (query.states.is_empty() || query.states.contains(&row.state))
@@ -1467,10 +1710,9 @@ pub fn export(reader: &Reader<'_>, query: &ExportQuery) -> Result<HistoryIndex, 
         }
     }
     reader.refreshed(&looked_at, query.refresh)?;
-    let loaded = reader.load_all(&units)?;
+    let (loaded, changes_written) = loaded_and_judged(reader, &units, &asked)?;
     let observed_at = Utc::now();
     let window = whole_window(&loaded, observed_at);
-    let changes_written = exported_changes(reader, &loaded, &asked)?;
     let mut rows = Vec::new();
     let mut listed = Vec::new();
     let mut removed = Vec::new();
@@ -1558,6 +1800,46 @@ pub fn export(reader: &Reader<'_>, query: &ExportQuery) -> Result<HistoryIndex, 
     Ok(index)
 }
 
+/// A change an export holds, and the entry naming its file.
+type Exported = (ExportedChange, HistoryChange);
+
+/// What the cache holds of each of `units`, and each change `asked` for judged over it.
+/// Judging a change can read a record loading did not, a budget only its result declares,
+/// and find it does not hold together: that repository's file is then rebuilt and every
+/// part read again, so that no answer is worked out from a file found damaged; one found
+/// damaged again is refused.
+fn loaded_and_judged(
+    reader: &Reader<'_>,
+    units: &[Unit],
+    asked: &[(Unit, ChangeQuery)],
+) -> Result<(Vec<Loaded>, Vec<Exported>), QueryError> {
+    let loaded = reader.load_all(units)?;
+    let changes_written = exported_changes(reader, &loaded, asked)?;
+    let damaged: Vec<Unit> = loaded
+        .iter()
+        .filter(|loaded| loaded.held.is_damaged())
+        .map(|loaded| loaded.unit.clone())
+        .collect();
+    if damaged.is_empty() {
+        return Ok((loaded, changes_written));
+    }
+    drop((loaded, changes_written));
+    for unit in &damaged {
+        release(held_rebuilt(reader.store, unit)?);
+    }
+    let loaded = reader.load_all(units)?;
+    let changes_written = exported_changes(reader, &loaded, asked)?;
+    // A cache that kept the damaged file over its rebuild leaves a change judged without
+    // what it could not read, which is refused rather than exported short.
+    if let Some(loaded) = loaded.iter().find(|loaded| loaded.held.is_damaged()) {
+        return Err(QueryError::History(HistoryError::new(format!(
+            "{}'s derived history did not hold together, even rebuilt",
+            loaded.unit.repository
+        ))));
+    }
+    Ok((loaded, changes_written))
+}
+
 /// Each change an export is told to hold, as `change` asks it, refused before anything is
 /// read when it names a blank repository, reference or head: `ExportChange::new` takes any
 /// text, where `--change` refuses a blank part as it parses.
@@ -1585,11 +1867,10 @@ fn exported_changes(
 ) -> Result<Vec<(ExportedChange, HistoryChange)>, QueryError> {
     let mut changes_written = Vec::new();
     for (unit, change) in asked {
-        let held = match loaded.iter().find(|loaded| loaded.unit == *unit) {
-            Some(loaded) => loaded.held.clone(),
-            None => held(reader.store, unit)?,
+        let document = match loaded.iter().find(|loaded| loaded.unit == *unit) {
+            Some(loaded) => judged_change(reader, unit, &loaded.held, change)?,
+            None => reader.with_held(unit, |held| judged_change(reader, unit, held, change))?,
         };
-        let document = judged_change(reader, unit, &held, change)?;
         let key = change_key(&unit.repository, &change.reference, change.head.as_deref());
         changes_written.push((
             ExportedChange {
@@ -1671,7 +1952,8 @@ pub fn unit_configuration(
     unit: &str,
 ) -> Result<config::Configuration, QueryError> {
     let unit = reader.unit(unit)?;
-    let held = held(reader.store, &unit)?;
+    // Its newest run is read from the head of its derived file, which is checked whole.
+    let held = held_opened(reader.store, &unit)?;
     let newest = held.newest.as_ref();
     let name = newest.map_or_else(String::new, |run| format!("run {}", run.run_id));
     Ok(config::resolve_for_unit(
