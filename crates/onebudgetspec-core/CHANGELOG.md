@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.0](https://github.com/nickderobertis/onebudgetspec/compare/v0.3.5...v0.4.0) - 2026-12-23
+
+### Performance
+
+- *(history)* analyse shifts one budget at a time and bound what a cross-unit list holds ([#116](https://github.com/nickderobertis/onebudgetspec/pull/116))
+
 ## [0.3.5](https://github.com/nickderobertis/onebudgetspec/compare/v0.3.4...v0.3.5) - 2026-12-23
 
 ### Performance
