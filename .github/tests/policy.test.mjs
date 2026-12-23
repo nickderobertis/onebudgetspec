@@ -528,6 +528,12 @@ test("every budget's saved report reaches budget-results from its one system, on
   refuses((m) => {
     m.list.not_measured = { "conformance/": "" };
   }, /gives no reason/);
+  refuses((m) => {
+    m.list.not_measured = ["conformance/"];
+  }, /not_measured is not a mapping/);
+  refuses((m) => {
+    m.list.measured = { "pool-maintenance/budgets.yaml": [] };
+  }, /pool-maintenance\/budgets.yaml is not a mapping of budgets/);
   // A check that drops --save-results leaves its job nothing to upload, and a cached target
   // replays only the files its outputs name.
   refuses((m) => {

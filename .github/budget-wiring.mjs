@@ -84,12 +84,18 @@ function targetOf(path, raw) {
       command === undefined ? strings(`${path}.options.commands`, options.commands) : [command],
     cache: flag(`${path}.cache`, raw.cache),
     outputs: strings(`${path}.outputs`, raw.outputs),
-    // Object-form prerequisites name other projects' targets by pattern; the audit follows
-    // only the string form, which every budgets target here uses.
-    dependsOn: Array.isArray(raw.dependsOn)
-      ? raw.dependsOn.filter((dep) => typeof dep === "string")
-      : [],
+    dependsOn: prerequisites(`${path}.dependsOn`, raw.dependsOn),
   };
+}
+
+/** A target's string prerequisites. @param {string} path @param {unknown} value @returns {string[]} */
+function prerequisites(path, value) {
+  if (value === undefined) return [];
+  if (!Array.isArray(value) || !value.every((dep) => typeof dep === "string" || isRecord(dep)))
+    throw new Error(`${path} must list target names or target mappings; fix it there`);
+  // Object-form prerequisites name other projects' targets by pattern; the audit follows
+  // only the string form, which every budgets target here uses.
+  return value.filter((dep) => typeof dep === "string");
 }
 
 /** The budgets `onebudgetspec list` reports for these arguments. @param {string} binary @param {string} dir @param {string[]} args @returns {Selected[]} */
@@ -142,6 +148,9 @@ export function loadModel(dir = root, bin = binary(dir)) {
 
   const list = parse(read(LIST));
   if (!isRecord(list)) throw new Error(`${LIST} is not a mapping; fix it there`);
+  for (const section of ["measured", "not_measured"])
+    if (list[section] !== undefined && !isRecord(list[section]))
+      throw new Error(`${LIST}: ${section} is not a mapping; fix it there`);
   const excluded = isRecord(list.not_measured) ? Object.keys(list.not_measured) : [];
 
   /** @type {Model["projects"]} */
@@ -374,8 +383,17 @@ export function auditWiring(model) {
   const workflowPath = String(list.workflow);
   const collector = String(list.collector);
   const pattern = glob(String(list.saved_results));
+  for (const section of ["measured", "not_measured"])
+    if (list[section] !== undefined && !isRecord(list[section]))
+      return [`${LIST}: ${section} is not a mapping`];
   const measured = isRecord(list.measured) ? list.measured : {};
   const notMeasured = isRecord(list.not_measured) ? list.not_measured : {};
+  for (const [file, budgets] of Object.entries(measured)) {
+    if (!isRecord(budgets)) problems.push(`${LIST}: ${file} is not a mapping of budgets`);
+    else
+      for (const [id, raw] of Object.entries(budgets))
+        if (!isRecord(raw)) problems.push(`${LIST}: ${file}: ${id} is not a mapping`);
+  }
   const entries = entriesOf(measured);
 
   // Every budgets file and budget is listed once, measured or with its reason.
