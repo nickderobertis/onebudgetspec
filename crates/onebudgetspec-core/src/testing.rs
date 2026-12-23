@@ -1040,6 +1040,9 @@ impl Provider for Filled {
     }
 }
 
+/// The most repositories a question asked across several reads and analyses at once.
+pub const UNITS_AT_ONCE: usize = crate::history::query::UNITS_AT_ONCE;
+
 /// A store over a cache held in memory whose provider has saved each of `histories` under
 /// its own repository, as [`Generated::store`] saves one with no change's result: a history
 /// of several repositories, each asked about by its [`Generated::unit`].

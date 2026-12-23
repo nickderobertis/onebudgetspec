@@ -231,7 +231,7 @@ impl<'a> Reader<'a> {
 /// The most repositories a question asked across several reads and analyses at once: each
 /// one's analysis already spreads over the threads the host offers, so more side by side
 /// would only hold more histories at once.
-const UNITS_AT_ONCE: usize = 4;
+pub(crate) const UNITS_AT_ONCE: usize = 4;
 
 /// `work` of each repository, in their order, no more than [`UNITS_AT_ONCE`] at once, each
 /// thread taking the next repository as it finishes the last; one that panics answers as a
@@ -856,7 +856,7 @@ impl Leading {
 }
 
 /// Every budget's row across the repositories asked about, ranked, a page at a time. No
-/// more than [`UNITS_AT_ONCE`] repositories are read and analysed at once, and no more rows
+/// more than four repositories are read and analysed at once, and no more rows
 /// are kept than the page and those before it, beside what each budget counts for.
 ///
 /// # Errors
@@ -1414,7 +1414,9 @@ fn rank_shifts(shifts: &mut [Shift]) {
 }
 
 /// Every substantial lasting shift and gradual move that began inside the window, largest
-/// first. A shift that later settled under the smallest size is not one.
+/// first. A shift that later settled under the smallest size is not one. No more than
+/// four repositories are read at once, and each budget's history is worked out
+/// and dropped in turn once its shifts are taken.
 ///
 /// # Errors
 /// As [`list`].

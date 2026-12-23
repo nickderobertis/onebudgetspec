@@ -903,11 +903,7 @@ fn lists_and_shifts_as_before(reader: &Reader<'_>, named: &[String]) {
     let states = [
         Vec::new(),
         vec![BudgetState::Worse],
-        vec![
-            BudgetState::Normal,
-            BudgetState::Better,
-            BudgetState::Fixed,
-        ],
+        vec![BudgetState::Normal, BudgetState::Better, BudgetState::Fixed],
     ];
     let mut matched = 0;
     for sort in Sort::ALL {
