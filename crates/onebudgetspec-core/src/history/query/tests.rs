@@ -776,3 +776,266 @@ fn each_question_works_out_only_the_budgets_it_answers_for() {
         }
     }
 }
+
+/// `list`'s answer as it was given before, over `loaded`, each repository's whole history
+/// read at once: every row of every repository kept, counted, ranked and then paged.
+fn whole_list(loaded: &[Loaded], query: &ListQuery) -> Result<HistoryList, QueryError> {
+    let window = window_of(query.since, query.until)?;
+    let mut rows = Vec::new();
+    let mut listed = Vec::new();
+    for loaded in loaded {
+        let kept: Vec<BudgetRow> = overview(&loaded.history, &loaded.unit.repository, &window)
+            .rows
+            .into_iter()
+            .filter(|row| query.filter.keeps(row))
+            .collect();
+        listed.push(listed_unit(&loaded.summary(), totals(&kept)));
+        rows.extend(kept);
+    }
+    let all = totals(&rows);
+    rows.retain(|row| query.states.is_empty() || query.states.contains(&row.state));
+    rows.sort_by(|left, right| compare(query.sort, left, right));
+    let (rows, next_cursor) = page(rows, query.limit, query.cursor)?;
+    Ok(HistoryList {
+        schema_version: SCHEMA_VERSION,
+        observed_at: Utc::now(),
+        window,
+        units: listed,
+        totals: all,
+        rows,
+        next_cursor,
+        notes: notes(&loaded.iter().map(Loaded::summary).collect::<Vec<_>>()),
+    })
+}
+
+/// `shifts`' answer as it was given before, over `loaded`, each repository's whole history
+/// read at once.
+fn whole_shifts(loaded: &[Loaded], query: &ShiftsQuery) -> Result<HistoryShifts, QueryError> {
+    let window = window_of(query.since, query.until)?;
+    let mut shifts: Vec<Shift> = loaded
+        .iter()
+        .flat_map(|loaded| shifts_of(loaded, &window))
+        .collect();
+    rank_shifts(&mut shifts);
+    Ok(HistoryShifts {
+        schema_version: SCHEMA_VERSION,
+        window,
+        units: loaded
+            .iter()
+            .map(|loaded| ShiftsUnit {
+                unit: loaded.unit.repository.clone(),
+                analysis: loaded.analysis.clone(),
+            })
+            .collect(),
+        shifts,
+    })
+}
+
+/// `list` answers `query` as it did, page after page from its first, its `observed_at`
+/// aside; the rows it matched, counted from its pages.
+fn lists_as_before(reader: &Reader<'_>, loaded: &[Loaded], query: &ListQuery) -> usize {
+    let mut query = query.clone();
+    let mut matched = 0;
+    // A few pages from the first, then the last rows, then where they end and past it.
+    for _ in 0..4 {
+        let asked = format!("list {query:?}");
+        let whole = whole_list(loaded, &query);
+        let mut bounded = list(reader, &query);
+        if let (Ok(bounded), Ok(whole)) = (&mut bounded, &whole) {
+            bounded.observed_at = whole.observed_at;
+        }
+        same(&asked, &bounded, &whole);
+        let Ok(whole) = whole else {
+            return 0;
+        };
+        matched = query.cursor.map_or(0, |Cursor(start)| start) + whole.rows.len();
+        match whole.next_cursor {
+            Some(next) => query.cursor = Some(next.parse().expect("a cursor")),
+            None => break,
+        }
+    }
+    if query.cursor.is_some() {
+        // The rest, as one more page.
+        let rest = whole_list(
+            loaded,
+            &ListQuery {
+                limit: NonZeroU32::new(u32::MAX),
+                ..query.clone()
+            },
+        )
+        .expect("the rest");
+        matched += rest.rows.len();
+    }
+    for at in [matched.saturating_sub(1), matched, matched + 1] {
+        query.cursor = Some(Cursor(at));
+        let whole = whole_list(loaded, &query);
+        let mut bounded = list(reader, &query);
+        if let (Ok(bounded), Ok(whole)) = (&mut bounded, &whole) {
+            bounded.observed_at = whole.observed_at;
+        }
+        same(&format!("list {query:?}"), &bounded, &whole);
+    }
+    matched
+}
+
+/// Ask `list` of `named`, together, under every order, several filters, states, windows and
+/// page sizes, and `shifts` of each and of all over several windows, and hold each answer to
+/// the one each whole history gave.
+fn lists_and_shifts_as_before(reader: &Reader<'_>, named: &[String]) {
+    let units = reader.units(named).expect("units");
+    let loaded = reader.load_all(&units).expect("loaded");
+    let (since, until) = everything();
+    let windows = [
+        (since, until),
+        (None, until),
+        (until.map(|until| until - Duration::hours(12)), until),
+    ];
+    let mut filters = vec![Filter::new()];
+    let mut labelled = Filter::new();
+    labelled.labels = vec!["web".into(), "latency".into()];
+    filters.push(labelled);
+    let mut searched = Filter::new();
+    searched.search = Some("PART-01".into());
+    filters.push(searched);
+    let mut pathed = Filter::new();
+    pathed.path = Some("area-01".into());
+    filters.push(pathed);
+    let states = [
+        Vec::new(),
+        vec![BudgetState::Worse],
+        vec![
+            BudgetState::Normal,
+            BudgetState::Better,
+            BudgetState::Fixed,
+        ],
+    ];
+    let mut matched = 0;
+    for sort in Sort::ALL {
+        for filter in &filters {
+            for states in &states {
+                for limit in [None, NonZeroU32::new(1), NonZeroU32::new(13)] {
+                    let mut query = ListQuery::new();
+                    query.units = named.to_vec();
+                    query.sort = sort;
+                    query.filter = filter.clone();
+                    query.states.clone_from(states);
+                    query.limit = limit;
+                    query.since = since;
+                    query.until = until;
+                    matched += lists_as_before(reader, &loaded, &query);
+                }
+            }
+        }
+        for (since, until) in windows {
+            let mut query = ListQuery::new();
+            query.units = named.to_vec();
+            query.sort = sort;
+            query.since = since;
+            query.until = until;
+            query.limit = NonZeroU32::new(u32::MAX);
+            lists_as_before(reader, &loaded, &query);
+        }
+    }
+    assert!(matched > 0, "{named:?} list rows");
+    let refused = ListQuery {
+        units: named.to_vec(),
+        since: until,
+        until: since,
+        ..ListQuery::new()
+    };
+    lists_as_before(reader, &loaded, &refused);
+
+    let mut found = 0;
+    let mut asked: Vec<(Vec<String>, Vec<Loaded>)> = named
+        .iter()
+        .map(|name| {
+            let unit = reader.units(std::slice::from_ref(name)).expect("a unit");
+            (vec![name.clone()], reader.load_all(&unit).expect("loaded"))
+        })
+        .collect();
+    asked.push((named.to_vec(), loaded));
+    for (named, loaded) in &asked {
+        for (since, until) in windows.into_iter().chain([(until, since)]) {
+            let mut query = ShiftsQuery::new();
+            query.units.clone_from(named);
+            query.since = since;
+            query.until = until;
+            let whole = whole_shifts(loaded, &query);
+            if let Ok(whole) = &whole {
+                found += whole.shifts.len();
+            }
+            same(
+                &format!("shifts {query:?}"),
+                &shifts(reader, &query),
+                &whole,
+            );
+        }
+    }
+    assert!(found > 0, "{named:?} have shifts");
+}
+
+#[test]
+fn the_fixture_s_lists_and_shifts_answer_as_its_whole_histories_do() {
+    let sources = sources();
+    let setup = HistorySetup::default();
+    let store = Store::new(FixtureHost::new(), InMemory::default()).with_notice(|_| {});
+    let reader = Reader::new(&store, &sources, &setup);
+    lists_and_shifts_as_before(
+        &reader,
+        &[
+            "example.test/owner/widgets".into(),
+            "example.test/owner/gadgets".into(),
+        ],
+    );
+}
+
+#[test]
+fn generated_repositories_lists_and_shifts_answer_as_their_whole_histories_do() {
+    // More repositories than are read at once, of many sizes, one asked about twice.
+    let sizes = [(120, 8), (6, 0), (45, 4), (1, 0), (70, 0), (25, 2)];
+    let histories: Vec<Generated> = sizes
+        .iter()
+        .enumerate()
+        .map(|(index, (budgets, elsewhere))| {
+            many(
+                &format!("example.test/several/unit-{index}"),
+                *budgets,
+                *elsewhere,
+                30 + index * 2,
+            )
+        })
+        .collect();
+    let store = crate::testing::store_of(&histories).expect("a store");
+    let sources = sources();
+    let setup = HistorySetup::default();
+    let reader = Reader::new(&store, &sources, &setup);
+    let mut named: Vec<String> = histories
+        .iter()
+        .map(|history| history.base.repository.clone())
+        .collect();
+    named.push(named[2].clone());
+    lists_and_shifts_as_before(&reader, &named);
+
+    // A repository that cannot be read is told before a window refused, as it was.
+    let mut missing = named.clone();
+    missing.insert(3, "example.test/several/missing".into());
+    let (since, until) = everything();
+    let mut query = ShiftsQuery::new();
+    query.units.clone_from(&missing);
+    query.since = until;
+    query.until = since;
+    let refused = shifts(&reader, &query);
+    assert!(
+        matches!(&refused, Err(QueryError::History(error)) if error.reason.contains("missing")),
+        "{refused:?}"
+    );
+    let mut query = ListQuery::new();
+    query.units = missing;
+    query.since = since;
+    query.until = until;
+    let refused = list(&reader, &query);
+    assert!(
+        matches!(&refused, Err(QueryError::History(error)) if error.reason.contains("missing")),
+        "{refused:?}"
+    );
+}

@@ -12,7 +12,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 use super::pack::Dropped;
-use super::rows::{BudgetRow, budget_row, rank};
+use super::rows::{BudgetRow, budget_row};
 use super::{
     AnalysisSettings, Base, BudgetHistory, CarriedCounts, Commit, HISTORY_COMMITS, History,
     HistoryPack, Judged, Reach, Read, Reading, Rejected, SampleRange, SavedRuns, Taken, Window,
@@ -446,19 +446,6 @@ impl Held {
             },
             each,
         )
-    }
-
-    /// The rows [`overview`](super::overview) gives over [`Held::analyse`]'s history, ranked,
-    /// each budget's history worked out and dropped in turn rather than held all at once.
-    pub(super) fn rows(
-        &self,
-        settings: &AnalysisSettings,
-        unit: &str,
-        window: &Window,
-    ) -> Vec<BudgetRow> {
-        let mut rows = self.each_row(settings, unit, window, |_, _| true, Some);
-        rank(&mut rows);
-        rows
     }
 
     /// `each` of the row [`overview`](super::overview) gives of every budget of a file and

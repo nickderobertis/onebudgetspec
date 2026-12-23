@@ -1040,6 +1040,54 @@ impl Provider for Filled {
     }
 }
 
+/// A store over a cache held in memory whose provider has saved each of `histories` under
+/// its own repository, as [`Generated::store`] saves one with no change's result: a history
+/// of several repositories, each asked about by its [`Generated::unit`].
+///
+/// # Errors
+/// When the runs of one cannot be packed.
+pub fn store_of(histories: &[Generated]) -> Result<Store, String> {
+    let mut filled = std::collections::HashMap::new();
+    for history in histories {
+        filled.insert(history.base.repository.clone(), history.filled(&[])?);
+    }
+    Ok(Store::new(Several(filled), InMemory::default()))
+}
+
+/// The providers of several generated histories, each answering for its own repository.
+struct Several(std::collections::HashMap<String, Filled>);
+
+impl Several {
+    fn of(&self, repository: &str) -> Result<&Filled, ProviderError> {
+        self.0
+            .get(repository)
+            .ok_or_else(|| ProviderError::new(format!("no repository {repository}")))
+    }
+}
+
+impl Provider for Several {
+    fn workspace(&self, _: &Path) -> Result<Workspace, ProviderError> {
+        Err(ProviderError::new("a generated history has no checkout"))
+    }
+
+    fn entries(&self, query: &EntriesQuery) -> Result<Listing, ProviderError> {
+        self.of(&query.repository)?.entries(query)
+    }
+
+    fn entry(
+        &self,
+        repository: &str,
+        key: &str,
+        output: &Path,
+    ) -> Result<Downloaded, ProviderError> {
+        self.of(repository)?.entry(repository, key, output)
+    }
+
+    fn commits(&self, query: &CommitsQuery) -> Result<CommitListing, ProviderError> {
+        self.of(&query.repository)?.commits(query)
+    }
+}
+
 /// A cache held in memory, which offers no claims.
 #[derive(Default)]
 pub(crate) struct InMemory(std::sync::Mutex<std::collections::HashMap<String, Vec<u8>>>);
