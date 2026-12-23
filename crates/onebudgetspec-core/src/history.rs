@@ -986,6 +986,8 @@ pub(in crate::history) fn judge_each<'a, T: Send, R: Send>(
         current: current.as_ref(),
         current_error: current_error.as_deref(),
     };
+    #[cfg(feature = "testing")]
+    crate::testing::analysis_begins();
     side_by_side(budgets, |budget| {
         let ((file, id), reads) = reads_of(budget);
         each(judging.budget(

@@ -290,6 +290,24 @@ impl Totals {
             BudgetState::Unmeasured => self.unmeasured,
         }
     }
+
+    /// Count one more budget, in `state`, over its limit now where `over_limit` says so.
+    pub(super) fn count(&mut self, state: BudgetState, over_limit: Option<bool>) {
+        self.budgets += 1;
+        let count = match state {
+            BudgetState::Worse => &mut self.worse,
+            BudgetState::Fixed => &mut self.fixed,
+            BudgetState::Accepted => &mut self.accepted,
+            BudgetState::Better => &mut self.better,
+            BudgetState::Normal => &mut self.normal,
+            BudgetState::Learning => &mut self.learning,
+            BudgetState::Unmeasured => &mut self.unmeasured,
+        };
+        *count += 1;
+        if over_limit == Some(true) {
+            self.over_limit += 1;
+        }
+    }
 }
 
 /// The rows of every budget the newest base run declares, ranked, and their totals.
@@ -371,20 +389,7 @@ pub fn compare_rows(left: &BudgetRow, right: &BudgetRow) -> Ordering {
 pub fn totals(rows: &[BudgetRow]) -> Totals {
     let mut totals = Totals::default();
     for row in rows {
-        totals.budgets += 1;
-        let count = match row.state {
-            BudgetState::Worse => &mut totals.worse,
-            BudgetState::Fixed => &mut totals.fixed,
-            BudgetState::Accepted => &mut totals.accepted,
-            BudgetState::Better => &mut totals.better,
-            BudgetState::Normal => &mut totals.normal,
-            BudgetState::Learning => &mut totals.learning,
-            BudgetState::Unmeasured => &mut totals.unmeasured,
-        };
-        *count += 1;
-        if row.over_limit == Some(true) {
-            totals.over_limit += 1;
-        }
+        totals.count(row.state, row.over_limit);
     }
     totals
 }

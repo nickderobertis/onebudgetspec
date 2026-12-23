@@ -32,17 +32,35 @@ use chrono::{DateTime, Duration, Utc};
 use crate::comparison::BudgetRun;
 use std::path::Path;
 
-use crate::history::cache::HostCache;
+use crate::history::cache::{Cache, CacheError, HostCache};
 use crate::history::provider::{
     CommitListing, CommitsQuery, Cost, Downloaded, EntriesQuery, ListedEntry, Listing, Provider,
     ProviderError, Workspace,
 };
 use crate::history::{
-    AnalysisSettings, Base, Commit, History, PACK_FILE, PackError, SavedRuns, Store, Unit,
-    pack_append, refresh,
+    AnalysisSettings, Base, Commit, DEFAULT_HISTORY_ARTIFACT, DEFAULT_RESULTS_ARTIFACT, History,
+    PACK_FILE, PackError, RUN_FILE, SavedRuns, Store, Unit, pack_append, refresh,
 };
 use crate::measured::{BudgetExtras, Extras, Link, MeasuredRun};
 use crate::{CheckReport, CheckResult, Direction, Host, ListedBudget, Measure, Verdict, judge};
+
+/// A `OnceLock` of a plain `fn`, not a closure: set from any test thread with no lock
+/// taken on the path every analysis passes, and no allocation the heap tests would count.
+static ANALYSIS_BEGINS: std::sync::OnceLock<fn()> = std::sync::OnceLock::new();
+
+/// Call `hook` each time a history's budgets begin to be worked out one by one, once what
+/// the analysis reads and what it says of the history as a whole are held: so that a test
+/// can tell what analysing them holds from what reading the history held before. The first
+/// hook given stays.
+pub fn when_analysis_begins(hook: fn()) {
+    let _ = ANALYSIS_BEGINS.set(hook);
+}
+
+pub(crate) fn analysis_begins() {
+    if let Some(hook) = ANALYSIS_BEGINS.get() {
+        hook();
+    }
+}
 
 /// `SplitMix64`: small, seeded, and the same on every machine.
 #[derive(Debug, Clone)]
@@ -853,6 +871,30 @@ impl Generated {
     /// # Errors
     /// When the runs cannot be packed or the directory cannot be written.
     pub fn write_cache(&self, directory: &Path) -> Result<(), String> {
+        let provider = self.filled(&[])?;
+        let store = Store::new(provider, HostCache::new(directory));
+        refresh(&store, &[self.unit()]).map_err(|error| error.reason)?;
+        Ok(())
+    }
+
+    /// A store over a cache held in memory whose provider has saved this history as
+    /// [`Generated::write_cache`] says, and each of `changes` as a change's result, under
+    /// the default results artifact, of branch `change-<n>` for the `n`th. Nothing is
+    /// fetched until a question asks; the cache is then filled as a provider would fill it.
+    ///
+    /// # Errors
+    /// When the runs cannot be packed.
+    pub fn store(&self, changes: &[MeasuredRun]) -> Result<Store, String> {
+        Ok(Store::new(self.filled(changes)?, InMemory::default()))
+    }
+
+    /// Its repository's base branch, as a question names it.
+    #[must_use]
+    pub fn unit(&self) -> Unit {
+        Unit::new(self.base.repository.clone()).on(self.base.base_ref.clone())
+    }
+
+    fn filled(&self, changes: &[MeasuredRun]) -> Result<Filled, String> {
         let pack = self.pack().map_err(|error| error.reason)?;
         let newest = self
             .measured
@@ -865,11 +907,24 @@ impl Generated {
             newest.sha.clone(),
             newest.committed_at + Duration::minutes(30),
         );
-        let provider = Filled { entry, pack };
-        let store = Store::new(provider, HostCache::new(directory));
-        let unit = Unit::new(self.base.repository.clone()).on(self.base.base_ref.clone());
-        refresh(&store, &[unit]).map_err(|error| error.reason)?;
-        Ok(())
+        let results = changes
+            .iter()
+            .enumerate()
+            .map(|(index, run)| {
+                let listed = ListedEntry::new(
+                    format!("result-{index}"),
+                    format!("change-{index}"),
+                    run.run.head_sha.clone(),
+                    newest.committed_at + Duration::minutes(40),
+                );
+                (listed, serde_json::to_vec(run).unwrap_or_default())
+            })
+            .collect();
+        Ok(Filled {
+            entry,
+            pack,
+            results,
+        })
     }
 
     /// Each run as the JSON document a host saves, by the name `run <commit>.json`.
@@ -937,11 +992,12 @@ impl Generated {
     }
 }
 
-/// The provider [`Generated::write_cache`] fills a cache from: one compact history entry, at
-/// no cost.
+/// The provider [`Generated::write_cache`] fills a cache from: one compact history entry,
+/// and the results [`Generated::store`] was given, at no cost.
 struct Filled {
     entry: ListedEntry,
     pack: Vec<u8>,
+    results: Vec<(ListedEntry, Vec<u8>)>,
 }
 
 impl Provider for Filled {
@@ -950,25 +1006,60 @@ impl Provider for Filled {
     }
 
     fn entries(&self, query: &EntriesQuery) -> Result<Listing, ProviderError> {
-        let entries = if query.artifact == crate::history::DEFAULT_HISTORY_ARTIFACT {
-            vec![self.entry.clone()]
-        } else {
-            Vec::new()
+        let entries = match query.artifact.as_str() {
+            DEFAULT_HISTORY_ARTIFACT => vec![self.entry.clone()],
+            DEFAULT_RESULTS_ARTIFACT => self
+                .results
+                .iter()
+                .rev()
+                .map(|(entry, _)| entry.clone())
+                .collect(),
+            _ => Vec::new(),
         };
         Ok(Listing::new(entries, true, None, Cost::default()))
     }
 
     fn entry(&self, _: &str, key: &str, output: &Path) -> Result<Downloaded, ProviderError> {
-        if key != self.entry.key {
-            return Err(ProviderError::new(format!("no entry {key}")));
-        }
-        std::fs::write(output.join(PACK_FILE), &self.pack)
+        let (name, bytes) = if key == self.entry.key {
+            (PACK_FILE, &self.pack)
+        } else {
+            let (_, bytes) = self
+                .results
+                .iter()
+                .find(|(entry, _)| entry.key == key)
+                .ok_or_else(|| ProviderError::new(format!("no entry {key}")))?;
+            (RUN_FILE, bytes)
+        };
+        std::fs::write(output.join(name), bytes)
             .map_err(|error| ProviderError::new(error.to_string()))?;
-        Ok(Downloaded::new(vec![PACK_FILE.into()], Cost::default()))
+        Ok(Downloaded::new(vec![name.into()], Cost::default()))
     }
 
     fn commits(&self, _: &CommitsQuery) -> Result<CommitListing, ProviderError> {
         Ok(CommitListing::new(Vec::new(), true, Cost::default()))
+    }
+}
+
+/// A cache held in memory, which offers no claims.
+#[derive(Default)]
+pub(crate) struct InMemory(std::sync::Mutex<std::collections::HashMap<String, Vec<u8>>>);
+
+impl Cache for InMemory {
+    fn get(&self, key: &str) -> Result<Option<Vec<u8>>, CacheError> {
+        Ok(self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(key)
+            .cloned())
+    }
+
+    fn put(&self, key: &str, value: &[u8]) -> Result<(), CacheError> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(key.to_owned(), value.to_vec());
+        Ok(())
     }
 }
 

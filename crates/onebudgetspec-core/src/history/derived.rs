@@ -14,11 +14,12 @@ use serde::{Deserialize, Serialize};
 use super::pack::Dropped;
 use super::rows::{BudgetRow, budget_row, rank};
 use super::{
-    AnalysisSettings, Base, CarriedCounts, Commit, HISTORY_COMMITS, History, HistoryPack, Judged,
-    Reach, Read, Reading, Rejected, SampleRange, SavedRuns, Taken, Window, judge_each, judge_held,
-    readings, replays, same_measurement, side_by_side, window,
+    AnalysisSettings, Base, BudgetHistory, CarriedCounts, Commit, HISTORY_COMMITS, History,
+    HistoryPack, Judged, Reach, Read, Reading, Rejected, SampleRange, SavedRuns, Taken, Window,
+    judge_each, readings, replays, same_measurement, side_by_side, window,
 };
 use crate::ListedBudget;
+use crate::comparison::validate_run;
 use crate::measured::SavedAnalysis;
 use crate::measured::{BudgetExtras, Link, ListedWire, MeasuredRun};
 
@@ -359,46 +360,91 @@ impl Held {
         current: Option<&MeasuredRun>,
         settings: &AnalysisSettings,
     ) -> History {
-        let own = current.and_then(|current| {
-            self.base
-                .commits
+        let scope = Scope::of(self, landed, current);
+        History {
+            reach: self.reach,
+            commits: scope
+                .positions
                 .iter()
-                .position(|commit| commit.sha == current.run.head_sha)
-        });
-        let positions: Vec<usize> = self
-            .positions
-            .iter()
-            .copied()
-            .filter(|position| Some(*position) != own)
-            .filter(|position| landed.is_none_or(|landed| *position > landed))
-            .collect();
-        let mut reads: BTreeMap<(&str, &str), Vec<Read<'_>>> = BTreeMap::new();
-        let mut newest_catalog: HashSet<(&str, &str)> = HashSet::new();
-        let newest = positions.last().copied();
-        for budget in &self.budgets {
-            let kept = budget.reads_where(|position| {
-                Some(position) != own && landed.is_none_or(|landed| position > landed)
-            });
-            if kept.is_empty() {
-                continue;
-            }
-            if kept.last().map(|read| read.position) == newest {
-                newest_catalog.insert((&budget.file, &budget.id));
-            }
-            reads.insert((&budget.file, &budget.id), kept);
+                .map(|position| self.base.commits[*position].clone())
+                .collect(),
+            budgets: self.analyse_each(landed, current, settings, false, |_, _, _| true, |b| b),
+            rejected: self.rejected.clone(),
+            settings: *settings,
+            dropped: self.pack.as_ref().and_then(HistoryPack::dropped),
         }
-        judge_held(
-            &Judged {
-                base: &self.base,
-                settings,
-                reach: self.reach,
-                positions: &positions,
-                newest_catalog: newest.map(|_| newest_catalog),
-                pack: self.pack.as_ref(),
-            },
-            reads,
-            self.rejected.clone(),
+    }
+
+    /// `each` of the history of every budget [`Held::analyse_before`] gives that `keep`
+    /// passes, by file then id, as that analysis gives it: each budget worked out and handed
+    /// to `each` in turn, so that no more than one budget's history a thread is held at once
+    /// and a budget `keep` refuses is never worked out. `keep` is given a budget's file, its
+    /// id, and whether the newest run held declares it, which every budget the history
+    /// counts as declared is. Where `dated`, each point holds only its commit's time, as
+    /// rows need.
+    pub(super) fn analyse_each<R: Send>(
+        &self,
+        landed: Option<usize>,
+        current: Option<&MeasuredRun>,
+        settings: &AnalysisSettings,
+        dated: bool,
+        keep: impl Fn(&str, &str, bool) -> bool,
+        each: impl Fn(BudgetHistory) -> R + Sync,
+    ) -> Vec<R> {
+        let scope = Scope::of(self, landed, current);
+        let newest = scope.positions.last().copied();
+        let last_kept = |budget: &HeldBudget| {
+            budget
+                .reads
+                .iter()
+                .rev()
+                .map(|read| read.position)
+                .find(|position| scope.keeps(*position))
+        };
+        let newest_catalog: HashSet<(&str, &str)> = self
+            .budgets
+            .iter()
+            .filter(|budget| newest.is_some() && last_kept(budget) == newest)
+            .map(|budget| (budget.file.as_str(), budget.id.as_str()))
+            .collect();
+        // Every budget a run kept reads, and every one a valid `current` declares, as
+        // `judge_held` takes them: a budget declared by `current` alone has no reads.
+        let mut chosen: BTreeMap<(&str, &str), Option<&HeldBudget>> = BTreeMap::new();
+        for budget in &self.budgets {
+            let key = (budget.file.as_str(), budget.id.as_str());
+            if last_kept(budget).is_some() && keep(key.0, key.1, newest_catalog.contains(&key)) {
+                chosen.insert(key, Some(budget));
+            }
+        }
+        let valid = current.filter(|current| validate_run(&current.run).is_ok());
+        for declared in valid.iter().flat_map(|run| &run.run.catalog) {
+            let key = (declared.file.as_str(), declared.id.as_str());
+            if !chosen.contains_key(&key) && keep(key.0, key.1, newest_catalog.contains(&key)) {
+                chosen.insert(key, None);
+            }
+        }
+        let judged = Judged {
+            base: &self.base,
+            settings,
+            reach: self.reach,
+            positions: &scope.positions,
+            newest_catalog: newest.map(|_| newest_catalog),
+            pack: self.pack.as_ref(),
+        };
+        judge_each(
+            &judged,
+            chosen.into_iter().collect(),
             current,
+            dated,
+            |(key, budget)| {
+                #[cfg(test)]
+                analysed::record(&self.base.repository, key);
+                let reads = budget.map_or_else(Vec::new, |budget| {
+                    budget.reads_where(|position| scope.keeps(position))
+                });
+                (key, reads)
+            },
+            each,
         )
     }
 
@@ -410,50 +456,39 @@ impl Held {
         unit: &str,
         window: &Window,
     ) -> Vec<BudgetRow> {
-        let newest = self.positions.last().copied();
-        let budgets: Vec<&HeldBudget> = self
-            .budgets
-            .iter()
-            .filter(|budget| !budget.reads.is_empty())
-            .collect();
-        let newest_catalog = newest.map(|newest| {
-            budgets
-                .iter()
-                .filter(|budget| budget.reads.last().map(|read| read.position) == Some(newest))
-                .map(|budget| (budget.file.as_str(), budget.id.as_str()))
-                .collect()
-        });
-        let judged = Judged {
-            base: &self.base,
-            settings,
-            reach: self.reach,
-            positions: &self.positions,
-            newest_catalog,
-            pack: self.pack.as_ref(),
-        };
-        let mut rows: Vec<BudgetRow> = judge_each(
-            &judged,
-            budgets,
+        let mut rows = self.each_row(settings, unit, window, |_, _| true, Some);
+        rank(&mut rows);
+        rows
+    }
+
+    /// `each` of the row [`overview`](super::overview) gives of every budget of a file and
+    /// id `keep` passes, unranked, by file then id; a budget `keep` refuses is never worked
+    /// out, and each budget's history is dropped once its row is.
+    pub(super) fn each_row<R: Send>(
+        &self,
+        settings: &AnalysisSettings,
+        unit: &str,
+        window: &Window,
+        keep: impl Fn(&str, &str) -> bool,
+        each: impl Fn(BudgetRow) -> Option<R> + Sync,
+    ) -> Vec<R> {
+        self.analyse_each(
             None,
+            None,
+            settings,
             true,
-            |budget| {
-                (
-                    (budget.file.as_str(), budget.id.as_str()),
-                    budget.reads_where(|_| true),
-                )
-            },
+            |file, id, _| keep(file, id),
             |history| {
                 history
                     .declared()
                     .then(|| budget_row(settings, &history, unit, window))
                     .flatten()
+                    .and_then(&each)
             },
         )
         .into_iter()
         .flatten()
-        .collect();
-        rank(&mut rows);
-        rows
+        .collect()
     }
 
     /// The derived file: this, and the names of what it was built from.
@@ -575,6 +610,71 @@ impl Held {
             run_urls: file.run_urls,
             pack: file.pack,
         })
+    }
+}
+
+/// The runs an analysis of a held history reads: those older than a landed commit, where
+/// one is given, less the run of the current result's own commit.
+struct Scope {
+    /// The base position of each run read, oldest first.
+    positions: Vec<usize>,
+    own: Option<usize>,
+    landed: Option<usize>,
+}
+
+impl Scope {
+    fn of(held: &Held, landed: Option<usize>, current: Option<&MeasuredRun>) -> Self {
+        let own = current.and_then(|current| {
+            held.base
+                .commits
+                .iter()
+                .position(|commit| commit.sha == current.run.head_sha)
+        });
+        let mut scope = Self {
+            positions: Vec::new(),
+            own,
+            landed,
+        };
+        scope.positions = held
+            .positions
+            .iter()
+            .copied()
+            .filter(|position| scope.keeps(*position))
+            .collect();
+        scope
+    }
+
+    /// Whether the run at base `position` is read.
+    fn keeps(&self, position: usize) -> bool {
+        Some(position) != self.own && self.landed.is_none_or(|landed| position > landed)
+    }
+}
+
+/// Which budgets were analysed from a held history, by repository, so that a test can tell
+/// which a question worked out while tests of other repositories run alongside.
+#[cfg(test)]
+pub(super) mod analysed {
+    use std::sync::Mutex;
+
+    static SEEN: Mutex<Vec<(String, String, String)>> = Mutex::new(Vec::new());
+
+    pub(in crate::history) fn record(repository: &str, (file, id): (&str, &str)) {
+        SEEN.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push((repository.to_owned(), file.to_owned(), id.to_owned()));
+    }
+
+    /// The budgets of `repository` analysed since the last take, by file and id, forgetting
+    /// them.
+    pub(in crate::history) fn take(repository: &str) -> Vec<(String, String)> {
+        let mut seen = SEEN
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (taken, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut *seen)
+            .into_iter()
+            .partition(|(seen, _, _)| seen == repository);
+        *seen = kept;
+        taken.into_iter().map(|(_, file, id)| (file, id)).collect()
     }
 }
 

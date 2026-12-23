@@ -101,7 +101,8 @@ regenerates them, and each generator's `--check` runs under its project's `lint`
   `render_text`, `measured.rs`, `config.rs`, and `history.rs`, `comparable_results.rs` and
   `regressions.rs` for `history`, `pack.rs` for `pack_append`, `history_change.rs` for `change`,
   `measured_comparison.rs` for `measured::compare`, `sources.rs` for the history keys, the
-  provider and cache programs and `Held`) and
+  provider and cache programs and `Held`, `query_memory.rs` for the heap `tree`, `budget` and
+  `change` hold, one budget analysed at a time) and
   `crates/onebudgetspec-history-scale` (5,000 budgets over 200 commits, release build, selected
   only by the compact history's sources, which its targets name as inputs) and, through the binary, every journey and
   conformance case; `measured::compare` and `change` the `comparison.rs` journey, `report` the `rust_report.rs` journey, `Report` `sample_reporting.rs`,

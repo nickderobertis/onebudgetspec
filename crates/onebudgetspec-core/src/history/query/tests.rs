@@ -1,0 +1,778 @@
+//! `tree`, `budget` and `change` work out only the budgets they answer for, and answer as
+//! they did when every budget of the history was worked out first.
+
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+
+use chrono::{Duration, TimeZone};
+
+use super::*;
+
+use crate::history::derived::analysed;
+use crate::history::provider::{
+    CommitListing, CommitsQuery, Cost, Downloaded, EntriesQuery, ListedCommit, ListedEntry,
+    Listing, Provider, ProviderError, Workspace,
+};
+use crate::history::{AnalysisSettings, HeldBudget};
+use crate::testing::{BudgetScenario, Event, Generated, InMemory, Scenario};
+
+/// The base history as it was worked out before a change was judged over it: every budget
+/// of it, whatever the change covers, so that one the change needs and a scoped question
+/// leaves out is told.
+struct Whole<'h>(&'h Held);
+
+impl BaseHistoryOf for Whole<'_> {
+    fn base(&self) -> &super::super::Base {
+        &self.0.base
+    }
+
+    fn each_budget<R: Send>(
+        &self,
+        landed: Option<usize>,
+        current: Option<&MeasuredRun>,
+        settings: &AnalysisSettings,
+        _: impl Fn(&str, &str, bool) -> bool,
+        each: impl Fn(&BudgetHistory) -> R + Sync,
+    ) -> Vec<R> {
+        self.0
+            .analyse_before(landed, current, settings)
+            .budgets
+            .iter()
+            .map(each)
+            .collect()
+    }
+}
+
+/// What a repository's whole history gives the questions asked of it, worked out once.
+struct WholeHistory {
+    unit: Unit,
+    held: Held,
+    analysis: Analysis,
+    history: History,
+}
+
+impl WholeHistory {
+    fn of(reader: &Reader<'_>, named: &str) -> Self {
+        let unit = reader.unit(named).expect("a unit");
+        let held = held(reader.store, &unit).expect("held");
+        let analysis = reader.analysis_of(&held).expect("settings");
+        let history = held.analyse(None, &analysis.values());
+        Self {
+            unit,
+            held,
+            analysis,
+            history,
+        }
+    }
+
+    /// `tree`'s answer as it was given before: every budget's row from the whole history,
+    /// those the filter keeps counted under the child of the level they are in.
+    fn tree(&self, query: &TreeQuery) -> HistoryTree {
+        let window = window_of(query.since, query.until).expect("a window");
+        let path = query.filter.path().to_owned();
+        let kept: Vec<BudgetRow> = overview(&self.history, &self.unit.repository, &window)
+            .rows
+            .into_iter()
+            .filter(|row| query.filter.keeps(row))
+            .collect();
+        let mut children: BTreeMap<String, (TreeKind, Vec<&BudgetRow>)> = BTreeMap::new();
+        for row in &kept {
+            let rest = if path.is_empty() {
+                row.file.as_str()
+            } else {
+                match row
+                    .file
+                    .strip_prefix(&path)
+                    .and_then(|rest| rest.strip_prefix('/'))
+                {
+                    Some(rest) => rest,
+                    None => continue,
+                }
+            };
+            let (name, kind) = match rest.split_once('/') {
+                Some((folder, _)) => (folder, TreeKind::Folder),
+                None => (rest, TreeKind::File),
+            };
+            children
+                .entry(name.to_owned())
+                .or_insert_with(|| (kind, Vec::new()))
+                .1
+                .push(row);
+        }
+        let children = children
+            .into_iter()
+            .map(|(name, (kind, rows))| {
+                let owned: Vec<BudgetRow> = rows.into_iter().cloned().collect();
+                TreeChild {
+                    path: if path.is_empty() {
+                        name.clone()
+                    } else {
+                        format!("{path}/{name}")
+                    },
+                    name,
+                    kind,
+                    totals: totals(&owned),
+                }
+            })
+            .collect();
+        HistoryTree {
+            schema_version: SCHEMA_VERSION,
+            unit: self.unit.repository.clone(),
+            path,
+            window,
+            analysis: self.analysis.clone(),
+            totals: totals(&kept),
+            children,
+        }
+    }
+
+    /// `budget`'s answer as it was given before: found among every budget's history.
+    fn budget(&self, query: &BudgetQuery) -> Result<HistoryBudget, QueryError> {
+        let window = window_of(query.since, query.until)?;
+        let found = find(
+            &self.history.budgets,
+            &self.unit.repository,
+            &query.id,
+            query.file.as_deref(),
+        )?;
+        Ok(budget_document(
+            &Described {
+                held: &self.held,
+                analysis: &self.analysis,
+                settings: &self.history.settings,
+                unit: &self.unit.repository,
+            },
+            found,
+            &window,
+        ))
+    }
+
+    /// `change`'s answer as it was given before: judged over every budget's history.
+    fn change(
+        &self,
+        reader: &Reader<'_>,
+        query: &ChangeRowsQuery,
+    ) -> Result<HistoryChange, QueryError> {
+        unaskable(&self.unit, &query.change)?;
+        let mut document = judged_change_over(
+            reader,
+            &self.unit,
+            &self.held,
+            &Whole(&self.held),
+            &query.change,
+        )?;
+        document.rows.retain(|row| {
+            searched(query.search.as_deref(), row)
+                && (query.states.is_empty() || query.states.contains(&row.state))
+        });
+        document
+            .rows
+            .sort_by(|left, right| compare(query.sort, left, right));
+        let rows = std::mem::take(&mut document.rows);
+        let (rows, next) = page(rows, query.limit, query.cursor)?;
+        document.rows = rows;
+        document.next_cursor = next;
+        Ok(document)
+    }
+}
+
+/// Two answers alike, byte for byte as JSON, an error alike as its message.
+fn same<T: serde::Serialize + fmt::Debug>(
+    asked: &str,
+    scoped: &Result<T, QueryError>,
+    whole: &Result<T, QueryError>,
+) {
+    match (scoped, whole) {
+        (Ok(scoped), Ok(whole)) => assert!(
+            serde_json::to_vec(scoped).expect("JSON") == serde_json::to_vec(whole).expect("JSON"),
+            "{asked}: {scoped:#?}\nwhole: {whole:#?}"
+        ),
+        (Err(scoped), Err(whole)) => assert_eq!(scoped, whole, "{asked}"),
+        _ => panic!("{asked}: {scoped:?}\nwhole: {whole:?}"),
+    }
+}
+
+/// Every level a tree can be asked for in `held`: the root, each folder and each budgets
+/// file, and one that holds nothing.
+fn levels(held: &Held) -> BTreeSet<String> {
+    let mut levels = BTreeSet::from([String::new(), "nowhere".to_owned()]);
+    for budget in &held.budgets {
+        let mut path = String::new();
+        for part in budget.file.split('/') {
+            if !path.is_empty() {
+                path.push('/');
+            }
+            path.push_str(part);
+            levels.insert(path.clone());
+        }
+    }
+    levels
+}
+
+/// A window holding every commit of the histories here.
+fn everything() -> (Option<DateTime<Utc>>, Option<DateTime<Utc>>) {
+    let start = Utc.with_ymd_and_hms(2025, 12, 1, 0, 0, 0).single();
+    let end = Utc.with_ymd_and_hms(2026, 6, 1, 0, 0, 0).single();
+    (start, end)
+}
+
+/// Ask `tree` of every level under several filters, `budget` of every budget held, by id
+/// and by file and id, and `change` of each of `changes`, of `unit` through `reader`, and
+/// hold each answer to the one the whole history gave.
+fn answers_as_the_whole_history(reader: &Reader<'_>, named: &str, changes: &[ChangeQuery]) {
+    let whole = WholeHistory::of(reader, named);
+    let (since, until) = everything();
+    let windows = [
+        (since, until),
+        (None, until),
+        (until.map(|until| until - Duration::hours(12)), until),
+    ];
+    let mut filters = vec![Filter::new()];
+    let mut labelled = Filter::new();
+    labelled.labels = vec!["web".into(), "latency".into()];
+    filters.push(labelled);
+    let mut searched = Filter::new();
+    searched.search = Some("PART-01".into());
+    filters.push(searched);
+    for level in levels(&whole.held) {
+        for filter in &filters {
+            for (since, until) in windows {
+                let mut query = TreeQuery::new(named);
+                query.filter = filter.clone();
+                query.filter.path = Some(level.clone());
+                query.since = since;
+                query.until = until;
+                same(
+                    &format!("tree {level} {filter:?} {since:?}"),
+                    &tree(reader, &query),
+                    &Ok(whole.tree(&query)),
+                );
+            }
+        }
+    }
+    let mut asked = 0;
+    for budget in &whole.held.budgets {
+        for file in [None, Some(budget.file.clone())] {
+            for (since, until) in windows {
+                let mut query = BudgetQuery::new(named, budget.id.clone());
+                query.file.clone_from(&file);
+                query.since = since;
+                query.until = until;
+                same(
+                    &format!("budget {} {file:?} {since:?}", budget.id),
+                    &super::budget(reader, &query),
+                    &whole.budget(&query),
+                );
+                asked += 1;
+            }
+        }
+    }
+    assert!(asked > 0, "{named} holds budgets");
+    let unknown = BudgetQuery::new(named, "no-such-budget");
+    same(
+        "an unknown budget",
+        &super::budget(reader, &unknown),
+        &whole.budget(&unknown),
+    );
+    for change in changes {
+        for limit in [None, NonZeroU32::new(u32::MAX)] {
+            let mut query = ChangeRowsQuery::new(named, change.clone());
+            query.limit = limit;
+            same(
+                &format!("change {change:?}"),
+                &super::change(reader, &query),
+                &whole.change(reader, &query),
+            );
+        }
+    }
+}
+
+/// The conformance fixture's CI host, as its stand-in provider answers it from its files.
+struct FixtureHost(PathBuf);
+
+impl FixtureHost {
+    fn new() -> Self {
+        Self(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../conformance/history/host"))
+    }
+
+    fn json(path: &Path) -> serde_json::Value {
+        std::fs::read(path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or(serde_json::Value::Null)
+    }
+
+    /// The directory `repository`'s artifacts, files and commits are answered from.
+    fn served(&self, repository: &str) -> PathBuf {
+        let named = Self::json(&self.0.join("repositories.json"));
+        self.0.join(named[repository].as_str().unwrap_or("."))
+    }
+
+    fn results(&self, repository: &str) -> Vec<ListedEntry> {
+        let path = self
+            .served(repository)
+            .join("artifacts/budget-results.json");
+        serde_json::from_value(Self::json(&path)).unwrap_or_default()
+    }
+
+    fn commits(&self, repository: &str) -> Vec<Commit> {
+        let listed = Self::json(&self.served(repository).join("commits.json"));
+        listed
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|commit| {
+                let mut commit = commit.clone();
+                commit
+                    .as_object_mut()
+                    .map(|commit| commit.remove("parents"));
+                serde_json::from_value(commit).expect("a commit")
+            })
+            .collect()
+    }
+}
+
+impl Provider for FixtureHost {
+    fn workspace(&self, _: &Path) -> Result<Workspace, ProviderError> {
+        Err(ProviderError::new(
+            "the fixture host is read without a checkout",
+        ))
+    }
+
+    fn entries(&self, query: &EntriesQuery) -> Result<Listing, ProviderError> {
+        let path = self
+            .served(&query.repository)
+            .join("artifacts")
+            .join(format!("{}.json", query.artifact));
+        let all: Vec<ListedEntry> = serde_json::from_value(Self::json(&path)).unwrap_or_default();
+        let stop = all
+            .iter()
+            .position(|entry| Some(&entry.key) == query.after.as_ref())
+            .unwrap_or(all.len());
+        Ok(Listing::new(
+            all[..stop].to_vec(),
+            true,
+            None,
+            Cost::default(),
+        ))
+    }
+
+    fn entry(
+        &self,
+        repository: &str,
+        key: &str,
+        output: &Path,
+    ) -> Result<Downloaded, ProviderError> {
+        let directory = self.served(repository).join("files").join(key);
+        let mut names = Vec::new();
+        for file in
+            std::fs::read_dir(&directory).map_err(|error| ProviderError::new(error.to_string()))?
+        {
+            let file = file.map_err(|error| ProviderError::new(error.to_string()))?;
+            let name = file.file_name().to_string_lossy().into_owned();
+            std::fs::copy(file.path(), output.join(&name))
+                .map_err(|error| ProviderError::new(error.to_string()))?;
+            names.push(name);
+        }
+        Ok(Downloaded::new(names, Cost::default()))
+    }
+
+    fn commits(&self, query: &CommitsQuery) -> Result<CommitListing, ProviderError> {
+        let listed = Self::json(&self.served(&query.repository).join("commits.json"));
+        let mut commits = Vec::new();
+        for commit in listed.as_array().into_iter().flatten() {
+            if commit["sha"].as_str() == query.after.as_deref() {
+                break;
+            }
+            let parents = serde_json::from_value(commit["parents"].clone()).unwrap_or_default();
+            let mut bare = commit.clone();
+            bare.as_object_mut().map(|bare| bare.remove("parents"));
+            let bare: Commit = serde_json::from_value(bare)
+                .map_err(|error| ProviderError::new(error.to_string()))?;
+            commits.push(ListedCommit::new(bare, parents));
+        }
+        Ok(CommitListing::new(commits, true, Cost::default()))
+    }
+}
+
+/// The settings every question here is read with: none but what each repository's saved
+/// runs state.
+fn sources() -> Sources {
+    Sources::new(env!("CARGO_MANIFEST_DIR"))
+}
+
+#[test]
+fn the_fixture_s_trees_budgets_and_changes_answer_as_its_whole_history_does() {
+    let host = FixtureHost::new();
+    let sources = sources();
+    let setup = HistorySetup::default();
+    for repository in ["example.test/owner/widgets", "example.test/owner/gadgets"] {
+        let store = Store::new(FixtureHost::new(), InMemory::default()).with_notice(|_| {});
+        let reader = Reader::new(&store, &sources, &setup);
+        let mut changes = vec![
+            ChangeQuery::new("pull/8").head("8".repeat(40)),
+            ChangeQuery::new("feature/six"),
+            ChangeQuery::new("no/such/branch"),
+        ];
+        for result in host.results(repository) {
+            changes.push(ChangeQuery::new(result.branch.clone()).head(result.head_sha.clone()));
+            // Each landing point cuts the base at another run, so every reading taken before
+            // landing, and each follow-up after it, is held to the whole history's.
+            for commit in host.commits(repository) {
+                changes.push(
+                    ChangeQuery::new(result.branch.clone())
+                        .head(result.head_sha.clone())
+                        .landed(commit.sha),
+                );
+            }
+        }
+        answers_as_the_whole_history(&reader, repository, &changes);
+    }
+}
+
+fn real(count: usize) -> f64 {
+    f64::from(u32::try_from(count).expect("a small count"))
+}
+
+/// A budget of a generated history: `index`th, in a folder by its index, with something
+/// happening to most.
+fn varied(index: usize, commits: usize) -> BudgetScenario {
+    let mut budget = BudgetScenario::new(
+        format!("budget-{index:04}"),
+        100.0 + real(index % 17),
+        1.0 + real(index % 5),
+    );
+    budget.file = format!("area-{:02}/part-{:02}/budgets.yaml", index % 4, index % 3);
+    if index % 4 == 1 {
+        budget.labels = vec!["web".into()];
+    }
+    let half = commits / 2;
+    match index % 11 {
+        // Worse, still open.
+        0 => budget.events.push(Event::Shift { at: half, by: 9.0 }),
+        // Fixed.
+        1 => {
+            budget.events.push(Event::Shift {
+                at: half / 2,
+                by: 9.0,
+            });
+            budget.events.push(Event::Fix { at: half });
+        }
+        // Accepted by a loosened limit.
+        2 => {
+            budget.events.push(Event::Shift {
+                at: half / 2,
+                by: 9.0,
+            });
+            budget.events.push(Event::Limit {
+                at: half,
+                threshold: 1e6,
+            });
+        }
+        3 => budget.events.push(Event::Gradual {
+            from: half / 2,
+            commits: half,
+            by: 9.0,
+        }),
+        4 => budget.events.push(Event::Remove { at: commits - 8 }),
+        5 => budget.events.push(Event::Rename {
+            at: half,
+            id: format!("renamed-{index:04}"),
+        }),
+        6 => budget.events.push(Event::Move {
+            at: half,
+            file: "moved/budgets.yaml".into(),
+        }),
+        7 => budget.commit_related = false,
+        8 => {
+            budget.samples = 2;
+            budget.failures = 0.1;
+        }
+        9 => budget.events.push(Event::Unit {
+            at: half,
+            unit: "ms".into(),
+            factor: 1000.0,
+        }),
+        _ => {}
+    }
+    budget
+}
+
+/// A history of `repository`'s `main` over `commits` commits, of `budgets` budgets that
+/// [`varied`] gives, one id also in a second file, and of `elsewhere` more in a folder of
+/// their own, each removed before the newest 10 commits.
+fn many(repository: &str, budgets: usize, elsewhere: usize, commits: usize) -> Generated {
+    let mut scenario = Scenario::new(43, commits);
+    scenario.repository = repository.into();
+    scenario.gaps = 0.05;
+    scenario.budgets = (0..budgets).map(|index| varied(index, commits)).collect();
+    let mut twin = BudgetScenario::new("budget-0010", 30.0, 1.0);
+    twin.file = "area-00/budgets.yaml".into();
+    scenario.budgets.push(twin);
+    scenario.budgets.extend((0..elsewhere).map(|index| {
+        let mut budget = BudgetScenario::new(format!("elsewhere-{index:04}"), 10.0, 1.0);
+        budget.file = "elsewhere/budgets.yaml".into();
+        budget.events.push(Event::Shift { at: 5, by: 9.0 });
+        budget.events.push(Event::Remove { at: commits - 10 });
+        budget
+    }));
+    scenario.generate()
+}
+
+fn drop_budget(run: &mut MeasuredRun, id: &str) {
+    run.run.catalog.retain(|budget| budget.id != id);
+    run.run.results.results.retain(|result| result.id != id);
+    run.run.unavailable.retain(|budget| budget.id != id);
+}
+
+/// Budget `id`'s result in `run` measured `by` more, judged against its limit.
+fn worsen(run: &mut MeasuredRun, id: &str, by: f64) {
+    if let Some(result) = run
+        .run
+        .results
+        .results
+        .iter_mut()
+        .find(|result| result.id == id)
+        && let Some(value) = result.actual.map(|value| value + by)
+    {
+        let (verdict, headroom, percent) = crate::judge(result.direction, result.threshold, value);
+        result.verdict = verdict;
+        result.actual = Some(value);
+        result.headroom = Some(headroom);
+        result.headroom_percent = percent;
+    }
+}
+
+/// A change's result made from the newest run of `generated`, of head `head`: two budgets
+/// it no longer declares, one of them worse on the base, one declared that the base never
+/// measured, and three measured worse.
+fn pull_request(generated: &Generated, head: &str) -> MeasuredRun {
+    let mut pull = generated.runs.last().expect("a run").clone();
+    pull.run.head_sha = head.into();
+    pull.run.run_id = format!("run-{head}");
+    drop_budget(&mut pull, "budget-0000");
+    drop_budget(&mut pull, "budget-0007");
+    for id in ["budget-0003", "budget-0012", "budget-0021"] {
+        worsen(&mut pull, id, 40.0);
+    }
+    let added = pull
+        .run
+        .catalog
+        .iter()
+        .position(|budget| budget.id == "budget-0013")
+        .expect("a budget to copy");
+    let mut budget = pull.run.catalog[added].clone();
+    budget.id = "budget-new".into();
+    let mut result = pull
+        .run
+        .results
+        .results
+        .iter()
+        .find(|result| result.id == "budget-0013")
+        .expect("its result")
+        .clone();
+    result.id = "budget-new".into();
+    pull.run.catalog.push(budget);
+    pull.run.results.results.push(result);
+    pull
+}
+
+/// The changes asked about a generated history: `pull` before it lands and landed at
+/// several commits, each base run given as its own commit's result, a branch named alone,
+/// and one with no result.
+fn changes_of(generated: &Generated, pull: &MeasuredRun, landed: &[usize]) -> Vec<ChangeQuery> {
+    let mut changes = vec![
+        ChangeQuery::new("pull/1").head(pull.run.head_sha.clone()),
+        ChangeQuery::new("change-0"),
+        ChangeQuery::new("pull/2").head("9".repeat(40)),
+    ];
+    for at in landed {
+        let sha = generated.commit(*at).sha.clone();
+        changes.push(
+            ChangeQuery::new("pull/1")
+                .head(pull.run.head_sha.clone())
+                .landed(sha.clone()),
+        );
+        changes.push(ChangeQuery::new("main").landed(sha));
+    }
+    changes
+}
+
+#[test]
+fn a_generated_history_s_trees_budgets_and_changes_answer_as_its_whole_history_does() {
+    let commits = 40;
+    let generated = many("example.test/owner/many", 120, 8, commits);
+    let pull = pull_request(&generated, &"a".repeat(40));
+    let landed = [commits / 3, commits / 2, commits - 6, commits - 1];
+    let mut results = vec![pull.clone()];
+    results.extend(
+        landed
+            .iter()
+            .filter_map(|at| generated.run_at(*at).cloned()),
+    );
+    let store = generated.store(&results).expect("a store");
+    let sources = sources();
+    let setup = HistorySetup::default();
+    let reader = Reader::new(&store, &sources, &setup);
+    answers_as_the_whole_history(
+        &reader,
+        &generated.base.repository,
+        &changes_of(&generated, &pull, &landed),
+    );
+}
+
+/// Ask `ask` of `repository` and give the budgets it analysed, by file and id, sorted, each
+/// as often as it was.
+fn analysed_by<T>(repository: &str, ask: impl FnOnce() -> T) -> Vec<(String, String)> {
+    analysed::take(repository);
+    ask();
+    let mut seen = analysed::take(repository);
+    seen.sort();
+    seen
+}
+
+fn keys(held: &Held, keep: impl Fn(&HeldBudget) -> bool) -> Vec<(String, String)> {
+    let mut keys: Vec<(String, String)> = held
+        .budgets
+        .iter()
+        .filter(|budget| keep(budget))
+        .map(|budget| (budget.file.clone(), budget.id.clone()))
+        .collect();
+    keys.sort();
+    keys
+}
+
+fn declared(run: &MeasuredRun) -> Vec<(String, String)> {
+    let mut keys: Vec<_> = run
+        .run
+        .catalog
+        .iter()
+        .map(|budget| (budget.file.clone(), budget.id.clone()))
+        .collect();
+    keys.sort();
+    keys
+}
+
+fn union(left: &[(String, String)], right: &[(String, String)]) -> Vec<(String, String)> {
+    let all: BTreeSet<(String, String)> = left.iter().chain(right).cloned().collect();
+    all.into_iter().collect()
+}
+
+/// What trees and budgets of `held`'s repository work out, each held to what it answers
+/// for.
+fn trees_and_budgets(reader: &Reader<'_>, held: &Held) -> Vec<Vec<(String, String)>> {
+    let repository = held.base.repository.as_str();
+    // At the root, every budget.
+    let mut root = TreeQuery::new(repository);
+    root.filter.labels = vec!["web".into()];
+    let seen = analysed_by(repository, || tree(reader, &root).expect("a tree"));
+    assert_eq!(seen, keys(held, |_| true));
+    // Under a level, those under it alone, whatever the filter.
+    let mut asked = Vec::new();
+    for level in ["area-01", "area-02/part-01", "area-00/part-00/budgets.yaml"] {
+        let mut query = TreeQuery::new(repository);
+        query.filter.path = Some(level.into());
+        query.filter.labels = vec!["web".into()];
+        let seen = analysed_by(repository, || tree(reader, &query).expect("a tree"));
+        assert_eq!(
+            seen,
+            keys(held, |budget| under(&budget.file, level)),
+            "{level}"
+        );
+        asked.push(seen);
+    }
+    // A budget, itself alone, or each budget of its id where no file is named.
+    let mut query = BudgetQuery::new(repository, "budget-0010");
+    let seen = analysed_by(repository, || super::budget(reader, &query));
+    assert_eq!(seen, keys(held, |budget| budget.id == "budget-0010"));
+    assert_eq!(seen.len(), 2, "the id is in two files");
+    asked.push(seen);
+    query.file = Some("area-00/budgets.yaml".into());
+    let seen = analysed_by(repository, || {
+        super::budget(reader, &query).expect("a budget")
+    });
+    assert_eq!(
+        seen,
+        [("area-00/budgets.yaml".to_owned(), "budget-0010".to_owned())]
+    );
+    asked.push(seen);
+    asked
+}
+
+/// What changes of `generated` work out: `pull` before it lands, and the base run of commit
+/// `at` as its own commit's result, landed. Each is held to the budgets its result declares
+/// and those the base's newest run before it declares that it does not, which it removes;
+/// landed, then the budgets its result declares again, followed over the whole base.
+fn changes_asked(
+    reader: &Reader<'_>,
+    generated: &Generated,
+    pull: &MeasuredRun,
+    at: usize,
+) -> Vec<Vec<(String, String)>> {
+    let repository = generated.base.repository.as_str();
+    let newest = generated.runs.last().expect("a run");
+    let query = ChangeRowsQuery::new(
+        repository,
+        ChangeQuery::new("pull/1").head(pull.run.head_sha.clone()),
+    );
+    let seen = analysed_by(repository, || {
+        super::change(reader, &query).expect("a change")
+    });
+    assert_eq!(seen, union(&declared(pull), &declared(newest)));
+    let mut asked = vec![seen];
+
+    let landed = generated.run_at(at).expect("a run");
+    let before = generated
+        .runs
+        .iter()
+        .zip(&generated.measured)
+        .filter(|(_, measured)| **measured < at)
+        .map(|(run, _)| run)
+        .next_back()
+        .expect("a run before it");
+    let sha = generated.commit(at).sha.clone();
+    let query = ChangeRowsQuery::new(repository, ChangeQuery::new("main").landed(sha));
+    let seen = analysed_by(repository, || {
+        super::change(reader, &query).expect("a change")
+    });
+    let mut expected = union(&declared(landed), &declared(before));
+    expected.extend(declared(landed));
+    expected.sort();
+    assert_eq!(seen, expected);
+    asked.push(seen);
+    asked
+}
+
+#[test]
+fn each_question_works_out_only_the_budgets_it_answers_for() {
+    let commits = 30;
+    let mut asked_before: Option<Vec<Vec<(String, String)>>> = None;
+    for elsewhere in [0, 60] {
+        let repository = format!("example.test/analysed/elsewhere-{elsewhere}");
+        let generated = many(&repository, 40, elsewhere, commits);
+        let pull = pull_request(&generated, &"b".repeat(40));
+        let at = commits - 5;
+        let landed = generated.run_at(at).expect("a run").clone();
+        let store = generated.store(&[pull.clone(), landed]).expect("a store");
+        let sources = sources();
+        let setup = HistorySetup::default();
+        let reader = Reader::new(&store, &sources, &setup);
+        let held = held(&store, &generated.unit()).expect("held");
+        let unrelated = keys(&held, |budget| budget.file.starts_with("elsewhere/"));
+        assert_eq!(unrelated.len(), elsewhere);
+
+        let mut asked = trees_and_budgets(&reader, &held);
+        asked.extend(changes_asked(&reader, &generated, &pull, at));
+        for seen in &asked {
+            assert!(
+                seen.iter().all(|key| !unrelated.contains(key)),
+                "no unrelated budget is worked out: {seen:?}"
+            );
+        }
+        // Budgets added beside them change nothing any question works out.
+        match &asked_before {
+            Some(before) => assert_eq!(&asked, before),
+            None => asked_before = Some(asked),
+        }
+    }
+}
