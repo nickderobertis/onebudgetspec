@@ -37,8 +37,9 @@ setDefaultTimeout(60_000);
 
 const PACKAGE = join(ROOT, "sdks", "typescript");
 
-/** A copy of the workspace holding just what the generator reads; returns its package. */
-function workspace(): string {
+/** A copy of the workspace holding just what the generator reads; returns its package. Its
+ * formatter is the installed biome, else a stand-in whose entry script is `formatter`. */
+function workspace(formatter?: string): string {
   const root = join(scratch(), "workspace");
   const copy = join(root, "sdks", "typescript");
   mkdirSync(join(copy, "src"), { recursive: true });
@@ -46,7 +47,13 @@ function workspace(): string {
   cpSync(join(PACKAGE, "src", "generated"), join(copy, "src", "generated"), { recursive: true });
   for (const file of ["biome.json", ".gitignore"]) cpSync(join(ROOT, file), join(root, file));
   // Junctions on Windows, which need no privilege there; directory symlinks elsewhere.
-  symlinkSync(join(ROOT, "node_modules"), join(root, "node_modules"), "junction");
+  if (formatter === undefined) {
+    symlinkSync(join(ROOT, "node_modules"), join(root, "node_modules"), "junction");
+  } else {
+    const bin = join(root, "node_modules", "@biomejs", "biome", "bin");
+    mkdirSync(bin, { recursive: true });
+    writeFileSync(join(bin, "biome"), formatter);
+  }
   symlinkSync(join(PACKAGE, "node_modules"), join(copy, "node_modules"), "junction");
   return copy;
 }
@@ -256,4 +263,28 @@ test("an unexpected directory and a link to one outside are named and removed", 
   expect(contents(copy)).toEqual(committed);
   expect(readFileSync(join(outside, "keep.txt"), "utf8")).toBe("keep me\n");
   expect(generate(copy, builtBinary(), "--check").status).toBe(0);
+});
+
+test.each([
+  [
+    "fails",
+    'process.stderr.write("format: broken\\n");\nprocess.exitCode = 2;\n',
+    "format: broken",
+  ],
+  // It exits as if it had formatted its input without reading it, so the schemas, larger
+  // than a pipe holds, cannot all be handed to it; which model is told first varies.
+  [
+    "stops reading",
+    'process.stdout.write("// x\\n");\n',
+    "the formatter ended before reading all of",
+  ],
+])("a formatter that %s is refused with a next step, writing nothing", (_, formatter, reason) => {
+  const copy = workspace(formatter);
+  const before = contents(copy);
+  const refused = generate(copy, builtBinary());
+  expect(refused.status).toBe(1);
+  expect(refused.stderr).toContain(reason);
+  expect(refused.stderr).toContain("run 'just bootstrap'");
+  expect(refused.stderr).not.toContain("    at ");
+  expect(contents(copy)).toEqual(before);
 });

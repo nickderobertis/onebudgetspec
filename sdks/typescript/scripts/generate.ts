@@ -82,10 +82,20 @@ function formatted(name: string, content: string): Promise<string> {
     child.on("error", (error) =>
       fail(`cannot run ${process.execPath} (${error.message}); ${TOOLS}`),
     );
+    // A formatter that ends before it has read the whole file breaks the pipe; that is told
+    // once it has ended, after its own exit status and message if it failed.
+    let unread: Error | undefined;
+    child.stdin.on("error", (error) => {
+      unread = error;
+    });
     child.on("close", (status) => {
       if (status !== 0) {
         const message = Buffer.concat(stderr).toString("utf8").trim();
         fail(`${process.execPath} ${args.join(" ")} exited ${status}:\n${message}\n${TOOLS}`);
+      }
+      if (unread !== undefined || !child.stdin.writableFinished) {
+        const why = unread === undefined ? "" : ` (${unread.message})`;
+        fail(`the formatter ended before reading all of ${name}${why}; ${TOOLS}`);
       }
       done(Buffer.concat(stdout).toString("utf8"));
     });
