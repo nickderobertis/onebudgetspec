@@ -2697,6 +2697,10 @@ fn a_derived_file_whose_bytes_do_not_hold_together_is_rebuilt() {
             with(&|raw| raw.head["records"] = serde_json::json!(2)).bytes(0),
         ),
         (
+            "more records than any file holds",
+            with(&|raw| raw.head["records"] = serde_json::json!(usize::MAX)).bytes(0),
+        ),
+        (
             "more readings than the record could hold",
             with(&|raw| raw.doc["encoded"] = serde_json::json!(1_000_000)).bytes(0),
         ),

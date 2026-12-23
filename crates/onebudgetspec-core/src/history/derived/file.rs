@@ -630,7 +630,9 @@ pub(super) fn whole(mut held: Held) -> Option<Held> {
     };
     let records = &lazy.0;
     let read = |offset: u64, buffer: &mut [u8]| records.value.read_at(offset, buffer).ok();
-    let mut locations = Vec::with_capacity(records.count);
+    // Grown as records are found rather than by the count the head states, which a damaged
+    // file may state as anything.
+    let mut locations = Vec::new();
     if !scan(
         &read,
         records.value.size(),
@@ -866,8 +868,10 @@ pub(crate) fn derived_view(bytes: &[u8]) -> Option<serde_json::Value> {
     let mut offset = start;
     for _ in 0..head.records {
         let length = read_u64(&read, offset)?;
+        let end = offset.checked_add(8)?.checked_add(length)?;
+        (end <= size).then_some(())?;
         let body = read_vec(&read, offset + 8, length)?;
-        offset += 8 + length;
+        offset = end;
         let mut cursor = Cursor(&body);
         let (kind, file, id) = prefix(&mut cursor)?;
         let doc_length = cursor.index()?;
