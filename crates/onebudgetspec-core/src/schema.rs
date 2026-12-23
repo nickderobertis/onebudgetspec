@@ -38,6 +38,7 @@ pub fn schema_bundle() -> Value {
             "figures": schema_for!(FiguresDocument),
             "config-show": schema_for!(crate::config::Configuration),
             "history-pack": schema_for!(crate::history::HistoryPack),
+            "history-update": schema_for!(crate::history::HistoryUpdate),
             "history-change": schema_for!(crate::history::HistoryChange),
             "history-list": schema_for!(crate::history::HistoryList),
             "history-tree": schema_for!(crate::history::HistoryTree),

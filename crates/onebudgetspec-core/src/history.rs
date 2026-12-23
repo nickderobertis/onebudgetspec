@@ -132,6 +132,7 @@
 pub mod cache;
 mod carried;
 mod change;
+pub(crate) mod checkpoint;
 mod derived;
 mod documents;
 mod folder;
@@ -147,6 +148,10 @@ mod store;
 pub use carried::EarlierLeftOut;
 pub use change::{ChangeQuery, ChangeState, HistoryChange, RemovedBudget, change};
 pub(crate) use change::{Judgement, judge_change};
+pub use checkpoint::{
+    Folded, HistoryUpdate, ListingIncomplete, PastFoldLimit, UPDATE_FILE, UPDATE_SCHEMA_VERSION,
+    Update, fold, updates_after,
+};
 pub use derived::{Held, HeldBudget, Measurement, NewestRun};
 #[cfg(any(test, feature = "testing"))]
 pub(crate) use derived::{derived_from_view, derived_in_layout_before, derived_view};
@@ -1338,7 +1343,7 @@ pub(in crate::history) fn window<'a>(
         // Folding also refuses what a compact history cannot hold, such as a time more than
         // 292 years from its run's completion; then that is said, and the older runs go
         // uncarried.
-        match pack::fold(pack.as_deref(), &runs, &oldest_first) {
+        match pack::fold_unbounded(pack.as_deref(), &runs, &oldest_first) {
             Ok(folded) => pack = Some(Cow::Owned(folded)),
             Err(error) => rejected.push(Rejected {
                 name: format!("the saved runs older than the newest {most}"),

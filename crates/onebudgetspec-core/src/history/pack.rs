@@ -108,7 +108,7 @@ impl fmt::Display for PackError {
 
 impl std::error::Error for PackError {}
 
-fn refused(reason: impl Into<String>) -> PackError {
+pub(super) fn refused(reason: impl Into<String>) -> PackError {
     PackError {
         reason: reason.into(),
     }
@@ -1045,7 +1045,7 @@ pub fn pack_append_shrinking_toward(
 
 /// `runs` beyond the newest [`PACK_RUNS`] folded into a carried history, as a folder's saved
 /// runs are read, with no size limit.
-pub(super) fn fold(
+pub(super) fn fold_unbounded(
     previous: Option<&HistoryPack>,
     runs: &[&MeasuredRun],
     commits: &[Commit],

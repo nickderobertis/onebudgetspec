@@ -21,6 +21,7 @@ export const BUNDLE_ROOTS: readonly string[] = [
   "history-pack",
   "history-shifts",
   "history-tree",
+  "history-update",
   "list-report",
   "publish-request",
   "report-history",

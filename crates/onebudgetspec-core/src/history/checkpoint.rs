@@ -1,0 +1,299 @@
+//! A base branch's history as its newest *checkpoint* and the *updates* saved after it.
+//!
+//! A checkpoint is a compact history ([`HistoryPack`], saved as [`PACK_FILE`](super::PACK_FILE)
+//! in the compact histories' artifact), however often it is written: every such file is one,
+//! also those an earlier release wrote after every base push. An update is one base push's
+//! results entry: its own run, [`RUN_FILE`](super::RUN_FILE), and, where that push measured
+//! base commits missing from the history it read, [`UPDATE_FILE`] naming the runs it filled
+//! in. [`updates_after`] chooses the updates that follow a checkpoint, and [`fold`] builds from
+//! them the compact file the newest of those pushes would have saved had it written one: a
+//! reader folds at most its `checkpoints.fold_limit` of them, and past it answers that the
+//! history is unavailable ([`PastFoldLimit`]) rather than from part of them.
+
+use std::collections::HashMap;
+
+use chrono::{DateTime, Utc};
+use schemars::JsonSchema;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+use super::pack::{PACK_LIMIT_BYTES, PackError, Packed, pack_append_shrinking_toward, refused};
+use super::provider::ListedEntry;
+use super::{Commit, HistoryPack};
+use crate::measured::MeasuredRun;
+
+/// The file of a base push's results entry naming the runs it filled in.
+pub const UPDATE_FILE: &str = "history-update.json";
+
+/// The version of [`HistoryUpdate`] this release writes and reads.
+pub const UPDATE_SCHEMA_VERSION: u32 = 1;
+
+// llmlint: ignore-block[invalid_states_unrepresentable] `{schema_version, repository, base_ref, head_sha, filled}` is the `history-update` shape the checkpoint contract fixes for the plugin and the action, which import this type; the repository, branch and commit are as the push's own `budget-run.json` names them, and a reader holds `schema_version` and `head_sha` to the entry it came from before folding it.
+/// The `history-update` document a base push saves beside its own run as [`UPDATE_FILE`].
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[schemars(title = "history-update")]
+pub struct HistoryUpdate {
+    /// Always `1`.
+    #[schemars(schema_with = "crate::model::schema_version_schema")]
+    pub schema_version: u32,
+    /// The repository, as the push's own run names it.
+    pub repository: String,
+    /// The base branch it was pushed to.
+    pub base_ref: String,
+    /// The commit the push measured, its own run's.
+    pub head_sha: String,
+    /// The runs it measured for base commits missing from the history it read, oldest
+    /// first.
+    pub filled: Vec<MeasuredRun>,
+}
+// llmlint: ignore-end[invalid_states_unrepresentable]
+
+impl HistoryUpdate {
+    /// The update of a push of `repository`'s `base_ref` at `head_sha` that filled in `filled`,
+    /// oldest first.
+    #[must_use]
+    pub fn new(
+        repository: impl Into<String>,
+        base_ref: impl Into<String>,
+        head_sha: impl Into<String>,
+        filled: Vec<MeasuredRun>,
+    ) -> Self {
+        Self {
+            schema_version: UPDATE_SCHEMA_VERSION,
+            repository: repository.into(),
+            base_ref: base_ref.into(),
+            head_sha: head_sha.into(),
+            filled,
+        }
+    }
+}
+
+/// One base push as [`fold`] folds it: its own run, and the runs it filled in, oldest first.
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq)]
+pub struct Update {
+    /// The push's own run.
+    pub run: MeasuredRun,
+    /// The runs it filled in for base commits missing from the history it read, oldest
+    /// first; empty for an entry with no [`UPDATE_FILE`].
+    pub filled: Vec<MeasuredRun>,
+}
+
+impl Update {
+    /// The push that saved `run` and filled in `filled`.
+    #[must_use]
+    pub fn new(run: MeasuredRun, filled: Vec<MeasuredRun>) -> Self {
+        Self { run, filled }
+    }
+}
+
+/// What [`fold`] built, and how many updates it folded.
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq)]
+pub struct Folded {
+    /// The compact file, and what it left out for size, as the newest folded push's
+    /// [`pack_append`](super::pack_append) gives them.
+    pub packed: Packed,
+    /// The updates folded.
+    pub folded: usize,
+}
+
+/// The updates among `entries` that follow `checkpoint`: each entry saved by a run of the
+/// checkpoint's base branch whose head is one of `commits` (the branch's commits, oldest
+/// first, as [`pack_append`](super::pack_append) takes them) newer than the checkpoint's newest commit, the newest
+/// entry of a commit listed twice, oldest first in the branch's commit order. A checkpoint
+/// whose newest commit `commits` does not list is taken to be older than every one it does.
+///
+/// `entries` are the listing of the results artifact of the checkpoint's own repository: a
+/// fork's run saves none of them. A reader compares how many there are with its fold limit
+/// before downloading any.
+#[must_use]
+pub fn updates_after(
+    checkpoint: &HistoryPack,
+    entries: &[ListedEntry],
+    commits: &[Commit],
+) -> Vec<ListedEntry> {
+    let newest = checkpoint.commits().last().map(|commit| commit.sha.clone());
+    chosen_updates(checkpoint.base_ref(), newest.as_deref(), entries, commits)
+        .into_iter()
+        .cloned()
+        .collect()
+}
+
+/// [`updates_after`] of the checkpoint whose newest commit is `after` and whose branch is
+/// `base_ref`, every commit counting as after it when there is none: how the store chooses
+/// them from a checkpoint it has not parsed, or from none.
+pub(super) fn chosen_updates<'e>(
+    base_ref: &str,
+    after: Option<&str>,
+    entries: &'e [ListedEntry],
+    commits: &[Commit],
+) -> Vec<&'e ListedEntry> {
+    let start = after
+        .and_then(|sha| commits.iter().position(|commit| commit.sha == sha))
+        .map_or(0, |at| at + 1);
+    let mut newest: HashMap<&str, &ListedEntry> = HashMap::new();
+    for entry in entries.iter().filter(|entry| entry.branch == base_ref) {
+        let kept = newest.entry(entry.head_sha.as_str()).or_insert(entry);
+        if (entry.created_at, &entry.key) > (kept.created_at, &kept.key) {
+            *kept = entry;
+        }
+    }
+    commits
+        .get(start..)
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|commit| newest.get(commit.sha.as_str()).copied())
+        .collect()
+}
+
+/// `updates`, oldest first, folded onto `checkpoint`: for each, the [`pack_append`](super::pack_append) its push
+/// makes, of the runs it filled in and then its own, over `commits` (oldest first, as
+/// [`pack_append`](super::pack_append) takes them) up to its own head, each onto the file the one before built.
+/// The file is the one the newest push would have saved writing one per push. With no update
+/// it is `checkpoint` itself.
+///
+/// # Errors
+/// As [`pack_append`](super::pack_append); an update whose head `commits` does not list; and neither a checkpoint
+/// nor an update, which leaves a file of no repository. Nothing is folded.
+pub fn fold(
+    checkpoint: Option<&HistoryPack>,
+    updates: &[Update],
+    commits: &[Commit],
+) -> Result<Folded, PackError> {
+    fold_shrinking_toward(checkpoint, updates, commits, PACK_LIMIT_BYTES)
+}
+
+/// [`fold`], each push's file shrunk toward `limit` bytes as
+/// [`pack_append_shrinking_toward`] shrinks it, as a push writing toward `limit` would have.
+///
+/// # Errors
+/// As [`fold`].
+pub(crate) fn fold_shrinking_toward(
+    checkpoint: Option<&HistoryPack>,
+    updates: &[Update],
+    commits: &[Commit],
+    limit: usize,
+) -> Result<Folded, PackError> {
+    let mut packed: Option<Packed> = None;
+    for update in updates {
+        let head = &update.run.run.head_sha;
+        let at = commits
+            .iter()
+            .position(|commit| commit.sha == *head)
+            .ok_or_else(|| {
+                refused(format!(
+                    "the base branch's commits do not list {head}, an update's head"
+                ))
+            })?;
+        let mut runs = update.filled.clone();
+        runs.push(update.run.clone());
+        let previous = packed.as_ref().map(|packed| &packed.history).or(checkpoint);
+        packed = Some(pack_append_shrinking_toward(
+            previous,
+            &runs,
+            &commits[..=at],
+            limit,
+        )?);
+    }
+    let packed = match (packed, checkpoint) {
+        (Some(packed), _) => packed,
+        (None, Some(checkpoint)) => Packed {
+            history: checkpoint.clone(),
+            notes: Vec::new(),
+        },
+        (None, None) => return Err(refused("there is no checkpoint and no update to fold")),
+    };
+    Ok(Folded {
+        packed,
+        folded: updates.len(),
+    })
+}
+
+/// A checkpoint as a history document names it: its newest commit's hash and time.
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[schemars(rename = "CheckpointCommit")]
+#[serde(deny_unknown_fields)]
+struct CheckpointWire {
+    /// The checkpoint's newest commit.
+    sha: String,
+    /// When that commit was committed.
+    committed_at: DateTime<Utc>,
+}
+
+#[allow(clippy::ref_option)] // serde's `serialize_with` hands the field over by reference.
+fn serialize_checkpoint<S: Serializer>(
+    checkpoint: &Option<Commit>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    checkpoint
+        .as_ref()
+        .map(|commit| CheckpointWire {
+            sha: commit.sha.clone(),
+            committed_at: commit.committed_at,
+        })
+        .serialize(serializer)
+}
+
+fn deserialize_checkpoint<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Commit>, D::Error> {
+    Ok(Option::<CheckpointWire>::deserialize(deserializer)?
+        .map(|wire| Commit::new(wire.sha, "", "", wire.committed_at)))
+}
+
+/// Why a unit's history is unavailable: more updates follow its newest checkpoint than its
+/// reader's `checkpoints.fold_limit` folds. None is folded and it holds no rows until the next
+/// base push writes a checkpoint.
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PastFoldLimit {
+    /// The updates after the newest checkpoint; with no checkpoint, every update listed.
+    pub after_checkpoint: usize,
+    /// The reader's `checkpoints.fold_limit`.
+    pub fold_limit: usize,
+    /// The newest checkpoint's newest commit, by its hash and time; `null` with none.
+    #[serde(
+        serialize_with = "serialize_checkpoint",
+        deserialize_with = "deserialize_checkpoint"
+    )]
+    #[schemars(with = "Option<CheckpointWire>")]
+    pub checkpoint: Option<Commit>,
+}
+
+impl PastFoldLimit {
+    /// `after_checkpoint` updates after `checkpoint`, past `fold_limit`.
+    #[must_use]
+    pub fn new(after_checkpoint: usize, fold_limit: usize, checkpoint: Option<Commit>) -> Self {
+        Self {
+            after_checkpoint,
+            fold_limit,
+            checkpoint,
+        }
+    }
+}
+
+/// Why a unit's history is unavailable: the provider's listing of its base pushes stopped
+/// before it reached every one after the checkpoint, so updates may be missing. None is
+/// folded until a listing is complete.
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ListingIncomplete {
+    /// The newest checkpoint's newest commit, by its hash and time; `null` with none.
+    #[serde(
+        serialize_with = "serialize_checkpoint",
+        deserialize_with = "deserialize_checkpoint"
+    )]
+    #[schemars(with = "Option<CheckpointWire>")]
+    pub checkpoint: Option<Commit>,
+}
+
+impl ListingIncomplete {
+    /// A listing that stopped short after `checkpoint`.
+    #[must_use]
+    pub fn new(checkpoint: Option<Commit>) -> Self {
+        Self { checkpoint }
+    }
+}
