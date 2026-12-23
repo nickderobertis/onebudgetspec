@@ -81,50 +81,59 @@ fn each_look_costs_what_the_contract_says_and_a_filled_cache_asks_nothing() {
     }
     let setup = Setup::new(&host, CacheKind::Host, "");
 
-    // The first load: one listing and one download, which holds every commit's details.
+    // The first load: the compact histories' listing, the results' listing, which holds no
+    // update after the newest, and one download, which holds every commit's details.
     let first = refresh(&setup, &["--unit", REPOSITORY]);
     first.expect_status(0);
     assert!(
         first.stdout.contains(&format!(
-            "{REPOSITORY}: 39 base run(s) held; 2 request(s), 2 charged"
+            "{REPOSITORY}: 39 base run(s) held; 3 request(s), 3 charged"
         )),
         "{}",
         first.stdout
     );
     let requests = host.requests();
-    assert_eq!(ops(&requests), ["entries", "entry"], "{requests:#?}");
+    assert_eq!(
+        ops(&requests),
+        ["entries", "entries", "entry"],
+        "{requests:#?}"
+    );
     assert_eq!(requests[0]["artifact"], HISTORY);
-    assert_eq!(requests[1]["key"], "h0038");
+    assert_eq!(requests[1]["artifact"], RESULTS);
+    assert_eq!(requests[2]["key"], "h0038");
     let revision = requests[0].get("revision").cloned();
     assert!(revision.is_none(), "a first look hands back no revision");
 
-    // Nothing new: one listing, handed the revision, answered unchanged at no charge.
+    // Nothing new: both listings, each handed its revision, answered unchanged at no charge.
     let quiet = refresh(&setup, &["--unit", REPOSITORY]);
     quiet.expect_status(0);
     assert!(
-        quiet.stdout.contains("1 request(s), 0 charged"),
+        quiet.stdout.contains("2 request(s), 0 charged"),
         "{}",
         quiet.stdout
     );
-    let look = requests_since(&host, 2);
-    assert_eq!(ops(&look), ["entries"]);
+    let look = requests_since(&host, 3);
+    assert_eq!(ops(&look), ["entries", "entries"]);
     assert_eq!(look[0]["revision"], "h0038:39");
     assert_eq!(look[0]["after"], "h0038");
+    assert!(look[1]["revision"].is_string(), "{look:#?}");
     let answered = host.log();
     assert!(answered.iter().any(|line| line["answered"] == "entries"));
 
-    // One new base commit: one listing and one download, and no commits asked for.
+    // One new base commit: both listings and one download, and no commits asked for.
     save_history(&host, &history, 39);
     let after_new = refresh(&setup, &["--unit", REPOSITORY]);
     after_new.expect_status(0);
-    let since = requests_since(&host, 3);
-    assert_eq!(ops(&since), ["entries", "entry"], "{since:#?}");
+    let since = requests_since(&host, 5);
+    assert_eq!(ops(&since), ["entries", "entries", "entry"], "{since:#?}");
     assert_eq!(since[0]["after"], "h0038");
-    assert_eq!(since[1]["key"], "h0039");
+    assert_eq!(since[2]["key"], "h0039");
     assert!(
         after_new
             .stdout
-            .contains("40 base run(s) held; 2 request(s), 2 charged")
+            .contains("40 base run(s) held; 3 request(s), 2 charged"),
+        "{}",
+        after_new.stdout
     );
     assert_eq!(
         host.count("commits"),
@@ -194,8 +203,8 @@ fn a_refresh_of_several_repositories_holds_and_prints_each_one_s_own_history_and
     assert_eq!(
         both.stdout,
         format!(
-            "{REPOSITORY}: 12 base run(s) held; 2 request(s), 2 charged\n\
-             {GADGETS}: 5 base run(s) held; 2 request(s), 2 charged\n"
+            "{REPOSITORY}: 12 base run(s) held; 3 request(s), 3 charged\n\
+             {GADGETS}: 5 base run(s) held; 3 request(s), 3 charged\n"
         )
     );
     let requests = host.requests();
@@ -212,7 +221,9 @@ fn a_refresh_of_several_repositories_holds_and_prints_each_one_s_own_history_and
         asked,
         [
             (REPOSITORY, "entries"),
+            (REPOSITORY, "entries"),
             (REPOSITORY, "entry"),
+            (GADGETS, "entries"),
             (GADGETS, "entries"),
             (GADGETS, "entry"),
         ]
@@ -237,7 +248,7 @@ fn a_refresh_of_several_repositories_holds_and_prints_each_one_s_own_history_and
     );
     assert_eq!(
         host.requests().len(),
-        4,
+        6,
         "reading what is held asks nothing"
     );
 }
@@ -562,7 +573,7 @@ fn a_change_asked_about_before_its_result_is_found_by_a_later_refresh() {
     assert_eq!(host.requests().len(), asked, "it is held now");
     let quiet = refresh(&setup, &[]);
     assert!(
-        quiet.stdout.contains("1 request(s), 0 charged"),
+        quiet.stdout.contains("2 request(s), 0 charged"),
         "{}",
         quiet.stdout
     );
@@ -583,7 +594,11 @@ fn a_change_asked_about_before_its_result_is_found_by_a_later_refresh() {
             "{damaged}: {}",
             quiet.stdout
         );
-        assert_eq!(ops(&requests_since(&host, asked)), ["entries"], "{damaged}");
+        assert_eq!(
+            ops(&requests_since(&host, asked)),
+            ["entries", "entries"],
+            "{damaged}"
+        );
     }
 }
 
@@ -626,7 +641,7 @@ fn a_program_cache_replaces_the_host_directory_and_spares_an_empty_disk_every_do
     let asked = host.requests().len();
     refresh(&second, &["--unit", REPOSITORY]).expect_status(0);
     let looks = requests_since(&host, asked);
-    assert_eq!(ops(&looks), ["entries"], "{looks:#?}");
+    assert_eq!(ops(&looks), ["entries", "entries"], "{looks:#?}");
     let held = history::held(&second.store(&host), &unit()).expect("held");
     assert_eq!(held.commits().len(), 20);
 }
@@ -809,9 +824,13 @@ fn where_two_base_pushes_overlapped_one_more_download_fills_the_newest_file() {
     let filled = refresh(&setup, &["--unit", REPOSITORY]);
     filled.expect_status(0);
     let since = requests_since(&host, asked);
-    assert_eq!(ops(&since), ["entries", "entry", "entry"], "{since:#?}");
     assert_eq!(
-        (since[1]["key"].as_str(), since[2]["key"].as_str()),
+        ops(&since),
+        ["entries", "entries", "entry", "entry"],
+        "{since:#?}"
+    );
+    assert_eq!(
+        (since[2]["key"].as_str(), since[3]["key"].as_str()),
         (Some("h0018"), Some("h0019"))
     );
 
@@ -1128,7 +1147,10 @@ fn a_host_cache_that_cannot_be_written_is_named_by_its_directory() {
         "{}",
         unclaimed.stdout
     );
-    assert_eq!(ops(&requests_since(&host, before)), ["entries", "entry"]);
+    assert_eq!(
+        ops(&requests_since(&host, before)),
+        ["entries", "entries", "entry"]
+    );
 
     // A file where the values should be: the claim is made, the answer cannot be kept.
     let setup = Setup::new(&host, CacheKind::Host, "");

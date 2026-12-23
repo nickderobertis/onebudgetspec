@@ -89,6 +89,16 @@ export interface Commit {
 export interface ShiftsUnit {
   analysis: Analysis;
   /**
+   * Set where its history is unavailable because the listing of its base pushes stopped
+   * short: it then holds no rows.
+   */
+  listing_incomplete?: ListingIncomplete | null;
+  /**
+   * Set where its history is unavailable because more base pushes follow its newest
+   * checkpoint than a reader folds: it then holds no rows.
+   */
+  past_fold_limit?: PastFoldLimit | null;
+  /**
    * The repository.
    */
   unit: string;
@@ -196,6 +206,49 @@ export interface Setting2 {
    * The value in force.
    */
   value: number;
+}
+/**
+ * Why a unit's history is unavailable: the provider's listing of its base pushes stopped
+ * before it reached every one after the checkpoint, so updates may be missing. None is
+ * folded until a listing is complete.
+ */
+export interface ListingIncomplete {
+  /**
+   * The newest checkpoint's newest commit, by its hash and time; `null` with none.
+   */
+  checkpoint?: CheckpointCommit | null;
+}
+/**
+ * A checkpoint as a history document names it: its newest commit's hash and time.
+ */
+export interface CheckpointCommit {
+  /**
+   * When that commit was committed.
+   */
+  committed_at: string;
+  /**
+   * The checkpoint's newest commit.
+   */
+  sha: string;
+}
+/**
+ * Why a unit's history is unavailable: more updates follow its newest checkpoint than its
+ * reader's `checkpoints.fold_limit` folds. None is folded and it holds no rows until the next
+ * base push writes a checkpoint.
+ */
+export interface PastFoldLimit {
+  /**
+   * The updates after the newest checkpoint; with no checkpoint, every update listed.
+   */
+  after_checkpoint: number;
+  /**
+   * The newest checkpoint's newest commit, by its hash and time; `null` with none.
+   */
+  checkpoint?: CheckpointCommit | null;
+  /**
+   * The reader's `checkpoints.fold_limit`.
+   */
+  fold_limit: number;
 }
 /**
  * What it holds.

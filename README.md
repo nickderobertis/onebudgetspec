@@ -226,7 +226,8 @@ With no PATH, `./budgets.yaml` is read. `--recursive` searches a directory for f
 `--json` and `--output json` with exit 2. `schema` prints the JSON Schema bundle for the budgets file, the reports, the
 subjects document and its answer, the figures document, `config show`'s answer and the
 history's answers (`history-list`, `history-tree`, `history-budget`, `history-shifts`,
-`history-change` and `history-index`).
+`history-change`, `history-index` and `history-unavailable`, which `history budget --json`
+prints, exiting 2, for a repository whose history is unavailable).
 
 Text output opens with the verdict, then every `over` and `error` budget with its value, its
 limit with direction and how far over it is, or its error, before anything else. One block
@@ -520,14 +521,38 @@ held. What it asks of a host, for each repository, however many programs ask at 
 | Moment | Charged requests |
 | --- | --- |
 | Any query on a filled cache | 0 |
-| A look when nothing is new | 0: one listing, answered as unchanged, and one more while a change waits for its result |
-| A look after one new base commit | 2: the listing and one download |
-| The first load | 2: the listing and one download, which holds 200 commits and their details |
+| A look when nothing is new | 0: the two listings, each answered as unchanged |
+| A look after one new base push that wrote no checkpoint | 2: the results listing and the download of that push's results, plus one commit listing when the push is of a commit not listed yet |
+| A look after one new base push that wrote a checkpoint | 2: the history listing and the checkpoint's download, with the results listing answered as unchanged or charged once |
+| The first load | 3: the two listings and the checkpoint's download, which holds up to 200 commits and their details, then one commit listing and one download for each base push after the checkpoint, at most `checkpoints.fold_limit` of them |
 | The first load of a repository saving only results | 4: the empty history listing, the results listing, the newest file, one commit listing |
 
 A change asked about before it has a result is remembered, and every refresh of its
 repository looks for it again, so a result saved long after is found; "no result" is never
 kept as an answer. Nothing looks on a timer.
+
+### Checkpoints
+
+A repository need not save the compact history on every base push. It saves it now and then,
+every `checkpoints.every` base pushes, as a *checkpoint*; every other base push saves only its
+own results (`budget-run.json`), and beside them, when it measured base commits the history it
+read was missing, `history-update.json` (the `history-update` root, its `filled` runs oldest
+first). A reader holds the newest checkpoint and folds onto it, oldest first, each base push
+saved after it (`history::updates_after` chooses them, `history::fold` folds them), so it holds
+exactly the compact file the newest of those pushes would have saved writing one per push. A
+compact file an earlier release saved on every push is a checkpoint like any other, and a
+repository with no compact file and a 20-commit file is read from that file as before; one
+with neither folds every base push listed.
+
+A reader folds at most `checkpoints.fold_limit` pushes. With more after the newest
+checkpoint, or while the host's listing of base pushes stops short of them, it downloads none
+of them, and the repository's history is unavailable rather than partial: every history
+document holds no rows of it and carries `past_fold_limit` (`{after_checkpoint, fold_limit,
+checkpoint}`) or `listing_incomplete` (`{checkpoint}`), the checkpoint as its newest commit's
+`{sha, committed_at}` or `null`; text says so in one line, and `history budget` refuses with 2,
+`--json` printing the `history-unavailable` document. The next base push that writes a
+checkpoint makes it available again. A base commit with no saved push in a whole listing is a
+gap in the history, never a reason it is unavailable.
 
 ### What a repository has to provide
 

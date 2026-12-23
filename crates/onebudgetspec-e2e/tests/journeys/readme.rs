@@ -191,7 +191,8 @@ fn the_schema_roots_they_name_are_the_bundle_s() {
         .expect("what schema prints");
     let answers: BTreeSet<String> = history
         .iter()
-        .filter(|root| *root != "history-pack")
+        // The files CI saves, which no question answers with.
+        .filter(|root| *root != "history-pack" && *root != "history-update")
         .cloned()
         .collect();
     assert_eq!(roots_named(printed), answers, "the history's answers");

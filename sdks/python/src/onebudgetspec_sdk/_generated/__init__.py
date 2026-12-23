@@ -20,6 +20,7 @@ BUNDLE_ROOTS = (
     "history-pack",
     "history-shifts",
     "history-tree",
+    "history-unavailable",
     "history-update",
     "list-report",
     "publish-request",

@@ -15,8 +15,9 @@ use super::pack::{CarriedPart, Dropped};
 use super::rows::{BudgetRow, budget_row};
 use super::{
     AnalysisSettings, Base, BudgetHistory, CarriedCounts, Commit, HISTORY_COMMITS, History,
-    HistoryPack, Judge, Judged, Newest, Reach, Read, Reading, Rejected, SampleRange, SavedRuns,
-    Taken, Window, judge_each_by, readings, replays, same_measurement, window,
+    HistoryPack, Judge, Judged, ListingIncomplete, Newest, PastFoldLimit, Reach, Read, Reading,
+    Rejected, SampleRange, SavedRuns, Taken, Unavailable, Window, judge_each_by, readings, replays,
+    same_measurement, window,
 };
 use crate::ListedBudget;
 use crate::comparison::validate_run;
@@ -59,6 +60,8 @@ pub struct Held {
     /// The derived file its budgets are read from one at a time, when they were not read
     /// whole into `budgets`, which is then empty.
     records: Option<file::Lazy>,
+    /// Why its history is unavailable, when it is: it then holds nothing.
+    unavailable: Option<Unavailable>,
 }
 
 // llmlint: ignore-block[invalid_states_unrepresentable] `run_id` is the id a provider gave the run, opaque to this library; a saved run with a blank one is refused before it enters the cache, and a derived file naming a blank one is damaged and rebuilt (`runs_hold_together`).
@@ -257,6 +260,41 @@ impl Held {
             pack: pack.map(HistoryPack::shell),
             carried_only: parts.into_values().collect(),
             records: None,
+            unavailable: None,
+        }
+    }
+
+    /// A unit's history that is unavailable for `why`: it holds nothing of `base_ref`'s.
+    pub(super) fn unavailable(repository: &str, base_ref: &str, why: Unavailable) -> Self {
+        let mut held = Self::from_runs(
+            Base::new(repository, base_ref, Vec::new()),
+            &SavedRuns::new(),
+        );
+        held.unavailable = Some(why);
+        held
+    }
+
+    /// Why its history is unavailable, when it is.
+    pub(crate) fn why_unavailable(&self) -> Option<&Unavailable> {
+        self.unavailable.as_ref()
+    }
+
+    /// More updates follow its newest checkpoint than the reader folds, when they do: it then
+    /// holds nothing.
+    #[must_use]
+    pub fn past_fold_limit(&self) -> Option<&PastFoldLimit> {
+        match &self.unavailable {
+            Some(Unavailable::PastFoldLimit(past)) => Some(past),
+            _ => None,
+        }
+    }
+
+    /// Its listing of base pushes stopped short, when it did: it then holds nothing.
+    #[must_use]
+    pub fn listing_incomplete(&self) -> Option<&ListingIncomplete> {
+        match &self.unavailable {
+            Some(Unavailable::ListingIncomplete(incomplete)) => Some(incomplete),
+            _ => None,
         }
     }
 

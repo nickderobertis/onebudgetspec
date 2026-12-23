@@ -48,7 +48,9 @@ reports, and `check --subjects`'s subjects document and answer (`subjects.rs`, t
 (`history/pack.rs`, results and carried steps as arrays whose schemas `tests/pack.rs` holds
 written files to) and one change's `history-change` (`history/change.rs`, its rows the
 history's `BudgetRow`s), and the history questions' `history-list`, `history-tree`,
-`history-budget`, `history-shifts` and the export's `history-index` (`history/documents.rs`);
+`history-budget`, `history-shifts`, the export's `history-index` and a refused budget's
+`history-unavailable` (`history/documents.rs`), and a base push's `history-update`
+(`history/checkpoint.rs`, which `fold` and `updates_after` read beside the compact file);
 `onebudgetspec schema` emits them. 0.3.0's public structs and
 enums are frozen (`compatibility.rs` builds a 0.3.0 program against this tree): what a
 result, budget or run adds lives in `measured.rs`'s `#[non_exhaustive]` types, whose one

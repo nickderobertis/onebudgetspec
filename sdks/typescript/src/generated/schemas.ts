@@ -21,6 +21,7 @@ export const BUNDLE_ROOTS: readonly string[] = [
   "history-pack",
   "history-shifts",
   "history-tree",
+  "history-unavailable",
   "history-update",
   "list-report",
   "publish-request",
@@ -4351,6 +4352,21 @@ export const reportSchemas = {
           },
         ],
       },
+      CheckpointCommit: {
+        additionalProperties: false,
+        description:
+          "A checkpoint as a history document names it: its newest commit's hash and time.",
+        properties: {
+          committed_at: {
+            description: "When that commit was committed.",
+            format: "date-time",
+            type: "string",
+          },
+          sha: { description: "The checkpoint's newest commit.", type: "string" },
+        },
+        required: ["sha", "committed_at"],
+        type: "object",
+      },
       Commit: {
         additionalProperties: false,
         description: "A commit of the base branch, as its version control system describes it.",
@@ -4501,6 +4517,16 @@ export const reportSchemas = {
             description: "Whether only its newest 20-commit file could be read.",
             type: "boolean",
           },
+          listing_incomplete: {
+            anyOf: [{ $ref: "#/$defs/ListingIncomplete" }, { type: "null" }],
+            description:
+              "Set where its history is unavailable because the listing of its base pushes stopped\nshort: it then holds no rows.",
+          },
+          past_fold_limit: {
+            anyOf: [{ $ref: "#/$defs/PastFoldLimit" }, { type: "null" }],
+            description:
+              "Set where its history is unavailable because more base pushes follow its newest\ncheckpoint than a reader folds: it then holds no rows.",
+          },
           refreshed_at: {
             description:
               "When the cache last looked for its newer results; absent when it never looked.",
@@ -4520,6 +4546,19 @@ export const reportSchemas = {
           unit: { description: "The repository.", type: "string" },
         },
         required: ["unit", "label", "runs", "limited", "analysis", "totals"],
+        type: "object",
+      },
+      ListingIncomplete: {
+        additionalProperties: false,
+        description:
+          "Why a unit's history is unavailable: the provider's listing of its base pushes stopped\nbefore it reached every one after the checkpoint, so updates may be missing. None is\nfolded until a listing is complete.",
+        properties: {
+          checkpoint: {
+            anyOf: [{ $ref: "#/$defs/CheckpointCommit" }, { type: "null" }],
+            description:
+              "The newest checkpoint's newest commit, by its hash and time; `null` with none.",
+          },
+        },
         type: "object",
       },
       MeasuredAs: {
@@ -4551,6 +4590,33 @@ export const reportSchemas = {
             type: "string",
           },
         ],
+      },
+      PastFoldLimit: {
+        additionalProperties: false,
+        description:
+          "Why a unit's history is unavailable: more updates follow its newest checkpoint than its\nreader's `checkpoints.fold_limit` folds. None is folded and it holds no rows until the next\nbase push writes a checkpoint.",
+        properties: {
+          after_checkpoint: {
+            description:
+              "The updates after the newest checkpoint; with no checkpoint, every update listed.",
+            format: "uint",
+            minimum: 0,
+            type: "integer",
+          },
+          checkpoint: {
+            anyOf: [{ $ref: "#/$defs/CheckpointCommit" }, { type: "null" }],
+            description:
+              "The newest checkpoint's newest commit, by its hash and time; `null` with none.",
+          },
+          fold_limit: {
+            description: "The reader's `checkpoints.fold_limit`.",
+            format: "uint",
+            minimum: 0,
+            type: "integer",
+          },
+        },
+        required: ["after_checkpoint", "fold_limit"],
+        type: "object",
       },
       Regression: {
         additionalProperties: false,
@@ -5033,6 +5099,21 @@ export const reportSchemas = {
         ],
         type: "object",
       },
+      CheckpointCommit: {
+        additionalProperties: false,
+        description:
+          "A checkpoint as a history document names it: its newest commit's hash and time.",
+        properties: {
+          committed_at: {
+            description: "When that commit was committed.",
+            format: "date-time",
+            type: "string",
+          },
+          sha: { description: "The checkpoint's newest commit.", type: "string" },
+        },
+        required: ["sha", "committed_at"],
+        type: "object",
+      },
       CountSetting: {
         additionalProperties: false,
         description:
@@ -5087,6 +5168,46 @@ export const reportSchemas = {
           { const: "user", description: "The user file.", type: "string" },
           { const: "default", description: "No layer stated it.", type: "string" },
         ],
+      },
+      ListingIncomplete: {
+        additionalProperties: false,
+        description:
+          "Why a unit's history is unavailable: the provider's listing of its base pushes stopped\nbefore it reached every one after the checkpoint, so updates may be missing. None is\nfolded until a listing is complete.",
+        properties: {
+          checkpoint: {
+            anyOf: [{ $ref: "#/$defs/CheckpointCommit" }, { type: "null" }],
+            description:
+              "The newest checkpoint's newest commit, by its hash and time; `null` with none.",
+          },
+        },
+        type: "object",
+      },
+      PastFoldLimit: {
+        additionalProperties: false,
+        description:
+          "Why a unit's history is unavailable: more updates follow its newest checkpoint than its\nreader's `checkpoints.fold_limit` folds. None is folded and it holds no rows until the next\nbase push writes a checkpoint.",
+        properties: {
+          after_checkpoint: {
+            description:
+              "The updates after the newest checkpoint; with no checkpoint, every update listed.",
+            format: "uint",
+            minimum: 0,
+            type: "integer",
+          },
+          checkpoint: {
+            anyOf: [{ $ref: "#/$defs/CheckpointCommit" }, { type: "null" }],
+            description:
+              "The newest checkpoint's newest commit, by its hash and time; `null` with none.",
+          },
+          fold_limit: {
+            description: "The reader's `checkpoints.fold_limit`.",
+            format: "uint",
+            minimum: 0,
+            type: "integer",
+          },
+        },
+        required: ["after_checkpoint", "fold_limit"],
+        type: "object",
       },
       Setting: {
         additionalProperties: false,
@@ -5203,6 +5324,16 @@ export const reportSchemas = {
           "The folders and files directly under `path` with a budget that passes, by name.",
         items: { $ref: "#/$defs/TreeChild" },
         type: "array",
+      },
+      listing_incomplete: {
+        anyOf: [{ $ref: "#/$defs/ListingIncomplete" }, { type: "null" }],
+        description:
+          "Set where its history is unavailable because the listing of its base pushes stopped\nshort: it then holds no rows.",
+      },
+      past_fold_limit: {
+        anyOf: [{ $ref: "#/$defs/PastFoldLimit" }, { type: "null" }],
+        description:
+          "Set where its history is unavailable because more base pushes follow its newest\ncheckpoint than a reader folds: it then holds no rows.",
       },
       path: {
         description: "The folder it answers for; empty for the repository's root.",
@@ -6410,6 +6541,21 @@ export const reportSchemas = {
           },
         ],
       },
+      CheckpointCommit: {
+        additionalProperties: false,
+        description:
+          "A checkpoint as a history document names it: its newest commit's hash and time.",
+        properties: {
+          committed_at: {
+            description: "When that commit was committed.",
+            format: "date-time",
+            type: "string",
+          },
+          sha: { description: "The checkpoint's newest commit.", type: "string" },
+        },
+        required: ["sha", "committed_at"],
+        type: "object",
+      },
       Commit: {
         additionalProperties: false,
         description: "A commit of the base branch, as its version control system describes it.",
@@ -6485,6 +6631,46 @@ export const reportSchemas = {
           { const: "default", description: "No layer stated it.", type: "string" },
         ],
       },
+      ListingIncomplete: {
+        additionalProperties: false,
+        description:
+          "Why a unit's history is unavailable: the provider's listing of its base pushes stopped\nbefore it reached every one after the checkpoint, so updates may be missing. None is\nfolded until a listing is complete.",
+        properties: {
+          checkpoint: {
+            anyOf: [{ $ref: "#/$defs/CheckpointCommit" }, { type: "null" }],
+            description:
+              "The newest checkpoint's newest commit, by its hash and time; `null` with none.",
+          },
+        },
+        type: "object",
+      },
+      PastFoldLimit: {
+        additionalProperties: false,
+        description:
+          "Why a unit's history is unavailable: more updates follow its newest checkpoint than its\nreader's `checkpoints.fold_limit` folds. None is folded and it holds no rows until the next\nbase push writes a checkpoint.",
+        properties: {
+          after_checkpoint: {
+            description:
+              "The updates after the newest checkpoint; with no checkpoint, every update listed.",
+            format: "uint",
+            minimum: 0,
+            type: "integer",
+          },
+          checkpoint: {
+            anyOf: [{ $ref: "#/$defs/CheckpointCommit" }, { type: "null" }],
+            description:
+              "The newest checkpoint's newest commit, by its hash and time; `null` with none.",
+          },
+          fold_limit: {
+            description: "The reader's `checkpoints.fold_limit`.",
+            format: "uint",
+            minimum: 0,
+            type: "integer",
+          },
+        },
+        required: ["after_checkpoint", "fold_limit"],
+        type: "object",
+      },
       Setting: {
         additionalProperties: false,
         description:
@@ -6553,6 +6739,16 @@ export const reportSchemas = {
         description: "The settings of one repository a list of shifts was found under.",
         properties: {
           analysis: { $ref: "#/$defs/Analysis", description: "The settings it is judged by." },
+          listing_incomplete: {
+            anyOf: [{ $ref: "#/$defs/ListingIncomplete" }, { type: "null" }],
+            description:
+              "Set where its history is unavailable because the listing of its base pushes stopped\nshort: it then holds no rows.",
+          },
+          past_fold_limit: {
+            anyOf: [{ $ref: "#/$defs/PastFoldLimit" }, { type: "null" }],
+            description:
+              "Set where its history is unavailable because more base pushes follow its newest\ncheckpoint than a reader folds: it then holds no rows.",
+          },
           unit: { description: "The repository.", type: "string" },
         },
         required: ["unit", "analysis"],
@@ -6908,6 +7104,21 @@ export const reportSchemas = {
           },
         ],
       },
+      CheckpointCommit: {
+        additionalProperties: false,
+        description:
+          "A checkpoint as a history document names it: its newest commit's hash and time.",
+        properties: {
+          committed_at: {
+            description: "When that commit was committed.",
+            format: "date-time",
+            type: "string",
+          },
+          sha: { description: "The checkpoint's newest commit.", type: "string" },
+        },
+        required: ["sha", "committed_at"],
+        type: "object",
+      },
       Commit: {
         additionalProperties: false,
         description: "A commit of the base branch, as its version control system describes it.",
@@ -7040,6 +7251,19 @@ export const reportSchemas = {
         required: ["url", "label"],
         type: "object",
       },
+      ListingIncomplete: {
+        additionalProperties: false,
+        description:
+          "Why a unit's history is unavailable: the provider's listing of its base pushes stopped\nbefore it reached every one after the checkpoint, so updates may be missing. None is\nfolded until a listing is complete.",
+        properties: {
+          checkpoint: {
+            anyOf: [{ $ref: "#/$defs/CheckpointCommit" }, { type: "null" }],
+            description:
+              "The newest checkpoint's newest commit, by its hash and time; `null` with none.",
+          },
+        },
+        type: "object",
+      },
       MeasuredAs: {
         additionalProperties: false,
         description: "What a budget measured before a change.",
@@ -7069,6 +7293,33 @@ export const reportSchemas = {
             type: "string",
           },
         ],
+      },
+      PastFoldLimit: {
+        additionalProperties: false,
+        description:
+          "Why a unit's history is unavailable: more updates follow its newest checkpoint than its\nreader's `checkpoints.fold_limit` folds. None is folded and it holds no rows until the next\nbase push writes a checkpoint.",
+        properties: {
+          after_checkpoint: {
+            description:
+              "The updates after the newest checkpoint; with no checkpoint, every update listed.",
+            format: "uint",
+            minimum: 0,
+            type: "integer",
+          },
+          checkpoint: {
+            anyOf: [{ $ref: "#/$defs/CheckpointCommit" }, { type: "null" }],
+            description:
+              "The newest checkpoint's newest commit, by its hash and time; `null` with none.",
+          },
+          fold_limit: {
+            description: "The reader's `checkpoints.fold_limit`.",
+            format: "uint",
+            minimum: 0,
+            type: "integer",
+          },
+        },
+        required: ["after_checkpoint", "fold_limit"],
+        type: "object",
       },
       Regression: {
         additionalProperties: false,
@@ -7443,9 +7694,19 @@ export const reportSchemas = {
         description: "The base commit it landed as.",
       },
       head: { description: "The head commit whose result is judged.", type: ["string", "null"] },
+      listing_incomplete: {
+        anyOf: [{ $ref: "#/$defs/ListingIncomplete" }, { type: "null" }],
+        description:
+          "Set where its base history is unavailable because the listing of its base pushes stopped\nshort: it then holds no rows.",
+      },
       next_cursor: {
         description: "Where the next page starts; `None` on the last.",
         type: ["string", "null"],
+      },
+      past_fold_limit: {
+        anyOf: [{ $ref: "#/$defs/PastFoldLimit" }, { type: "null" }],
+        description:
+          "Set where its base history is unavailable because more base pushes follow its newest\ncheckpoint than a reader folds: it then holds no rows.",
       },
       reason: {
         description: "Why, for a change unavailable or pending.",
@@ -7645,6 +7906,21 @@ export const reportSchemas = {
             type: "string",
           },
         ],
+      },
+      CheckpointCommit: {
+        additionalProperties: false,
+        description:
+          "A checkpoint as a history document names it: its newest commit's hash and time.",
+        properties: {
+          committed_at: {
+            description: "When that commit was committed.",
+            format: "date-time",
+            type: "string",
+          },
+          sha: { description: "The checkpoint's newest commit.", type: "string" },
+        },
+        required: ["sha", "committed_at"],
+        type: "object",
       },
       Commit: {
         additionalProperties: false,
@@ -7984,6 +8260,16 @@ export const reportSchemas = {
             description: "Whether only its newest 20-commit file could be read.",
             type: "boolean",
           },
+          listing_incomplete: {
+            anyOf: [{ $ref: "#/$defs/ListingIncomplete" }, { type: "null" }],
+            description:
+              "Set where its history is unavailable because the listing of its base pushes stopped\nshort: it then holds no rows.",
+          },
+          past_fold_limit: {
+            anyOf: [{ $ref: "#/$defs/PastFoldLimit" }, { type: "null" }],
+            description:
+              "Set where its history is unavailable because more base pushes follow its newest\ncheckpoint than a reader folds: it then holds no rows.",
+          },
           refreshed_at: {
             description:
               "When the cache last looked for its newer results; absent when it never looked.",
@@ -8003,6 +8289,19 @@ export const reportSchemas = {
           unit: { description: "The repository.", type: "string" },
         },
         required: ["unit", "label", "runs", "limited", "analysis", "totals"],
+        type: "object",
+      },
+      ListingIncomplete: {
+        additionalProperties: false,
+        description:
+          "Why a unit's history is unavailable: the provider's listing of its base pushes stopped\nbefore it reached every one after the checkpoint, so updates may be missing. None is\nfolded until a listing is complete.",
+        properties: {
+          checkpoint: {
+            anyOf: [{ $ref: "#/$defs/CheckpointCommit" }, { type: "null" }],
+            description:
+              "The newest checkpoint's newest commit, by its hash and time; `null` with none.",
+          },
+        },
         type: "object",
       },
       MeasuredAs: {
@@ -8034,6 +8333,33 @@ export const reportSchemas = {
             type: "string",
           },
         ],
+      },
+      PastFoldLimit: {
+        additionalProperties: false,
+        description:
+          "Why a unit's history is unavailable: more updates follow its newest checkpoint than its\nreader's `checkpoints.fold_limit` folds. None is folded and it holds no rows until the next\nbase push writes a checkpoint.",
+        properties: {
+          after_checkpoint: {
+            description:
+              "The updates after the newest checkpoint; with no checkpoint, every update listed.",
+            format: "uint",
+            minimum: 0,
+            type: "integer",
+          },
+          checkpoint: {
+            anyOf: [{ $ref: "#/$defs/CheckpointCommit" }, { type: "null" }],
+            description:
+              "The newest checkpoint's newest commit, by its hash and time; `null` with none.",
+          },
+          fold_limit: {
+            description: "The reader's `checkpoints.fold_limit`.",
+            format: "uint",
+            minimum: 0,
+            type: "integer",
+          },
+        },
+        required: ["after_checkpoint", "fold_limit"],
+        type: "object",
       },
       Regression: {
         additionalProperties: false,

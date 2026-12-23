@@ -126,14 +126,14 @@ pub fn updates_after(
 pub(super) fn chosen_updates<'e>(
     base_ref: &str,
     after: Option<&str>,
-    entries: &'e [ListedEntry],
+    entries: impl IntoIterator<Item = &'e ListedEntry>,
     commits: &[Commit],
 ) -> Vec<&'e ListedEntry> {
     let start = after
         .and_then(|sha| commits.iter().position(|commit| commit.sha == sha))
         .map_or(0, |at| at + 1);
     let mut newest: HashMap<&str, &ListedEntry> = HashMap::new();
-    for entry in entries.iter().filter(|entry| entry.branch == base_ref) {
+    for entry in entries.into_iter().filter(|entry| entry.branch == base_ref) {
         let kept = newest.entry(entry.head_sha.as_str()).or_insert(entry);
         if (entry.created_at, &entry.key) > (kept.created_at, &kept.key) {
             *kept = entry;
@@ -296,4 +296,65 @@ impl ListingIncomplete {
     pub fn new(checkpoint: Option<Commit>) -> Self {
         Self { checkpoint }
     }
+}
+/// Why a unit's history is unavailable, as a reader of the cache found it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Unavailable {
+    /// More updates than the fold limit follow the newest checkpoint.
+    PastFoldLimit(PastFoldLimit),
+    /// The listing of base pushes is incomplete.
+    ListingIncomplete(ListingIncomplete),
+}
+
+impl Unavailable {
+    /// One line saying why `unit`'s history is unavailable, as text prints it.
+    pub(crate) fn line(&self, unit: &str) -> String {
+        match self {
+            Self::PastFoldLimit(past) => past.line(unit),
+            Self::ListingIncomplete(incomplete) => incomplete.line(unit),
+        }
+    }
+}
+
+impl PastFoldLimit {
+    /// One line saying `unit`'s history is unavailable, how many base commits follow its
+    /// newest checkpoint, and that the next base push writes one.
+    #[must_use]
+    pub fn line(&self, unit: &str) -> String {
+        let commits = if self.after_checkpoint == 1 {
+            "1 base commit follows".to_owned()
+        } else {
+            format!("{} base commits follow", self.after_checkpoint)
+        };
+        format!(
+            "{unit}: history unavailable: {commits} {}, more than the {} a reader folds; the next base push writes a checkpoint",
+            since(self.checkpoint.as_ref()),
+            self.fold_limit
+        )
+    }
+}
+
+impl ListingIncomplete {
+    /// One line saying `unit`'s history is unavailable because its listing of base pushes is
+    /// incomplete.
+    #[must_use]
+    pub fn line(&self, unit: &str) -> String {
+        format!(
+            "{unit}: history unavailable: its listing of base pushes after {} is incomplete",
+            since(self.checkpoint.as_ref())
+        )
+    }
+}
+
+/// The checkpoint a line names: by its commit, or that there is none.
+fn since(checkpoint: Option<&Commit>) -> String {
+    checkpoint.map_or_else(
+        || "no checkpoint".to_owned(),
+        |commit| format!("its newest checkpoint, {}", short(&commit.sha)),
+    )
+}
+
+/// A commit's hash as text names it: its first 12 digits.
+fn short(sha: &str) -> &str {
+    sha.get(..12).unwrap_or(sha)
 }

@@ -549,6 +549,7 @@ fn held_of(header: HeadDoc, base_ref: &str, built_from: &[String]) -> Option<(He
         pack: header.pack.as_ref().map(HistoryPack::shell),
         carried_only: Vec::new(),
         records: None,
+        unavailable: None,
     };
     Some((
         held,

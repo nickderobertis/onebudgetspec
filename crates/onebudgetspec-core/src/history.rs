@@ -148,6 +148,7 @@ mod store;
 pub use carried::EarlierLeftOut;
 pub use change::{ChangeQuery, ChangeState, HistoryChange, RemovedBudget, change};
 pub(crate) use change::{Judgement, judge_change};
+pub(crate) use checkpoint::Unavailable;
 pub use checkpoint::{
     Folded, HistoryUpdate, ListingIncomplete, PastFoldLimit, UPDATE_FILE, UPDATE_SCHEMA_VERSION,
     Update, fold, updates_after,
@@ -157,8 +158,8 @@ pub use derived::{Held, HeldBudget, Measurement, NewestRun};
 pub(crate) use derived::{derived_from_view, derived_in_layout_before, derived_view};
 pub use documents::{
     BudgetLeftOut, BudgetLimit, BudgetPoint, BudgetStep, BudgetStretch, ExportedChange,
-    HistoryBudget, HistoryIndex, HistoryList, HistoryShifts, HistoryTree, IndexChange,
-    IndexRemoved, IndexRow, ListedUnit, Shift, ShiftsUnit, TreeChild, TreeKind,
+    HistoryBudget, HistoryIndex, HistoryList, HistoryShifts, HistoryTree, HistoryUnavailable,
+    IndexChange, IndexRemoved, IndexRow, ListedUnit, Shift, ShiftsUnit, TreeChild, TreeKind,
 };
 pub use folder::{
     LOAD_FROM_ENV, LOAD_POLL, LoadLimit, QUIET_WAIT_DEFAULT, Quiet, folder_run, one_minute_load,

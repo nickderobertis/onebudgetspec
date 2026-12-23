@@ -13,8 +13,8 @@ use chrono::{DateTime, Utc};
 use onebudgetspec_core::Direction;
 use onebudgetspec_core::history::{
     BudgetRow, BudgetState, Change, Commit, HistoryBudget, HistoryChange, HistoryIndex,
-    HistoryList, HistoryShifts, HistoryTree, Regression, RegressionState, Suspects, Totals,
-    TreeKind, Window,
+    HistoryList, HistoryShifts, HistoryTree, ListingIncomplete, PastFoldLimit, Regression,
+    RegressionState, Suspects, Totals, TreeKind, Window,
 };
 use onebudgetspec_core::text::{amount, figure, limit, one_line};
 
@@ -322,6 +322,14 @@ pub fn list(answer: &HistoryList) -> String {
         window(&answer.window)
     );
     for unit in &answer.units {
+        if let Some(line) = unavailable(
+            &unit.unit,
+            unit.past_fold_limit.as_ref(),
+            unit.listing_incomplete.as_ref(),
+        ) {
+            let _ = writeln!(text, "  {line}");
+            continue;
+        }
         let _ = write!(
             text,
             "  {}: {}; {} base runs held{}",
@@ -352,6 +360,16 @@ pub fn list(answer: &HistoryList) -> String {
     text
 }
 
+/// The one line saying a repository's history is unavailable, where it is.
+fn unavailable(
+    unit: &str,
+    past: Option<&PastFoldLimit>,
+    incomplete: Option<&ListingIncomplete>,
+) -> Option<String> {
+    past.map(|past| past.line(unit))
+        .or_else(|| incomplete.map(|incomplete| incomplete.line(unit)))
+}
+
 fn notes(text: &mut String, notes: &[String]) {
     if !notes.is_empty() {
         text.push_str("\nnotes:\n");
@@ -374,6 +392,13 @@ pub fn tree(answer: &HistoryTree) -> String {
         counts(&answer.totals),
         window(&answer.window)
     );
+    if let Some(line) = unavailable(
+        &answer.unit,
+        answer.past_fold_limit.as_ref(),
+        answer.listing_incomplete.as_ref(),
+    ) {
+        let _ = writeln!(text, "  {line}");
+    }
     for child in &answer.children {
         let name = match child.kind {
             TreeKind::Folder => format!("{}/", child.name),
@@ -509,6 +534,15 @@ pub fn shifts(answer: &HistoryShifts) -> String {
         answer.shifts.len(),
         window(&answer.window)
     );
+    for unit in &answer.units {
+        if let Some(line) = unavailable(
+            &unit.unit,
+            unit.past_fold_limit.as_ref(),
+            unit.listing_incomplete.as_ref(),
+        ) {
+            let _ = writeln!(text, "  {line}");
+        }
+    }
     for shift in &answer.shifts {
         let _ = write!(
             text,
@@ -585,6 +619,15 @@ pub fn exported(index: &HistoryIndex, out: &Path) -> String {
         index.exported_changes.len(),
         time(index.observed_at)
     );
+    for unit in &index.units {
+        if let Some(line) = unavailable(
+            &unit.unit,
+            unit.past_fold_limit.as_ref(),
+            unit.listing_incomplete.as_ref(),
+        ) {
+            let _ = writeln!(text, "  {line}");
+        }
+    }
     notes(&mut text, &index.notes);
     text
 }

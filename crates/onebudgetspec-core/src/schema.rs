@@ -45,6 +45,7 @@ pub fn schema_bundle() -> Value {
             "history-budget": schema_for!(crate::history::HistoryBudget),
             "history-shifts": schema_for!(crate::history::HistoryShifts),
             "history-index": schema_for!(crate::history::HistoryIndex),
+            "history-unavailable": schema_for!(crate::history::HistoryUnavailable),
         },
     })
 }

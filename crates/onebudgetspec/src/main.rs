@@ -124,7 +124,7 @@ fn run(
             let unit = args.unit.as_deref().unwrap_or_default();
             let store = history_store(configuration)?;
             let reader = history::Reader::new(&store, sources, configuration.history());
-            settled(
+            let answer =
                 answered(history::query::unit_configuration(&reader, unit)).map(
                     |shown| match output {
                         Output::Json => render::json(stdout, &shown),
@@ -132,8 +132,8 @@ fn run(
                             write!(stdout, "{}", shown.render_text())
                         }
                     },
-                ),
-            )
+                );
+            settled(stdout, output == Output::Json, answer)
         }
         Command::Config(ConfigCommand::Show(_)) => {
             let written = match output {
@@ -464,6 +464,7 @@ fn answered<T>(answer: Result<T, history::QueryError>) -> Result<T, Unanswered> 
             message: error.to_string(),
             next: "correct the setting it names".into(),
         }),
+        history::QueryError::Unavailable(unavailable) => Unanswered::Unavailable(unavailable),
         other => Unanswered::Refused(Error::Invocation {
             message: other.to_string(),
             next: "ask about what `onebudgetspec history list` names".into(),
@@ -471,10 +472,13 @@ fn answered<T>(answer: Result<T, history::QueryError>) -> Result<T, Unanswered> 
     })
 }
 
-/// Why a history question has no answer: refused with 2, or failed with 3.
+/// Why a history question has no answer: refused with 2, or failed with 3; refused with 2 too
+/// for a budget whose repository's history is unavailable, which `--json` also prints as the
+/// `history-unavailable` document.
 enum Unanswered {
     Refused(Error),
     Failed(String),
+    Unavailable(Box<history::HistoryUnavailable>),
 }
 
 impl From<Error> for Unanswered {
@@ -485,13 +489,28 @@ impl From<Error> for Unanswered {
 
 /// The exit status of a history question: what `written` delivered, 3 with the reason on
 /// stderr when it failed, or the refusal.
-fn settled(answer: Result<std::io::Result<()>, Unanswered>) -> Result<i32, Error> {
+fn settled(
+    stdout: &mut impl Write,
+    json: bool,
+    answer: Result<std::io::Result<()>, Unanswered>,
+) -> Result<i32, Error> {
     match answer {
         Ok(written) => Ok(delivered(written, exit::WITHIN)),
         Err(Unanswered::Refused(error)) => Err(error),
         Err(Unanswered::Failed(reason)) => {
             eprintln!("onebudgetspec: {reason}");
             Ok(exit::ERROR)
+        }
+        Err(Unanswered::Unavailable(unavailable)) => {
+            eprintln!(
+                "onebudgetspec: {}\nnext: ask again after the next base push writes a checkpoint, or raise checkpoints.fold_limit",
+                unavailable.reason
+            );
+            if json {
+                Ok(delivered(render::json(stdout, &unavailable), exit::INVALID))
+            } else {
+                Ok(exit::INVALID)
+            }
         }
     }
 }
@@ -528,7 +547,9 @@ fn run_history(
 ) -> Result<i32, Error> {
     let store = history_store(configuration)?;
     let reader = history::Reader::new(&store, sources, configuration.history());
-    settled(ask(stdout, question, output == Output::Json, &reader))
+    let json = output == Output::Json;
+    let answer = ask(stdout, question, json, &reader);
+    settled(stdout, json, answer)
 }
 
 fn ask(

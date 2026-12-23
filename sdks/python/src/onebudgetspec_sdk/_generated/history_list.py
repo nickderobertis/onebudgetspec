@@ -34,6 +34,64 @@ What kind of change.
 """
 
 
+class CheckpointCommit(BaseModel):
+    """
+    A checkpoint as a history document names it: its newest commit's hash and time.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    committed_at: AwareDatetime
+    """
+    When that commit was committed.
+    """
+    sha: str
+    """
+    The checkpoint's newest commit.
+    """
+
+
+class ListingIncomplete(BaseModel):
+    """
+    Why a unit's history is unavailable: the provider's listing of its base pushes stopped
+    before it reached every one after the checkpoint, so updates may be missing. None is
+    folded until a listing is complete.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    checkpoint: CheckpointCommit | None = None
+    """
+    The newest checkpoint's newest commit, by its hash and time; `null` with none.
+    """
+
+
+class PastFoldLimit(BaseModel):
+    """
+    Why a unit's history is unavailable: more updates follow its newest checkpoint than its
+    reader's `checkpoints.fold_limit` folds. None is folded and it holds no rows until the next
+    base push writes a checkpoint.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    after_checkpoint: int = Field(..., ge=0)
+    """
+    The updates after the newest checkpoint; with no checkpoint, every update listed.
+    """
+    checkpoint: CheckpointCommit | None = None
+    """
+    The newest checkpoint's newest commit, by its hash and time; `null` with none.
+    """
+    fold_limit: int = Field(..., ge=0)
+    """
+    The reader's `checkpoints.fold_limit`.
+    """
+
+
 class SampleRange(BaseModel):
     """
     The smallest and largest of a measurement's samples, and how many it took.
@@ -363,6 +421,16 @@ class ListedUnit(BaseModel):
     limited: bool
     """
     Whether only its newest 20-commit file could be read.
+    """
+    listing_incomplete: ListingIncomplete | None = None
+    """
+    Set where its history is unavailable because the listing of its base pushes stopped
+    short: it then holds no rows.
+    """
+    past_fold_limit: PastFoldLimit | None = None
+    """
+    Set where its history is unavailable because more base pushes follow its newest
+    checkpoint than a reader folds: it then holds no rows.
     """
     refreshed_at: AwareDatetime | None = None
     """

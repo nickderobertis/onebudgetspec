@@ -1,7 +1,7 @@
 //! Two programs at once fetch each thing once between them. Two real processes, started
 //! together on an empty cache, then after one new base entry arrives, then when nothing is
 //! new, both end holding the full and correct history while the provider receives one
-//! listing and one download for each entry between them; in each round the provider holds
+//! listing of each artifact a look and one download for each entry between them; in each round the provider holds
 //! its first answer until the other process says it is waiting. That holds with the host
 //! directory and with the README's cache program, for two runs of the binary and for the
 //! binary beside a program built on the Rust SDK. A holder renews its claim past its first
@@ -204,10 +204,11 @@ fn two_at_once(kind: CacheKind, programs: [Program; 2]) {
     }
     let setup = Setup::new(&host, kind, "");
 
+    // Each look lists the compact histories and the results once between them.
     together(&host, &setup, programs, "entries", "release-empty");
     assert_eq!(
         (host.count("entries"), host.count("entry")),
-        (1, 1),
+        (2, 1),
         "{:#?}",
         host.requests()
     );
@@ -217,7 +218,7 @@ fn two_at_once(kind: CacheKind, programs: [Program; 2]) {
     together(&host, &setup, programs, "entries", "release-new");
     assert_eq!(
         (host.count("entries"), host.count("entry")),
-        (2, 2),
+        (4, 2),
         "{:#?}",
         host.requests()
     );
@@ -226,7 +227,7 @@ fn two_at_once(kind: CacheKind, programs: [Program; 2]) {
     together(&host, &setup, programs, "entries", "release-quiet");
     assert_eq!(
         (host.count("entries"), host.count("entry")),
-        (3, 2),
+        (6, 2),
         "{:#?}",
         host.requests()
     );
@@ -330,15 +331,16 @@ fn renewal(kind: CacheKind) {
     }
     let setup = Setup::new(&host, kind, "");
     renewed_past_fifteen_seconds(&host, &setup, "entries", "release-listing");
-    assert_eq!((host.count("entries"), host.count("entry")), (1, 1));
-    // Then a download is held, with a fresh cache: the first lists and downloads, and the
-    // second, starting after that listing, lists again and waits for the download.
+    assert_eq!((host.count("entries"), host.count("entry")), (2, 1));
+    // Then a download is held, with a fresh cache: the first lists both artifacts and
+    // downloads, and the second, starting after those listings, lists both again and waits
+    // for the download.
     let fresh = Setup::new(&host, kind, "");
     let listed = host.count("entries");
     renewed_past_fifteen_seconds(&host, &fresh, "entry", "release-download");
     assert_eq!(
         (host.count("entries"), host.count("entry")),
-        (listed + 2, 2)
+        (listed + 4, 2)
     );
     holds_everything(&host, &setup, &history, 19);
     holds_everything(&host, &fresh, &history, 19);
@@ -374,8 +376,9 @@ fn killed_holder(kind: CacheKind, op: &str) {
     // The killed one's request was interrupted; the provider still holds it, and is let go.
     host.release("release-orphan");
     let after = (host.count("entries"), host.count("entry"));
+    // Listing again, the one waiting lists the results after it, as every look does.
     let expected = if op == "entries" {
-        (before.0 + 1, before.1 + 1)
+        (before.0 + 2, before.1 + 1)
     } else {
         (before.0, before.1 + 1)
     };
@@ -425,7 +428,7 @@ fn a_holder_whose_request_fails_leaves_the_one_waiting_to_ask_for_itself() {
     assert_eq!(status.code(), Some(3), "{stderr}");
     assert!(stderr.contains("the host refused entries"), "{stderr}");
     succeeded(second.finish());
-    assert_eq!((host.count("entries"), host.count("entry")), (2, 1));
+    assert_eq!((host.count("entries"), host.count("entry")), (3, 1));
     holds_everything(&host, &setup, &history, 9);
 }
 
