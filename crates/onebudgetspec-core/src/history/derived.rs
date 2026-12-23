@@ -61,6 +61,7 @@ pub struct Held {
     /// whole into `budgets`, which is then empty.
     records: Option<file::Lazy>,
     /// Why its history is unavailable, when it is: it then holds nothing.
+    // llmlint: ignore[invalid_states_unrepresentable] `base`, `budgets` and `newest` stay the public fields earlier releases read; the cause is private, set only by `Held::unavailable` over an empty base and no runs, and every question asks `why_unavailable` before it reads a budget, so a caller filling an unavailable `Held` changes no answer.
     unavailable: Option<Unavailable>,
 }
 
@@ -274,7 +275,6 @@ impl Held {
         held
     }
 
-    /// Why its history is unavailable, when it is.
     pub(crate) fn why_unavailable(&self) -> Option<&Unavailable> {
         self.unavailable.as_ref()
     }

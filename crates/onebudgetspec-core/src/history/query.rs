@@ -748,7 +748,6 @@ fn listed_unit(summary: &Summary, totals: Totals) -> ListedUnit {
     }
 }
 
-/// What `why` says of a history past its fold limit, as a document carries it.
 fn past_fold_limit(why: Option<&Unavailable>) -> Option<PastFoldLimit> {
     match why {
         Some(Unavailable::PastFoldLimit(past)) => Some(past.clone()),
@@ -756,7 +755,6 @@ fn past_fold_limit(why: Option<&Unavailable>) -> Option<PastFoldLimit> {
     }
 }
 
-/// What `why` says of a history whose listing stopped short, as a document carries it.
 fn listing_incomplete(why: Option<&Unavailable>) -> Option<ListingIncomplete> {
     match why {
         Some(Unavailable::ListingIncomplete(incomplete)) => Some(incomplete.clone()),

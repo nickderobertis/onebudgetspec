@@ -242,6 +242,7 @@ fn deserialize_checkpoint<'de, D: Deserializer<'de>>(
         .map(|wire| Commit::new(wire.sha, "", "", wire.committed_at)))
 }
 
+// llmlint: ignore-block[invalid_states_unrepresentable] `{after_checkpoint, fold_limit, checkpoint}` and `{checkpoint}` are the `past_fold_limit` and `listing_incomplete` shapes the checkpoint contract fixes, public fields and constructor alike, for the plugin, which reports them with its own counts, and every history document carries them as written; this library builds a `PastFoldLimit` only where the store's `following` finds more updates than the resolved `checkpoints.fold_limit`, which `CheckpointSetup` keeps at least 1.
 /// Why a unit's history is unavailable: more updates follow its newest checkpoint than its
 /// reader's `checkpoints.fold_limit` folds. None is folded and it holds no rows until the next
 /// base push writes a checkpoint.
@@ -289,6 +290,7 @@ pub struct ListingIncomplete {
     #[schemars(with = "Option<CheckpointWire>")]
     pub checkpoint: Option<Commit>,
 }
+// llmlint: ignore-end[invalid_states_unrepresentable]
 
 impl ListingIncomplete {
     /// A listing that stopped short after `checkpoint`.

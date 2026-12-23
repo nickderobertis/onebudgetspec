@@ -342,6 +342,7 @@ impl Analysis {
     }
 }
 
+// llmlint: ignore-block[invalid_states_unrepresentable] `{every, fold_limit}`, each `{value, layer, name?}`, is the `config-show` wire shape both SDKs generate their models from, and `Configuration` exposes each key as a `CountSetting` as every other section does; `resolve` and the deserializer below refuse a 0 and a `fold_limit` below `every`, naming key and layer, and what readers act on is `values()`, a `CheckpointSetup` that cannot hold either.
 /// The `checkpoints` section, resolved: how a base branch's history is written and read as
 /// checkpoints and the updates after them. Read back only with each value at least 1 and
 /// `fold_limit` not below `every`.
@@ -360,6 +361,7 @@ pub struct Checkpoints {
     /// below `every`.
     pub fold_limit: CountSetting,
 }
+// llmlint: ignore-end[invalid_states_unrepresentable]
 
 /// A resolved `checkpoints` section as written, before its values are held to their ranges.
 #[derive(Deserialize)]
@@ -412,17 +414,13 @@ impl Default for Checkpoints {
 }
 
 impl Checkpoints {
-    /// The values alone.
+    /// The values alone; the defaults where a caller changed them out of their ranges.
     #[must_use]
     pub fn values(&self) -> CheckpointSetup {
-        let mut setup = CheckpointSetup::default();
-        if let Some(every) = NonZeroU32::new(self.every.value) {
-            setup.every = every;
-        }
-        if let Some(fold_limit) = NonZeroU32::new(self.fold_limit.value) {
-            setup.fold_limit = fold_limit;
-        }
-        setup
+        NonZeroU32::new(self.every.value)
+            .zip(NonZeroU32::new(self.fold_limit.value))
+            .and_then(|(every, fold_limit)| CheckpointSetup::new(every, fold_limit))
+            .unwrap_or_default()
     }
 
     fn get(&self, key: CheckpointKey) -> &CountSetting {
@@ -814,7 +812,6 @@ const SECTION: &str = "analysis";
 /// The section of how history is written and read as checkpoints.
 const CHECKPOINTS: &str = "checkpoints";
 
-/// A key of the `checkpoints` section.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum CheckpointKey {
     Every,

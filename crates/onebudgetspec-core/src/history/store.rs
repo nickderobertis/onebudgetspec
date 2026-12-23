@@ -177,7 +177,7 @@ impl Store {
             }
         };
         store.working_directory = working_directory.into();
-        Ok(store.with_fold_limit(setup.checkpoints.fold_limit))
+        Ok(store.with_fold_limit(setup.checkpoints.fold_limit()))
     }
 
     /// This store, saying `notice` in place of a line on standard error when it waits.
@@ -2279,7 +2279,6 @@ impl Reader<'_> {
     }
 }
 
-/// Each of `updates` by its key and head.
 fn keyed(updates: &[&ListedEntry]) -> Vec<(String, String)> {
     updates
         .iter()

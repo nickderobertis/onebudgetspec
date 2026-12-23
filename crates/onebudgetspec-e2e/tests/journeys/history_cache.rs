@@ -1408,9 +1408,6 @@ fn pull_result(
     run
 }
 
-// Checkpoints: a base branch's history saved as a compact history now and then, and each
-// base push's own results between.
-
 /// The window every document of these journeys is asked over, which holds every commit.
 const ALL_TIME: [&str; 4] = [
     "--since",

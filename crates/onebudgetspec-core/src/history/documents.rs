@@ -503,6 +503,7 @@ impl IndexChange {
 }
 // llmlint: ignore-end[invalid_states_unrepresentable]
 
+// llmlint: ignore-block[invalid_states_unrepresentable] `{schema_version, unit, reason, past_fold_limit?, listing_incomplete?}` is the `history-unavailable` wire shape both SDKs generate their models from, its causes the same optional markers every other history document carries; `budget_of` builds it in one place from `Unavailable`, an enum holding exactly one cause, at `SCHEMA_VERSION`, and the history journeys hold each cause's document to its root.
 /// The `history-unavailable` document a question about one budget answers with, and exits 2,
 /// where its repository's history is unavailable: why, by the same marker the other documents
 /// carry.
@@ -525,3 +526,4 @@ pub struct HistoryUnavailable {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub listing_incomplete: Option<ListingIncomplete>,
 }
+// llmlint: ignore-end[invalid_states_unrepresentable]

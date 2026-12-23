@@ -25,14 +25,34 @@ pub const DEFAULT_CHECKPOINT_EVERY: u32 = 10;
 pub const DEFAULT_FOLD_LIMIT: u32 = 20;
 
 /// How a base branch's history is saved and read as checkpoints and the updates after them.
-#[non_exhaustive]
+/// Its `fold_limit` is never below its `every`, so a repository writing checkpoints at its
+/// interval never has more updates after its newest checkpoint than its readers fold.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CheckpointSetup {
+    every: NonZeroU32,
+    fold_limit: NonZeroU32,
+}
+
+impl CheckpointSetup {
+    /// A checkpoint every `every` base pushes, read by folding at most `fold_limit` after the
+    /// newest; `None` where `fold_limit` is below `every`.
+    #[must_use]
+    pub fn new(every: NonZeroU32, fold_limit: NonZeroU32) -> Option<Self> {
+        (fold_limit >= every).then_some(Self { every, fold_limit })
+    }
+
     /// How many base pushes apart a checkpoint is written; what the action decides by.
-    pub every: NonZeroU32,
+    #[must_use]
+    pub fn every(&self) -> NonZeroU32 {
+        self.every
+    }
+
     /// The most updates after the newest checkpoint a reader folds; past it the unit's
     /// history is unavailable until the next checkpoint.
-    pub fold_limit: NonZeroU32,
+    #[must_use]
+    pub fn fold_limit(&self) -> NonZeroU32 {
+        self.fold_limit
+    }
 }
 
 impl Default for CheckpointSetup {
