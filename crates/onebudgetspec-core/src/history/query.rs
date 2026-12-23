@@ -1806,7 +1806,8 @@ type Exported = (ExportedChange, HistoryChange);
 /// What the cache holds of each of `units`, and each change `asked` for judged over it.
 /// Judging a change can read a record loading did not, a budget only its result declares,
 /// and find it does not hold together: that repository's file is then rebuilt and every
-/// part read again, so that no answer is worked out from a file found damaged.
+/// part read again, so that no answer is worked out from a file found damaged; one found
+/// damaged again is refused.
 fn loaded_and_judged(
     reader: &Reader<'_>,
     units: &[Unit],
@@ -1828,6 +1829,14 @@ fn loaded_and_judged(
     }
     let loaded = reader.load_all(units)?;
     let changes_written = exported_changes(reader, &loaded, asked)?;
+    // A cache that kept the damaged file over its rebuild leaves a change judged without
+    // what it could not read, which is refused rather than exported short.
+    if let Some(loaded) = loaded.iter().find(|loaded| loaded.held.is_damaged()) {
+        return Err(QueryError::History(HistoryError::new(format!(
+            "{}'s derived history did not hold together, even rebuilt",
+            loaded.unit.repository
+        ))));
+    }
     Ok((loaded, changes_written))
 }
 

@@ -2938,9 +2938,9 @@ fn a_question_of_one_repository_over_a_record_found_damaged_answers_and_rebuilds
     }
 }
 
-/// A cache that holds what it is given but for repository alpha's derived file, which it
+/// A cache that holds what it is given but for the value under its key, a derived file it
 /// keeps as it was: a rebuilt file is never read back.
-struct Forgetful(Memory);
+struct Forgetful(Memory, String);
 
 impl Cache for Forgetful {
     fn get(&self, key: &str) -> Result<Option<Vec<u8>>, CacheError> {
@@ -2948,7 +2948,7 @@ impl Cache for Forgetful {
     }
 
     fn put(&self, key: &str, value: &[u8]) -> Result<(), CacheError> {
-        if key == ALPHA_DERIVED {
+        if key == self.1 {
             return Ok(());
         }
         self.0.put(key, value)
@@ -2978,7 +2978,7 @@ fn a_list_over_a_derived_file_that_stays_damaged_is_refused() {
         .unwrap()
         .insert(ALPHA_DERIVED.into(), last_record_damaged(&written));
 
-    let store = serving_each(&histories, Forgetful(memory.clone()));
+    let store = serving_each(&histories, Forgetful(memory.clone(), ALPHA_DERIVED.into()));
     let reader = Reader::new(&store, &sources, &setup);
     match history::list(&reader, &list_of(span, 50)) {
         Err(QueryError::History(error)) => assert!(
@@ -3383,14 +3383,12 @@ fn carried_damages() -> [(ViewDamage, bool); 3] {
     ]
 }
 
-/// Over a history whose compact file carries older steps, a derived file whose carried
-/// history does not hold together is found so as each question reads it: a budget's record
-/// carrying another budget's history, or one naming steps its file does not hold, and a
-/// budget whose readings no run kept, its carried history alone, damaged where only a
-/// change's result declaring it reads it. Each question, `change` and `export` among them,
-/// answers as over the file whole, and leaves it rebuilt.
-#[test]
-fn a_carried_history_found_damaged_is_answered_around_and_its_file_rebuilt() {
+/// A history of three budgets that shifted early and late, whose compact file carries each
+/// one's older steps, and a change's result at a head of its own.
+fn carried_history() -> (
+    onebudgetspec_core::testing::Generated,
+    onebudgetspec_core::measured::MeasuredRun,
+) {
     let mut scenario = Scenario::new(61, 230);
     scenario.budgets = ["a-shifted", "b-shifted", "c-shifted"]
         .into_iter()
@@ -3407,6 +3405,18 @@ fn a_carried_history_found_damaged_is_answered_around_and_its_file_rebuilt() {
     let mut pull = generated.runs.last().unwrap().clone();
     pull.run.head_sha = "c".repeat(40);
     pull.run.run_id = "pull-run".into();
+    (generated, pull)
+}
+
+/// Over a history whose compact file carries older steps, a derived file whose carried
+/// history does not hold together is found so as each question reads it: a budget's record
+/// carrying another budget's history, or one naming steps its file does not hold, and a
+/// budget whose readings no run kept, its carried history alone, damaged where only a
+/// change's result declaring it reads it. Each question, `change` and `export` among them,
+/// answers as over the file whole, and leaves it rebuilt.
+#[test]
+fn a_carried_history_found_damaged_is_answered_around_and_its_file_rebuilt() {
+    let (generated, pull) = carried_history();
     let memory = Memory::default();
     let store = generated
         .store_in(std::slice::from_ref(&pull), memory.clone())
@@ -3476,4 +3486,76 @@ fn a_carried_history_found_damaged_is_answered_around_and_its_file_rebuilt() {
             );
         }
     }
+}
+
+/// Over a cache that keeps a derived file damaged in a budget held by its carried history
+/// alone however often it is rebuilt, an export telling a change whose result declares that
+/// budget is refused, saying so, and writes no file, rather than telling the change without
+/// it; the change asked alone answers as over the file whole, from the history rebuilt.
+#[test]
+fn an_export_over_a_carried_history_that_stays_damaged_is_refused() {
+    use onebudgetspec_core::history::{
+        ChangeQuery, ChangeRowsQuery, ExportChange, ExportQuery, QueryError, Reader,
+    };
+    let (generated, pull) = carried_history();
+    let memory = Memory::default();
+    let filling = generated
+        .store_in(std::slice::from_ref(&pull), memory.clone())
+        .unwrap();
+    let sources = Sources::new(env!("CARGO_MANIFEST_DIR"));
+    let setup = HistorySetup::default();
+    let unit = generated.unit();
+    let derived = format!("v1/derived/{}/{}", unit.repository, unit.base_ref);
+    let asked = ChangeRowsQuery::new(
+        &unit.repository,
+        ChangeQuery::new("change-0").head(pull.run.head_sha.clone()),
+    );
+    let whole = history::query::change(&Reader::new(&filling, &sources, &setup), &asked).unwrap();
+    assert!(
+        format!("{whole:?}").contains("c-shifted"),
+        "the change tells the budget its carried history holds"
+    );
+    let written = memory.value(&derived).expect("a derived file");
+    let mut view = onebudgetspec_core::testing::derived_view(&written).unwrap();
+    let ((damage, change), _) = carried_damages()
+        .into_iter()
+        .find(|(_, base_reads_it)| !base_reads_it)
+        .unwrap();
+    change(&mut view);
+    let damaged = onebudgetspec_core::testing::derived_from_view(&view).unwrap();
+    memory.0.lock().unwrap().insert(derived.clone(), damaged);
+
+    let store = generated
+        .store_in(
+            std::slice::from_ref(&pull),
+            Forgetful(memory.clone(), derived.clone()),
+        )
+        .unwrap();
+    let reader = Reader::new(&store, &sources, &setup);
+    let out = tempfile::tempdir().unwrap();
+    let mut export = ExportQuery::new(out.path());
+    export.units = vec![unit.repository.clone()];
+    export.changes = vec![ExportChange::new(
+        &unit.repository,
+        "change-0",
+        Some(pull.run.head_sha.clone()),
+    )];
+    match history::export(&reader, &export) {
+        Err(QueryError::History(error)) => assert!(
+            error.reason.contains("did not hold together, even rebuilt"),
+            "{damage}: {}",
+            error.reason
+        ),
+        other => panic!("{damage}: refused, not {other:?}"),
+    }
+    assert_eq!(
+        fs::read_dir(out.path()).unwrap().count(),
+        0,
+        "{damage}: nothing written"
+    );
+    assert_eq!(
+        history::query::change(&reader, &asked).unwrap(),
+        whole,
+        "{damage}: the change alone"
+    );
 }
