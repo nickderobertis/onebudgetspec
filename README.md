@@ -453,6 +453,8 @@ analysis.confidence = 0.997 (default)
 analysis.min_measurements = 8 (flag: analysis.min_measurements)
 analysis.min_measurements_after = 3 (default)
 analysis.noise_floor_percent = 1 (default)
+checkpoints.every = 10 (default)
+checkpoints.fold_limit = 20 (default)
 repositories = [] (default)
 provider = ["onebudgetspec-provider"] (default)
 cache = {"from":"host"} (default)
@@ -468,6 +470,16 @@ apply to every budget of the repository; no budget overrides them.
 | `min_measurements` | 5 | distinct measurements before a budget has a baseline; at least 2 | yes, by where a step is found |
 | `min_measurements_after` | 3 | distinct measurements on the new side of a shift; at least 2 | yes, by where a step is found |
 | `noise_floor_percent` | 1 | least noise, as a percentage of the mean; above 0 | yes, it divides the change of a budget at the floor |
+
+The `checkpoints` section says how a base branch's history is saved and read as a
+checkpoint, the compact history saved now and then, and the base pushes saved after it (see
+[Checkpoints](#checkpoints)). A `fold_limit` below `every` is refused, naming both keys and
+what set them.
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `every` | 10 | how many base pushes apart a checkpoint is written; at least 1; the action reads it |
+| `fold_limit` | 20 | the most base pushes after the newest checkpoint a reader folds; at least 1 and never below `every` |
 
 ## History
 

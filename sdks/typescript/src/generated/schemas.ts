@@ -2,7 +2,7 @@
 // Do not edit: re-run the generator. The client validates every report against these.
 
 /** The version of the schema bundle these types were generated from. */
-export const SCHEMA_BUNDLE_VERSION = 11;
+export const SCHEMA_BUNDLE_VERSION = 12;
 
 /** Every root the schema bundle carries, which the client requires of one. */
 export const BUNDLE_ROOTS: readonly string[] = [
@@ -3728,6 +3728,45 @@ export const reportSchemas = {
         required: ["value", "layer"],
         type: "object",
       },
+      Checkpoints: {
+        additionalProperties: false,
+        dependentSchemas: {
+          every: {
+            properties: {
+              every: {
+                properties: { value: { maximum: 4294967295, minimum: 1, type: "integer" } },
+                type: "object",
+              },
+            },
+            type: "object",
+          },
+          fold_limit: {
+            properties: {
+              fold_limit: {
+                properties: { value: { maximum: 4294967295, minimum: 1, type: "integer" } },
+                type: "object",
+              },
+            },
+            type: "object",
+          },
+        },
+        description:
+          "The `checkpoints` section, resolved: how a base branch's history is written and read as\ncheckpoints and the updates after them. Read back only with each value at least 1 and\n`fold_limit` not below `every`.",
+        properties: {
+          every: {
+            $ref: "#/$defs/CountSetting",
+            description:
+              "How many base pushes apart a checkpoint is written; at least 1. Only the action\nreads it.",
+          },
+          fold_limit: {
+            $ref: "#/$defs/CountSetting",
+            description:
+              "The most updates after the newest checkpoint a reader folds; at least 1, and never\nbelow `every`.",
+          },
+        },
+        required: ["every", "fold_limit"],
+        type: "object",
+      },
       Command: {
         description: "A program and its arguments: a list whose first item names the program.",
         items: { type: "string" },
@@ -3995,6 +4034,14 @@ export const reportSchemas = {
         $ref: "#/$defs/CacheSetting",
         default: { layer: "default", value: { from: "host" } },
         description: "The cache every program of a host shares.",
+      },
+      checkpoints: {
+        $ref: "#/$defs/Checkpoints",
+        default: {
+          every: { layer: "default", value: 10 },
+          fold_limit: { layer: "default", value: 20 },
+        },
+        description: "How a base branch's history is written and read as checkpoints.",
       },
       provider: {
         $ref: "#/$defs/CommandSetting",

@@ -168,8 +168,8 @@ pub use query::{
     QueryError, Reader, ShiftsQuery, Sort, TreeQuery, budget, export, list, shifts, tree,
 };
 pub use setup::{
-    CacheChoice, DEFAULT_BASE_REF, DEFAULT_HISTORY_ARTIFACT, DEFAULT_RESULTS_ARTIFACT,
-    HistorySetup, Measurements, Unit,
+    CacheChoice, CheckpointSetup, DEFAULT_BASE_REF, DEFAULT_CHECKPOINT_EVERY, DEFAULT_FOLD_LIMIT,
+    DEFAULT_HISTORY_ARTIFACT, DEFAULT_RESULTS_ARTIFACT, HistorySetup, Measurements, Unit,
 };
 pub use store::{
     HistoryError, KEY_LAYOUT, RENEW_EVERY, ROLLING_FILE, RUN_FILE, Refreshed, Store, change_result,

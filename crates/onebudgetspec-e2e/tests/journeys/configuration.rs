@@ -141,6 +141,22 @@ impl Layers {
         );
         shown["analysis"].clone()
     }
+
+    /// [`Layers::show`]'s `checkpoints` section, the binary and the library agreeing on it.
+    fn checkpoints(
+        &self,
+        sets: &[String],
+        config_file: Option<&Path>,
+        extra: &[(String, String)],
+    ) -> Value {
+        self.show(sets, config_file, extra);
+        let mut args: Vec<String> = vec!["config".into(), "show".into(), "--json".into()];
+        args.extend(sets.iter().map(|set| format!("--set={set}")));
+        if let Some(file) = config_file {
+            args.push(format!("--config={}", file.display()));
+        }
+        self.run(&args, extra).json()["checkpoints"].clone()
+    }
 }
 
 fn variable(key: &str) -> String {
@@ -403,6 +419,8 @@ fn config_show_text_names_each_key_its_value_and_where_it_came_from() {
          analysis.min_measurements = 6 (user: config.yaml)\n\
          analysis.min_measurements_after = 3 (default)\n\
          analysis.noise_floor_percent = 2 (environment: ONEBUDGETSPEC_ANALYSIS__NOISE_FLOOR_PERCENT)\n\
+         checkpoints.every = 10 (default)\n\
+         checkpoints.fold_limit = 20 (default)\n\
          repositories = [] (default)\n\
          provider = [\"onebudgetspec-provider\"] (default)\n\
          cache = {\"from\":\"host\"} (default)\n"
@@ -454,7 +472,7 @@ fn config_show_names_where_history_comes_from_its_value_and_its_layer() {
     args.extend(sets.iter().map(|set| format!("--set={set}")));
     let run = layers.run(&args, &[]);
     run.expect_status(0);
-    let lines: Vec<&str> = run.stdout.lines().skip(5).collect();
+    let lines: Vec<&str> = run.stdout.lines().skip(7).collect();
     assert_eq!(
         lines,
         [
@@ -898,4 +916,205 @@ fn each_repository_is_judged_by_its_own_saved_settings_wherever_it_is_read() {
     let (_, rows) = swapped.judged(&[]);
     assert_ne!(rows[0].1["state"], "worse", "{}", rows[0].1);
     assert_eq!(rows[1].1["state"], "worse", "{}", rows[1].1);
+}
+
+/// Each `checkpoints` key, and the value each layer states for it, highest layer first, then
+/// its default: every layer keeps `fold_limit` at or above `every`.
+const CHECKPOINT_KEYS: [(&str, [u32; 4], u32); 2] = [
+    ("every", [5, 4, 3, 2], 10),
+    ("fold_limit", [25, 24, 23, 22], 20),
+];
+
+fn checkpoint_variable(key: &str) -> String {
+    format!("ONEBUDGETSPEC_CHECKPOINTS__{}", key.to_uppercase())
+}
+
+/// What `layer` (0..4) states for both `checkpoints` keys, as flags, variables and a file.
+fn checkpoints_stated(layer: usize) -> (Vec<String>, Vec<(String, String)>, String) {
+    let mut sets = Vec::new();
+    let mut variables = Vec::new();
+    let mut text = String::from("checkpoints:\n");
+    for (key, values, _) in CHECKPOINT_KEYS {
+        sets.push(format!("checkpoints.{key}={}", values[0]));
+        variables.push((checkpoint_variable(key), values[1].to_string()));
+        let _ = writeln!(text, "  {key}: {}", values[layer]);
+    }
+    (sets, variables, text)
+}
+
+/// Assert both `checkpoints` keys hold what `layer` (0..4, or 4 for the default) states,
+/// naming it, in the JSON and in the text `config show` prints from the same layers.
+fn assert_checkpoints_from(checkpoints: &Value, text: &str, layer: usize) {
+    for (key, values, default) in CHECKPOINT_KEYS {
+        let setting = &checkpoints[key];
+        let (expected, name) = match layer {
+            0 => (values[0], Some(format!("checkpoints.{key}"))),
+            1 => (values[1], Some(checkpoint_variable(key))),
+            2 => (values[2], Some("onebudgetspec.yaml".to_owned())),
+            3 => (values[3], Some("config.yaml".to_owned())),
+            _ => (default, None),
+        };
+        let layer_name = LAYERS.get(layer).copied().unwrap_or("default");
+        assert_eq!(setting["value"], expected, "{key}: {setting}");
+        assert_eq!(setting["layer"], layer_name, "{key}: {setting}");
+        assert_eq!(
+            setting["name"].as_str(),
+            name.as_deref(),
+            "{key}: {setting}"
+        );
+        let line = match &name {
+            Some(name) => format!("checkpoints.{key} = {expected} ({layer_name}: {name})"),
+            None => format!("checkpoints.{key} = {expected} (default)"),
+        };
+        assert!(
+            text.lines().any(|shown| shown == line),
+            "{line} in:\n{text}"
+        );
+    }
+}
+
+impl Layers {
+    /// `config show`'s text over `sets` and `extra`.
+    fn text(&self, sets: &[String], extra: &[(String, String)]) -> String {
+        let mut args: Vec<String> = vec!["config".into(), "show".into()];
+        args.extend(sets.iter().map(|set| format!("--set={set}")));
+        let run = self.run(&args, extra);
+        run.expect_status(0);
+        run.stdout
+    }
+}
+
+#[test]
+fn each_checkpoints_key_resolves_from_each_layer_and_in_turn_as_the_ones_above_go() {
+    for layer in 0..4 {
+        let layers = Layers::new();
+        let (sets, variables, text) = checkpoints_stated(layer);
+        let (sets, variables) = match layer {
+            0 => (sets, Vec::new()),
+            1 => (Vec::new(), variables),
+            2 => {
+                layers.project(&text);
+                (Vec::new(), Vec::new())
+            }
+            _ => {
+                layers.user(&text);
+                (Vec::new(), Vec::new())
+            }
+        };
+        let shown = layers.checkpoints(&sets, None, &variables);
+        assert_checkpoints_from(&shown, &layers.text(&sets, &variables), layer);
+    }
+    let layers = Layers::new();
+    let (sets, variables, _) = checkpoints_stated(0);
+    let project = layers.project(&checkpoints_stated(2).2);
+    let user = layers.user(&checkpoints_stated(3).2);
+    let at = |sets: &[String], variables: &[(String, String)], layer| {
+        let shown = layers.checkpoints(sets, None, variables);
+        assert_checkpoints_from(&shown, &layers.text(sets, variables), layer);
+    };
+    at(&sets, &variables, 0);
+    at(&[], &variables, 1);
+    at(&[], &[], 2);
+    std::fs::remove_file(project).unwrap();
+    at(&[], &[], 3);
+    std::fs::remove_file(user).unwrap();
+    at(&[], &[], 4);
+}
+
+/// Refuse `problem` for `checkpoints.<key>` at `layer`: exit 2, nothing on stdout, the key,
+/// the layer and each of `words` named.
+fn assert_checkpoint_refused(layer: &str, key: &str, problem: &str, words: &[&str]) {
+    let layers = Layers::new();
+    let mut args: Vec<String> = vec!["config".into(), "show".into()];
+    let mut extra = Vec::new();
+    let path = format!("checkpoints.{key}");
+    match layer {
+        "flag" => args.push(format!("--set={path}={problem}")),
+        "environment" => extra.push((checkpoint_variable(key), problem.to_owned())),
+        "project" => drop(layers.project(&format!("checkpoints:\n  {key}: {problem}\n"))),
+        _ => drop(layers.user(&format!("checkpoints:\n  {key}: {problem}\n"))),
+    }
+    let run = layers.run(&args, &extra);
+    run.expect_status(2);
+    assert!(run.stdout.is_empty(), "{}", run.stdout);
+    assert!(run.stderr.contains(&path), "{layer} {key}: {}", run.stderr);
+    let named = match layer {
+        "flag" => "the flag --set".to_owned(),
+        "environment" => format!("the environment variable {}", checkpoint_variable(key)),
+        "project" => "the project file".to_owned(),
+        _ => "the user file".to_owned(),
+    };
+    assert!(run.stderr.contains(&named), "{layer} {key}: {}", run.stderr);
+    for word in words {
+        assert!(run.stderr.contains(word), "{layer} {key}: {}", run.stderr);
+    }
+}
+
+#[test]
+fn a_zero_negative_or_fractional_checkpoints_count_is_refused_at_every_layer() {
+    for layer in LAYERS {
+        for key in ["every", "fold_limit"] {
+            assert_checkpoint_refused(layer, key, "0", &["under 1"]);
+            assert_checkpoint_refused(layer, key, "-3", &["whole number"]);
+            assert_checkpoint_refused(layer, key, "2.5", &["whole number"]);
+            assert_checkpoint_refused(layer, key, "often", &["whole number"]);
+        }
+        assert_checkpoint_refused(layer, "fold_limits", "4", &["is not a setting"]);
+    }
+}
+
+#[test]
+fn a_fold_limit_below_every_is_refused_naming_both_keys_and_their_layers() {
+    let layers = Layers::new();
+    layers.user("checkpoints:\n  every: 12\n");
+    let run = layers.run(
+        &[
+            "config".into(),
+            "show".into(),
+            "--set=checkpoints.fold_limit=8".into(),
+        ],
+        &[],
+    );
+    run.expect_status(2);
+    assert!(run.stdout.is_empty(), "{}", run.stdout);
+    for named in [
+        "checkpoints.fold_limit",
+        "checkpoints.every",
+        "the flag --set checkpoints.fold_limit",
+        "the user file",
+        "8 is below checkpoints.every, 12",
+    ] {
+        assert!(run.stderr.contains(named), "{named}: {}", run.stderr);
+    }
+    // Under the defaults alone, a fold limit below the default interval names the default.
+    let run = layers.run(
+        &["config".into(), "show".into()],
+        &[(checkpoint_variable("fold_limit"), "3".into())],
+    );
+    run.expect_status(2);
+    for named in [
+        "the environment variable ONEBUDGETSPEC_CHECKPOINTS__FOLD_LIMIT",
+        "the user file",
+    ] {
+        assert!(run.stderr.contains(named), "{named}: {}", run.stderr);
+    }
+    let mut sources = Sources::new(&layers.working);
+    sources.environment = layers.environment(&[(checkpoint_variable("fold_limit"), "3".into())]);
+    let refused = config::resolve(&sources).expect_err("the library refuses it too");
+    assert_eq!(refused.key, "checkpoints.fold_limit");
+    // A check that would read history is refused before it runs anything.
+    let check = layers.run(
+        &["check".into(), "--set=checkpoints.fold_limit=1".into()],
+        &[],
+    );
+    check.expect_status(2);
+    assert!(
+        check.stderr.contains("checkpoints.every"),
+        "{}",
+        check.stderr
+    );
+    // At or above it is accepted.
+    let shown = layers.checkpoints(&["checkpoints.fold_limit=12".into()], None, &[]);
+    assert_eq!(shown["fold_limit"]["value"], 12);
+    assert_eq!(shown["every"]["layer"], "user");
 }

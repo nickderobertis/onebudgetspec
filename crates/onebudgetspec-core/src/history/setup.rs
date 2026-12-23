@@ -1,8 +1,9 @@
 //! Where history comes from, as the configuration states it: the `repositories` whose
 //! history is read and where each one's measurements are saved, the `provider` program that
-//! answers version control and CI questions, and the `cache` every program of a host shares.
-//! Each default is declared here.
+//! answers version control and CI questions, the `cache` every program of a host shares, and
+//! the `checkpoints` a base branch's history is read from. Each default is declared here.
 
+use std::num::NonZeroU32;
 use std::path::PathBuf;
 
 use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
@@ -18,6 +19,30 @@ pub const DEFAULT_BASE_REF: &str = "main";
 pub const DEFAULT_HISTORY_ARTIFACT: &str = "budget-history";
 /// The artifact holding each run's results and the 20-commit file.
 pub const DEFAULT_RESULTS_ARTIFACT: &str = "budget-results";
+/// How many base pushes apart a repository writes a checkpoint, `checkpoints.every`.
+pub const DEFAULT_CHECKPOINT_EVERY: u32 = 10;
+/// The most updates after its newest checkpoint a reader folds, `checkpoints.fold_limit`.
+pub const DEFAULT_FOLD_LIMIT: u32 = 20;
+
+/// How a base branch's history is saved and read as checkpoints and the updates after them.
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CheckpointSetup {
+    /// How many base pushes apart a checkpoint is written; what the action decides by.
+    pub every: NonZeroU32,
+    /// The most updates after the newest checkpoint a reader folds; past it the unit's
+    /// history is unavailable until the next checkpoint.
+    pub fold_limit: NonZeroU32,
+}
+
+impl Default for CheckpointSetup {
+    fn default() -> Self {
+        Self {
+            every: NonZeroU32::new(DEFAULT_CHECKPOINT_EVERY).unwrap_or(NonZeroU32::MIN),
+            fold_limit: NonZeroU32::new(DEFAULT_FOLD_LIMIT).unwrap_or(NonZeroU32::MIN),
+        }
+    }
+}
 
 // llmlint: ignore-block[invalid_states_unrepresentable] A repository, a branch, an artifact and a folder are whatever the provider, the saved runs and the host name them, opaque to this library; the configuration refuses an empty one, and `refresh`, `held` and `change_result` refuse a unit naming one before asking anything.
 /// Where a repository's measurements are saved.
@@ -132,6 +157,8 @@ pub struct HistorySetup {
     pub provider: Program,
     /// The cache.
     pub cache: CacheChoice,
+    /// How checkpoints are written and read.
+    pub checkpoints: CheckpointSetup,
 }
 
 impl Default for HistorySetup {
@@ -140,6 +167,7 @@ impl Default for HistorySetup {
             repositories: Vec::new(),
             provider: Program::named(DEFAULT_PROVIDER),
             cache: CacheChoice::Host,
+            checkpoints: CheckpointSetup::default(),
         }
     }
 }

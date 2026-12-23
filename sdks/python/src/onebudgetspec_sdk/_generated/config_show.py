@@ -278,6 +278,28 @@ class CacheSetting(BaseModel):
     """
 
 
+class Checkpoints(BaseModel):
+    """
+    The `checkpoints` section, resolved: how a base branch's history is written and read as
+    checkpoints and the updates after them. Read back only with each value at least 1 and
+    `fold_limit` not below `every`.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    every: CountSetting
+    """
+    How many base pushes apart a checkpoint is written; at least 1. Only the action
+    reads it.
+    """
+    fold_limit: CountSetting
+    """
+    The most updates after the newest checkpoint a reader folds; at least 1, and never
+    below `every`.
+    """
+
+
 class ConfigShow(BaseModel):
     """
     Every setting in force, as `config show` prints it.
@@ -295,6 +317,16 @@ class ConfigShow(BaseModel):
     )
     """
     The cache every program of a host shares.
+    """
+    checkpoints: Checkpoints = Field(
+        {
+            "every": {"layer": "default", "value": 10},
+            "fold_limit": {"layer": "default", "value": 20},
+        },
+        validate_default=True,
+    )
+    """
+    How a base branch's history is written and read as checkpoints.
     """
     provider: CommandSetting = Field(
         {"layer": "default", "value": ["onebudgetspec-provider"]}, validate_default=True
