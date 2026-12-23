@@ -836,6 +836,7 @@ fn whole_shifts(loaded: &[Loaded], query: &ShiftsQuery) -> Result<HistoryShifts,
 fn lists_as_before(reader: &Reader<'_>, loaded: &[Loaded], query: &ListQuery) -> usize {
     let mut query = query.clone();
     let mut matched = 0;
+    let mut walked_to_end = false;
     // A few pages from the first, then the last rows, then where they end and past it.
     for _ in 0..4 {
         let asked = format!("list {query:?}");
@@ -849,14 +850,17 @@ fn lists_as_before(reader: &Reader<'_>, loaded: &[Loaded], query: &ListQuery) ->
             return 0;
         };
         matched = query.cursor.map_or(0, |Cursor(start)| start) + whole.rows.len();
-        match whole.next_cursor {
-            Some(next) => query.cursor = Some(next.parse().expect("a cursor")),
-            None => break,
+        if let Some(next) = whole.next_cursor {
+            query.cursor = Some(next.parse().expect("a cursor"));
+        } else {
+            walked_to_end = true;
+            break;
         }
     }
-    if query.cursor.is_some() {
+    if !walked_to_end {
         // Where the rows end, to ask from just before, at and just past it: what the
-        // pages not walked hold, counted from the whole history's answer alone.
+        // pages not walked hold, from the next page's cursor on, counted from the whole
+        // history's answer alone. A walk that reached the last page counted it already.
         let rest = whole_list(
             loaded,
             &ListQuery {
@@ -867,6 +871,16 @@ fn lists_as_before(reader: &Reader<'_>, loaded: &[Loaded], query: &ListQuery) ->
         .expect("the rest");
         matched += rest.rows.len();
     }
+    let every = whole_list(
+        loaded,
+        &ListQuery {
+            cursor: None,
+            limit: NonZeroU32::new(u32::MAX),
+            ..query.clone()
+        },
+    )
+    .expect("every row");
+    assert_eq!(matched, every.rows.len(), "rows matched by {query:?}");
     for at in [matched.saturating_sub(1), matched, matched + 1] {
         query.cursor = Some(Cursor(at));
         let whole = whole_list(loaded, &query);
