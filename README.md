@@ -522,9 +522,9 @@ held. What it asks of a host, for each repository, however many programs ask at 
 | --- | --- |
 | Any query on a filled cache | 0 |
 | A look when nothing is new | 0: the two listings, each answered as unchanged |
-| A look after one new base push that wrote no checkpoint | 2: the results listing and the download of that push's results, plus one commit listing when the push is of a commit not listed yet |
-| A look after one new base push that wrote a checkpoint | 2: the history listing and the checkpoint's download, with the results listing answered as unchanged or charged once |
-| The first load | 3: the two listings and the checkpoint's download, which holds up to 200 commits and their details, then one commit listing and one download for each base push after the checkpoint, at most `checkpoints.fold_limit` of them |
+| A look after one new base push that wrote no checkpoint | 3: the results listing, one commit listing and the download of that push's results |
+| A look after base pushes the last of which wrote a checkpoint | 4: the two listings, one commit listing and the checkpoint's one download; no push it covers is downloaded |
+| The first load | 3: the two listings and the checkpoint's download, which holds up to 200 commits and their details; with base pushes after the checkpoint, one commit listing and one download each, at most `checkpoints.fold_limit` of them |
 | The first load of a repository saving only results | 4: the empty history listing, the results listing, the newest file, one commit listing |
 
 A change asked about before it has a result is remembered, and every refresh of its

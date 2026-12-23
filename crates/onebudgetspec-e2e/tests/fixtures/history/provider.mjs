@@ -11,7 +11,10 @@
 //   holds.json                    [{op, until}]: the first request of `op` waits until the
 //                                 file `until` exists, so another program can be seen
 //                                 waiting before it is answered
-//   fails.json                    [{op}]: the first request of `op` fails
+//   fails.json                    [{op, key?}]: the first request of `op` (of entry `key`)
+//                                 fails
+//   cuts.json                     [{artifact, count}]: the first listing of `artifact`
+//                                 answers only its first `count` entries, as incomplete
 //   repositories.json             {repository: directory}: a repository named here has its
 //                                 artifacts, files and commits answered from that state
 //                                 directory instead, found from this one when relative,
@@ -102,10 +105,15 @@ switch (request.op) {
     }
     const stop = all.findIndex((entry) => entry.key === request.after);
     const entries = stop >= 0 ? all.slice(0, stop) : all;
+    const cuts = read("cuts.json", []);
+    const cut = first(
+      cuts.map((rule) => ({ op: rule.artifact === request.artifact ? "entries" : "" })),
+      "cut",
+    );
     answer({
-      entries,
-      complete: true,
-      revision,
+      entries: cut >= 0 ? entries.slice(0, cuts[cut].count) : entries,
+      complete: cut < 0,
+      revision: cut >= 0 ? undefined : revision,
       unchanged: false,
       cost: { requests: 1, charged: 1 },
     });

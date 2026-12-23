@@ -321,14 +321,18 @@ impl PastFoldLimit {
     /// newest checkpoint, and that the next base push writes one.
     #[must_use]
     pub fn line(&self, unit: &str) -> String {
-        let commits = if self.after_checkpoint == 1 {
-            "1 base commit follows".to_owned()
-        } else {
-            format!("{} base commits follow", self.after_checkpoint)
+        let count = self.after_checkpoint;
+        let commits = if count == 1 { "commit" } else { "commits" };
+        let follow = match &self.checkpoint {
+            Some(commit) => format!(
+                "{count} base {commits} {} its newest checkpoint, {},",
+                if count == 1 { "follows" } else { "follow" },
+                short(&commit.sha)
+            ),
+            None => format!("{count} base {commits} and no checkpoint,"),
         };
         format!(
-            "{unit}: history unavailable: {commits} {}, more than the {} a reader folds; the next base push writes a checkpoint",
-            since(self.checkpoint.as_ref()),
+            "{unit}: history unavailable: {follow} more than the {} a reader folds; the next base push writes a checkpoint",
             self.fold_limit
         )
     }
@@ -339,22 +343,78 @@ impl ListingIncomplete {
     /// incomplete.
     #[must_use]
     pub fn line(&self, unit: &str) -> String {
-        format!(
-            "{unit}: history unavailable: its listing of base pushes after {} is incomplete",
-            since(self.checkpoint.as_ref())
-        )
+        match &self.checkpoint {
+            Some(commit) => format!(
+                "{unit}: history unavailable: its listing of base pushes after its newest checkpoint, {}, is incomplete",
+                short(&commit.sha)
+            ),
+            None => format!(
+                "{unit}: history unavailable: its listing of base pushes is incomplete, and it has no checkpoint"
+            ),
+        }
     }
-}
-
-/// The checkpoint a line names: by its commit, or that there is none.
-fn since(checkpoint: Option<&Commit>) -> String {
-    checkpoint.map_or_else(
-        || "no checkpoint".to_owned(),
-        |commit| format!("its newest checkpoint, {}", short(&commit.sha)),
-    )
 }
 
 /// A commit's hash as text names it: its first 12 digits.
 fn short(sha: &str) -> &str {
     sha.get(..12).unwrap_or(sha)
+}
+
+/// A JSON document read with every number from its text with correct rounding, as the
+/// compact history reads its own figures: what an update's runs are read as before they are
+/// folded into one, so that each figure folds as its push wrote it.
+enum ExactJson {
+    Value(serde_json::Value),
+    Array(Vec<ExactJson>),
+    Object(Vec<(String, ExactJson)>),
+}
+
+impl<'de> Deserialize<'de> for ExactJson {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use serde::de::Error as _;
+        let raw = Box::<serde_json::value::RawValue>::deserialize(deserializer)?;
+        let text = raw.get().trim();
+        let parsed = match text.as_bytes().first() {
+            Some(b'{') => {
+                serde_json::from_str::<std::collections::BTreeMap<String, ExactJson>>(text)
+                    .map(|fields| Self::Object(fields.into_iter().collect()))
+            }
+            Some(b'[') => serde_json::from_str::<Vec<ExactJson>>(text).map(Self::Array),
+            Some(b'-' | b'0'..=b'9') if text.contains(['.', 'e', 'E']) => text
+                .parse::<f64>()
+                .ok()
+                .and_then(serde_json::Number::from_f64)
+                .map(|number| Self::Value(serde_json::Value::Number(number)))
+                .ok_or_else(|| serde_json::Error::custom(format!("{text} is not a finite number"))),
+            _ => serde_json::from_str::<serde_json::Value>(text).map(Self::Value),
+        };
+        parsed.map_err(D::Error::custom)
+    }
+}
+
+impl ExactJson {
+    fn into_value(self) -> serde_json::Value {
+        match self {
+            Self::Value(value) => value,
+            Self::Array(items) => {
+                serde_json::Value::Array(items.into_iter().map(Self::into_value).collect())
+            }
+            Self::Object(fields) => serde_json::Value::Object(
+                fields
+                    .into_iter()
+                    .map(|(key, value)| (key, value.into_value()))
+                    .collect(),
+            ),
+        }
+    }
+}
+
+/// `bytes` read as a `T`, every figure from its text with correct rounding.
+///
+/// # Errors
+/// When `bytes` are not JSON, or not a `T`.
+pub(crate) fn read_exactly<T: serde::de::DeserializeOwned>(
+    bytes: &[u8],
+) -> Result<T, serde_json::Error> {
+    serde_json::from_value(serde_json::from_slice::<ExactJson>(bytes)?.into_value())
 }
