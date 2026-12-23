@@ -140,11 +140,12 @@ export class HistoryUnavailableError extends OnebudgetspecError {
   }
 }
 
-/** The `history-unavailable` document `stdout` holds, when it holds one. */
+/** The `history-unavailable` document `stdout` holds, when it holds one: parsed with every
+ * count's literal checked against its width and held to its schema root, as a report is. */
 function unavailableIn(stdout: string): HistoryUnavailable | undefined {
   let parsed: unknown;
   try {
-    parsed = JSON.parse(stdout);
+    parsed = parseReport(stdout);
   } catch {
     return undefined;
   }

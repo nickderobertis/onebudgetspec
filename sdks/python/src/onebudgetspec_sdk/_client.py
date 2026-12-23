@@ -88,9 +88,20 @@ class HistoryUnavailableError(OnebudgetspecError):
 
 
 def _unavailable(stdout: bytes) -> HistoryUnavailable | None:
-    """The ``history-unavailable`` document ``stdout`` holds, when it holds one."""
+    """The ``history-unavailable`` document ``stdout`` holds, when it holds one.
+
+    Held to its schema root, every count's width among it, as a report is, then read strictly:
+    anything else, a count past its width or a number written as a string, is no such
+    document, and the refusal is the plain error.
+    """
     try:
-        return HistoryUnavailable.model_validate_json(stdout)
+        document = json.loads(stdout)
+    except ValueError:
+        return None
+    if not _VALIDATORS["history-unavailable"].is_valid(document):
+        return None
+    try:
+        return HistoryUnavailable.model_validate_json(stdout, strict=True)
     except ValidationError:
         return None
 

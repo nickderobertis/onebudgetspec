@@ -10,13 +10,13 @@ import shutil
 import subprocess
 import sys
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal, TypedDict, get_args
 
 import pytest
-from conftest import ROOT, printing
+from conftest import ROOT, printing, stand_in
 from pydantic import BaseModel, ConfigDict, JsonValue, field_validator
 
 from onebudgetspec_sdk import (
@@ -673,38 +673,63 @@ def test_a_python_report_is_read_back_from_a_folder_history_as_it_was_reported(
     assert (point.link.url, point.link.label) == (link["url"], link["label"])
 
 
+@dataclass(frozen=True)
+class HostCommit:
+    """One base commit as the stand-in provider's ``commits.json`` holds it."""
+
+    sha: str
+    summary: str
+    author: str
+    committed_at: str
+    url: str | None
+    parents: list[str]
+
+
+@dataclass(frozen=True)
+class ListedEntry:
+    """One entry as the stand-in provider's ``artifacts/<artifact>.json`` lists it."""
+
+    key: str
+    ref: str
+    head_sha: str
+    created_at: str
+    expired: bool
+
+
 def _past_its_checkpoint(reader: Reader, pushes: int) -> str:
     """Add ``pushes`` base pushes of widgets after its compact history; its newest commit."""
     widgets = reader.host / "widgets"
-    commits = json.loads((widgets / "commits.json").read_text())
-    checkpoint = commits[0]["sha"]
+    commits = [
+        HostCommit(**commit) for commit in json.loads((widgets / "commits.json").read_text())
+    ]
+    checkpoint = commits[0].sha
     results = widgets / "artifacts" / "budget-results.json"
-    listed = json.loads(results.read_text())
+    listed = [ListedEntry(**entry) for entry in json.loads(results.read_text())]
     for at in range(pushes):
         sha = f"{at + 1:040x}"
         commits.insert(
             0,
-            {
-                "sha": sha,
-                "summary": f"push {at}",
-                "author": "A Person",
-                "committed_at": f"2026-01-03T2{at}:00:00Z",
-                "url": None,
-                "parents": [commits[0]["sha"]],
-            },
+            HostCommit(
+                sha=sha,
+                summary=f"push {at}",
+                author="A Person",
+                committed_at=f"2026-01-03T2{at}:00:00Z",
+                url=None,
+                parents=[commits[0].sha],
+            ),
         )
         listed.insert(
             0,
-            {
-                "key": f"base-push-{at}",
-                "ref": "main",
-                "head_sha": sha,
-                "created_at": f"2026-01-03T2{at}:30:00Z",
-                "expired": False,
-            },
+            ListedEntry(
+                key=f"base-push-{at}",
+                ref="main",
+                head_sha=sha,
+                created_at=f"2026-01-03T2{at}:30:00Z",
+                expired=False,
+            ),
         )
-    (widgets / "commits.json").write_text(json.dumps(commits))
-    results.write_text(json.dumps(listed))
+    (widgets / "commits.json").write_text(json.dumps([asdict(commit) for commit in commits]))
+    results.write_text(json.dumps([asdict(entry) for entry in listed]))
     return checkpoint
 
 
@@ -733,3 +758,63 @@ def test_a_budget_of_a_history_past_its_fold_limit_raises_a_typed_unavailable_er
     with pytest.raises(OnebudgetspecError) as plain:
         history_budget("no-such-budget", fixture.path, unit=GADGETS, binary=built_binary)
     assert not isinstance(plain.value, HistoryUnavailableError)
+
+
+def test_a_budget_of_a_history_whose_listing_stopped_short_raises_a_typed_unavailable_error(
+    fixture: Reader, built_binary: Path
+) -> None:
+    """The host's listing of base pushes stops before every push after the checkpoint."""
+    checkpoint = _past_its_checkpoint(fixture, 3)
+    # The first results listing answers only the newest push, as incomplete.
+    (fixture.host / "cuts.json").write_text(
+        json.dumps([{"artifact": "budget-results", "count": 1}])
+    )
+    with pytest.raises(HistoryUnavailableError) as refused:
+        history_budget("build-seconds", fixture.path, unit=WIDGETS, binary=built_binary)
+    assert refused.value.exit_code == 2
+    cut = refused.value.unavailable.listing_incomplete
+    assert cut is not None and refused.value.unavailable.past_fold_limit is None
+    assert cut.checkpoint is not None and cut.checkpoint.sha == checkpoint
+    assert cut.checkpoint.committed_at.tzinfo is not None
+    assert "incomplete" in str(refused.value)
+    listed = history_list(fixture.path, units=[WIDGETS], binary=built_binary)
+    assert listed.rows == []
+    shown = listed.units[0].listing_incomplete
+    assert shown is not None and shown.model_dump() == cut.model_dump()
+
+
+def _refusing(directory: Path, document: JsonValue) -> Path:
+    """A stand-in that prints ``document``, says it is unavailable and exits 2."""
+    return stand_in(
+        directory,
+        "import sys\n"
+        f"sys.stdout.write({json.dumps(document)!r})\n"
+        "sys.stderr.write('onebudgetspec: unavailable\\n')\n"
+        "sys.exit(2)\n",
+    )
+
+
+def test_a_status_2_document_out_of_its_schema_is_the_plain_refusal(tmp_path: Path) -> None:
+    """A count past its width or written as a string makes no typed unavailable error."""
+    past: dict[str, JsonValue] = {"after_checkpoint": 3, "fold_limit": 2, "checkpoint": None}
+    unavailable: dict[str, JsonValue] = {
+        "schema_version": 1,
+        "unit": WIDGETS,
+        "reason": "unavailable",
+        "past_fold_limit": past,
+    }
+    for name, wrong in (("wide", 2**64), ("string", "3")):
+        document = {**unavailable, "past_fold_limit": {**past, "after_checkpoint": wrong}}
+        with pytest.raises(OnebudgetspecError) as refused:
+            history_budget(
+                "build-seconds", unit=WIDGETS, binary=_refusing(tmp_path / name, document)
+            )
+        assert not isinstance(refused.value, HistoryUnavailableError), name
+        assert refused.value.exit_code == 2
+        assert str(refused.value) == "onebudgetspec: unavailable"
+    # The same document within its schema is typed.
+    with pytest.raises(HistoryUnavailableError) as typed:
+        history_budget(
+            "build-seconds", unit=WIDGETS, binary=_refusing(tmp_path / "valid", unavailable)
+        )
+    assert typed.value.unavailable.past_fold_limit is not None

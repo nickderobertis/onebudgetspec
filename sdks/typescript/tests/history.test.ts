@@ -43,6 +43,7 @@ import {
   rejection,
   runCli,
   scratch,
+  standIn,
 } from "./helpers.ts";
 
 const HISTORY = join(ROOT, "conformance", "history");
@@ -645,6 +646,75 @@ test("a budget of a history past its fold limit rejects with a typed unavailable
     OnebudgetspecError,
   );
   expect(plain).not.toBeInstanceOf(HistoryUnavailableError);
+});
+
+test("a budget of a history whose listing stopped short rejects with a typed unavailable error", async () => {
+  const { options, host } = fixtureReader();
+  const checkpoint = pastItsCheckpoint(host, 3);
+  // The first results listing answers only the newest push, as incomplete.
+  writeFileSync(
+    join(host, "cuts.json"),
+    JSON.stringify([{ artifact: "budget-results", count: 1 }]),
+  );
+  const error = await rejection(
+    historyBudget("build-seconds", { ...options, unit: WIDGETS }),
+    HistoryUnavailableError,
+  );
+  expect(error.exitCode).toBe(2);
+  expect(error.unavailable.past_fold_limit).toBeUndefined();
+  expect(error.unavailable.listing_incomplete).toEqual({
+    checkpoint: {
+      sha: checkpoint,
+      committed_at: error.unavailable.listing_incomplete?.checkpoint?.committed_at ?? "",
+    },
+  });
+  expect(error.unavailable.listing_incomplete?.checkpoint?.committed_at).toMatch(
+    /Z$|[+-]\d\d:\d\d$/,
+  );
+  expect(error.message).toContain("incomplete");
+  const listed = await historyList({ ...options, units: [WIDGETS] });
+  expect(listed.rows).toEqual([]);
+  expect(listed.units[0]?.listing_incomplete).toEqual(error.unavailable.listing_incomplete);
+});
+
+/** A stand-in that prints `stdout`, says it is unavailable and exits 2. */
+function refusing(directory: string, stdout: string): string {
+  return standIn(
+    directory,
+    `process.stdout.write(${JSON.stringify(stdout)});\n` +
+      'process.stderr.write("onebudgetspec: unavailable\\n");\nprocess.exit(2);\n',
+  );
+}
+
+test("a status 2 document out of its schema is the plain refusal", async () => {
+  const valid =
+    '{"schema_version":1,"unit":"example.test/owner/widgets","reason":"unavailable",' +
+    '"past_fold_limit":{"after_checkpoint":3,"fold_limit":2,"checkpoint":null}}';
+  for (const [name, wrong] of [
+    ["wide", "18446744073709551616"],
+    ["string", '"3"'],
+  ] as const) {
+    const binary = refusing(
+      join(scratch(), name),
+      valid.replace('"after_checkpoint":3', `"after_checkpoint":${wrong}`),
+    );
+    const error = await rejection(
+      historyBudget("build-seconds", { unit: WIDGETS, binary }),
+      OnebudgetspecError,
+    );
+    expect(error).not.toBeInstanceOf(HistoryUnavailableError);
+    expect(error.exitCode).toBe(2);
+    expect(error.message).toBe("onebudgetspec: unavailable");
+  }
+  // The same document within its schema is typed.
+  const typed = await rejection(
+    historyBudget("build-seconds", {
+      unit: WIDGETS,
+      binary: refusing(join(scratch(), "valid"), valid),
+    }),
+    HistoryUnavailableError,
+  );
+  expect(typed.unavailable.past_fold_limit?.after_checkpoint).toBe(3);
 });
 
 test("a budget id or reference that looks like a flag reaches the binary as the operand it is", async () => {
