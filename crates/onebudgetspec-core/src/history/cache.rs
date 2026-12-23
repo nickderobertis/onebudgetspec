@@ -529,6 +529,24 @@ fn is_device_name(name: &str) -> bool {
 
 /// Write `bytes` to `path` whole or not at all, creating its directory.
 pub(crate) fn write_atomically(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    // A reader may hold the file it replaces open, as a question reading a derived file a
+    // part at a time does: on Windows it is replaced as POSIX renames it, the reader keeping
+    // the file it opened.
+    #[cfg(windows)]
+    let replace = windows::replace;
+    // Elsewhere a rename does that already.
+    #[cfg(not(windows))]
+    let replace = |file, _: &Path| Err(file);
+    write_replacing(path, bytes, replace)
+}
+
+/// [`write_atomically`], the file written first handed to `replace` to be put in `path`'s
+/// place, and renamed there in the ordinary way where `replace` gives it back.
+fn write_replacing(
+    path: &Path,
+    bytes: &[u8],
+    replace: impl FnOnce(tempfile::NamedTempFile, &Path) -> Result<(), tempfile::NamedTempFile>,
+) -> io::Result<()> {
     let directory = match path.parent() {
         Some(parent) if !parent.as_os_str().is_empty() => parent,
         _ => Path::new("."),
@@ -539,18 +557,13 @@ pub(crate) fn write_atomically(path: &Path, bytes: &[u8]) -> io::Result<()> {
         .prefix(".onebudgetspec-")
         .tempfile_in(directory)?;
     file.write_all(bytes)?;
-    // A reader may hold the file it replaces open, as a question reading a derived file a
-    // part at a time does: on Windows it is replaced as POSIX renames it, the reader keeping
-    // the file it opened.
-    #[cfg(windows)]
-    let file = match windows::replace(file, path) {
+    let mut file = match replace(file, path) {
         Ok(()) => return Ok(()),
         Err(file) => file,
     };
     // Where that cannot be done, as on a file system that does not offer it, Windows
     // refuses for a moment to replace a file another process has open; the replacement is
     // tried again until it is let go.
-    let mut file = file;
     let mut tries = 1;
     loop {
         match file.persist(path) {
@@ -1007,6 +1020,35 @@ mod tests {
             .map(|entry| entry.unwrap().file_name())
             .collect();
         assert_eq!(left, ["k"], "no temporary file left beside the value");
+    }
+
+    /// Where the file written cannot be put in place as POSIX renames, as on a Windows file
+    /// system that does not offer it, it is renamed there in the ordinary way: the value is
+    /// what was written, whole, and nothing is left beside it.
+    #[test]
+    fn a_value_the_first_replacement_gives_back_is_renamed_into_place() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("values").join("k");
+        let refused = std::cell::Cell::new(0);
+        let refuse = |file, _: &std::path::Path| {
+            refused.set(refused.get() + 1);
+            Err(file)
+        };
+        super::write_replacing(&path, b"old value", refuse).unwrap();
+        super::write_replacing(&path, b"new", refuse).unwrap();
+        assert_eq!(refused.get(), 2, "each replacement tried first");
+        assert_eq!(std::fs::read(&path).unwrap(), b"new");
+        let left: Vec<_> = std::fs::read_dir(dir.path().join("values"))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(left, ["k"], "no temporary file left beside the value");
+        // One that puts it in place itself is the only rename.
+        super::write_replacing(&path, b"newest", |file, path| {
+            file.persist(path).map(drop).map_err(|error| error.file)
+        })
+        .unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"newest");
     }
 
     #[test]
