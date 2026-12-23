@@ -3064,6 +3064,31 @@ fn a_derived_file_of_the_layout_before_is_read_through_the_store_and_written_aga
         "reading it whole leaves it written again in this layout"
     );
     assert_eq!(store.spent().since(spent).requests(), 0, "asking nothing");
+
+    // A budget of it counting more encoded readings than any file holds, beside one stated
+    // in its JSON, is a file to rebuild, never a count that overflows.
+    let (length, rest) = before.split_first_chunk::<8>().unwrap();
+    let length = usize::try_from(u64::from_le_bytes(*length)).unwrap();
+    let mut header: serde_json::Value = serde_json::from_slice(&rest[..length]).unwrap();
+    let reading =
+        onebudgetspec_core::testing::derived_view(&current).unwrap()["budgets"][0]["reads"][0]
+            .clone();
+    header["budgets"][0]["encoded"] = serde_json::json!(u64::MAX);
+    header["budgets"][0]["reads"] = serde_json::json!([reading]);
+    let header = serde_json::to_vec(&header).unwrap();
+    let mut miscounted = (header.len() as u64).to_le_bytes().to_vec();
+    miscounted.extend(header);
+    miscounted.extend(&rest[length..]);
+    memory
+        .0
+        .lock()
+        .unwrap()
+        .insert(DERIVED_KEY.to_owned(), miscounted);
+    assert_eq!(ask(), answer, "a miscounted budget");
+    assert!(
+        memory.value(DERIVED_KEY).as_ref() == Some(&current),
+        "a miscounted budget's file rebuilt"
+    );
 }
 
 /// A cache that holds what it is given, counting each value put under `key`.
@@ -3214,7 +3239,6 @@ fn a_cache_the_release_before_left_answers_as_rebuilt_and_is_written_again() {
             history::shifts(&reader, &shifts).unwrap().shifts,
             history::held(&store, &unit).unwrap(),
         );
-        drop(reader);
         (answers, store.spent().requests())
     };
     let rebuilt = left_by_the_release_before();
@@ -3230,4 +3254,226 @@ fn a_cache_the_release_before_left_answers_as_rebuilt_and_is_written_again() {
         left.value(DERIVED_KEY) == rebuilt.value(DERIVED_KEY),
         "written again in this layout"
     );
+}
+
+/// One way to damage a derived file's view, named.
+type ViewDamage = (&'static str, fn(&mut serde_json::Value));
+
+/// The record of budget `id` in a derived file's view.
+fn record_of<'v>(view: &'v mut serde_json::Value, id: &str) -> &'v mut serde_json::Value {
+    view["budgets"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|budget| budget["id"] == id)
+        .unwrap()
+}
+
+/// The questions [`a_carried_history_found_damaged_is_answered_around_and_its_file_rebuilt`]
+/// asks, each over the whole of one generated history and of one change's result.
+struct CarriedQuestions<'r> {
+    reader: onebudgetspec_core::history::Reader<'r>,
+    repository: String,
+    head: String,
+    since: chrono::DateTime<Utc>,
+    until: chrono::DateTime<Utc>,
+    out: tempfile::TempDir,
+}
+
+impl CarriedQuestions<'_> {
+    /// Every question it asks, by name.
+    const NAMES: [&'static str; 6] = ["list", "tree", "budget", "shifts", "change", "export"];
+
+    /// The answer to question `name`, comparable.
+    fn answer(&self, name: &str) -> String {
+        use onebudgetspec_core::history::{
+            BudgetQuery, ChangeQuery, ChangeRowsQuery, ExportChange, ExportQuery, ListQuery,
+            ShiftsQuery, TreeQuery,
+        };
+        let (reader, repository) = (&self.reader, &self.repository);
+        let (since, until) = (Some(self.since), Some(self.until));
+        match name {
+            "list" => {
+                let mut list = ListQuery::new();
+                list.units = vec![repository.clone()];
+                (list.since, list.until) = (since, until);
+                let list = history::list(reader, &list).unwrap();
+                format!("{:?}", (list.rows, list.totals))
+            }
+            "tree" => {
+                let mut tree = TreeQuery::new(repository);
+                (tree.since, tree.until) = (since, until);
+                format!("{:?}", history::tree(reader, &tree).unwrap())
+            }
+            "budget" => {
+                let mut budget = BudgetQuery::new(repository, "a-shifted");
+                (budget.since, budget.until) = (since, until);
+                format!("{:?}", history::budget(reader, &budget).unwrap())
+            }
+            "shifts" => {
+                let mut shifts = ShiftsQuery::new();
+                shifts.units = vec![repository.clone()];
+                (shifts.since, shifts.until) = (since, until);
+                format!("{:?}", history::shifts(reader, &shifts).unwrap())
+            }
+            "change" => {
+                let change = ChangeQuery::new("change-0").head(self.head.clone());
+                let asked = ChangeRowsQuery::new(repository, change);
+                format!("{:?}", history::query::change(reader, &asked).unwrap())
+            }
+            _ => {
+                let mut export = ExportQuery::new(self.out.path());
+                export.units = vec![repository.clone()];
+                let change = ExportChange::new(repository, "change-0", Some(self.head.clone()));
+                export.changes = vec![change];
+                let index = history::export(reader, &export).unwrap();
+                let mut changes: Vec<(String, String)> =
+                    fs::read_dir(self.out.path().join("changes"))
+                        .unwrap()
+                        .map(|entry| {
+                            let path = entry.unwrap().path();
+                            let text = fs::read_to_string(&path).unwrap();
+                            (path.display().to_string(), text)
+                        })
+                        .collect();
+                changes.sort();
+                format!("{:?}", (index.rows, index.totals, changes))
+            }
+        }
+    }
+}
+
+/// Each way [`a_carried_history_found_damaged_is_answered_around_and_its_file_rebuilt`]
+/// damages a derived file's view, and whether a question of the base alone reads what it
+/// damaged.
+fn carried_damages() -> [(ViewDamage, bool); 3] {
+    [
+        (
+            ("a record carrying another budget's history", |view| {
+                let other = record_of(view, "b-shifted")["carried"].clone();
+                record_of(view, "a-shifted")["carried"] = other;
+            }),
+            true,
+        ),
+        (
+            (
+                "a carried history naming steps its file does not hold",
+                |view| {
+                    record_of(view, "a-shifted")["carried"]["item"]["steps"][0][0] =
+                        serde_json::json!(1_000_000);
+                },
+            ),
+            true,
+        ),
+        // Its readings set aside, the budget is held by its carried history alone, which no
+        // question of the base reads, but a change's result declaring it does.
+        (
+            ("a carried history alone, damaged", |view| {
+                let budgets = view["budgets"].as_array_mut().unwrap();
+                let at = budgets
+                    .iter()
+                    .position(|budget| budget["id"] == "c-shifted")
+                    .unwrap();
+                let mut carried = budgets.remove(at)["carried"].clone();
+                carried["item"]["steps"][0][0] = serde_json::json!(1_000_000);
+                view["carried_only"] = serde_json::json!([carried]);
+            }),
+            false,
+        ),
+    ]
+}
+
+/// Over a history whose compact file carries older steps, a derived file whose carried
+/// history does not hold together is found so as each question reads it: a budget's record
+/// carrying another budget's history, or one naming steps its file does not hold, and a
+/// budget whose readings no run kept, its carried history alone, damaged where only a
+/// change's result declaring it reads it. Each question, `change` and `export` among them,
+/// answers as over the file whole, and leaves it rebuilt.
+#[test]
+fn a_carried_history_found_damaged_is_answered_around_and_its_file_rebuilt() {
+    let mut scenario = Scenario::new(61, 230);
+    scenario.budgets = ["a-shifted", "b-shifted", "c-shifted"]
+        .into_iter()
+        .zip(0_u32..)
+        .map(|(id, index)| {
+            let mut budget = BudgetScenario::new(id, 10.0 + f64::from(index), 1.0);
+            let at = 10 + 5 * usize::try_from(index).unwrap();
+            budget.events.push(Event::Shift { at, by: 8.0 });
+            budget.events.push(Event::Shift { at: 220, by: 8.0 });
+            budget
+        })
+        .collect();
+    let generated = scenario.generate();
+    let mut pull = generated.runs.last().unwrap().clone();
+    pull.run.head_sha = "c".repeat(40);
+    pull.run.run_id = "pull-run".into();
+    let memory = Memory::default();
+    let store = generated
+        .store_in(std::slice::from_ref(&pull), memory.clone())
+        .unwrap();
+    let sources = Sources::new(env!("CARGO_MANIFEST_DIR"));
+    let setup = HistorySetup::default();
+    let unit = generated.unit();
+    let derived = format!("v1/derived/{}/{}", unit.repository, unit.base_ref);
+    let questions = CarriedQuestions {
+        reader: onebudgetspec_core::history::Reader::new(&store, &sources, &setup),
+        repository: unit.repository.clone(),
+        head: pull.run.head_sha.clone(),
+        since: generated
+            .base
+            .commits
+            .iter()
+            .map(|commit| commit.committed_at)
+            .min()
+            .unwrap()
+            - chrono::Duration::days(1),
+        until: Utc::now(),
+        out: tempfile::tempdir().unwrap(),
+    };
+    let whole: Vec<String> = CarriedQuestions::NAMES
+        .iter()
+        .map(|name| questions.answer(name))
+        .collect();
+    for id in ["a-shifted", "b-shifted", "c-shifted"] {
+        assert!(whole[0].contains(id), "{id}'s row");
+        assert!(whole[4].contains(id), "{id} in the change");
+    }
+    assert!(
+        whole[3].contains("Shift {"),
+        "shifts to answer: {}",
+        whole[3]
+    );
+    let written = memory.value(&derived).expect("a derived file");
+    let view = onebudgetspec_core::testing::derived_view(&written).unwrap();
+    for id in ["a-shifted", "b-shifted", "c-shifted"] {
+        assert!(
+            record_of(&mut view.clone(), id).get("carried").is_some(),
+            "{id}'s older steps are carried"
+        );
+    }
+    for ((damage, change), base_reads_it) in carried_damages() {
+        let mut changed = view.clone();
+        change(&mut changed);
+        let bytes = onebudgetspec_core::testing::derived_from_view(&changed).unwrap();
+        for (name, whole) in CarriedQuestions::NAMES.iter().zip(&whole) {
+            // A budget set aside to its carried history alone answers otherwise until its
+            // file is rebuilt, so that damage is asked of the questions that read it.
+            if !base_reads_it && !["change", "export"].contains(name) {
+                continue;
+            }
+            memory
+                .0
+                .lock()
+                .unwrap()
+                .insert(derived.clone(), bytes.clone());
+            assert!(
+                questions.answer(name) == *whole,
+                "{name} over {damage}: as over the file whole"
+            );
+            assert!(
+                memory.value(&derived).as_ref() == Some(&written),
+                "{name} over {damage}: rebuilt"
+            );
+        }
+    }
 }

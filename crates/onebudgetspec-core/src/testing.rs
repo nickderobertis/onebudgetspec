@@ -885,7 +885,20 @@ impl Generated {
     /// # Errors
     /// When the runs cannot be packed.
     pub fn store(&self, changes: &[MeasuredRun]) -> Result<Store, String> {
-        Ok(Store::new(self.filled(changes)?, InMemory::default()))
+        self.store_in(changes, InMemory::default())
+    }
+
+    /// [`Generated::store`] over `cache`, so that a test can read and damage what the
+    /// questions leave in it.
+    ///
+    /// # Errors
+    /// When the runs cannot be packed.
+    pub fn store_in(
+        &self,
+        changes: &[MeasuredRun],
+        cache: impl Cache + 'static,
+    ) -> Result<Store, String> {
+        Ok(Store::new(self.filled(changes)?, cache))
     }
 
     /// Its repository's base branch, as a question names it.

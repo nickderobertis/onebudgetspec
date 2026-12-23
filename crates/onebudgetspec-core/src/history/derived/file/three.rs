@@ -95,7 +95,9 @@ pub(super) fn read(bytes: &[u8], base_ref: &str, built_from: &[String]) -> Optio
     let (mut held, frame) = super::held_of(header, base_ref, built_from)?;
     let read = side_by_side(documents, |(doc, section)| {
         let encoded = doc.encoded.unwrap_or(0);
-        let count = encoded + doc.reads.len();
+        // `decoded` refuses a count its section cannot hold, and the sum is checked
+        // first, so a damaged count is a file to rebuild, never an overflow.
+        let count = encoded.checked_add(doc.reads.len())?;
         let decoded = decoded(encoded, section)?.chain(doc.reads.into_iter().map(Some));
         held_budget(doc.file, doc.id, doc.versions, decoded, count, &frame)
     });

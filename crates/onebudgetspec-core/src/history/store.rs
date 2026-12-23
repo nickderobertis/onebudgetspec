@@ -717,7 +717,7 @@ impl Bundle {
 /// An entry as the cache holds it, its frame read and its contents left where they are until
 /// asked for: what choosing entries and answering from a current derived file read of it.
 enum Framed {
-    /// Opened in the cache: each file's name, digest, and where its content lies.
+    /// Opened in the cache: each file's name, and the offset and length its content lies at.
     Stored {
         value: Box<dyn CachedValue>,
         files: Vec<(String, u64, u64)>,

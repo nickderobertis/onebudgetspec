@@ -909,7 +909,8 @@ impl Leading {
 }
 
 /// Every budget's row across the repositories asked about, ranked, a page at a time. No
-/// more than four repositories are read and analysed at once, and no more rows
+/// more than a fixed few repositories are read and analysed at once, however many are
+/// asked about, and no more rows
 /// are kept than the page and those before it, beside what each budget counts for.
 ///
 /// # Errors
@@ -1498,8 +1499,8 @@ fn rank_shifts(shifts: &mut [Shift]) {
 }
 
 /// Every substantial lasting shift and gradual move that began inside the window, largest
-/// first. A shift that later settled under the smallest size is not one. No more than
-/// four repositories are read at once, and each budget's history is worked out
+/// first. A shift that later settled under the smallest size is not one. No more than the
+/// fixed few repositories [`list`] reads are read at once, and each budget's history is worked out
 /// and dropped in turn once its shifts are taken.
 ///
 /// # Errors
@@ -1709,10 +1710,9 @@ pub fn export(reader: &Reader<'_>, query: &ExportQuery) -> Result<HistoryIndex, 
         }
     }
     reader.refreshed(&looked_at, query.refresh)?;
-    let loaded = reader.load_all(&units)?;
+    let (loaded, changes_written) = loaded_and_judged(reader, &units, &asked)?;
     let observed_at = Utc::now();
     let window = whole_window(&loaded, observed_at);
-    let changes_written = exported_changes(reader, &loaded, &asked)?;
     let mut rows = Vec::new();
     let mut listed = Vec::new();
     let mut removed = Vec::new();
@@ -1798,6 +1798,37 @@ pub fn export(reader: &Reader<'_>, query: &ExportQuery) -> Result<HistoryIndex, 
     };
     write_export(&query.out, &index, &shifts, &budgets, &changes_written)?;
     Ok(index)
+}
+
+/// A change an export holds, and the entry naming its file.
+type Exported = (ExportedChange, HistoryChange);
+
+/// What the cache holds of each of `units`, and each change `asked` for judged over it.
+/// Judging a change can read a record loading did not, a budget only its result declares,
+/// and find it does not hold together: that repository's file is then rebuilt and every
+/// part read again, so that no answer is worked out from a file found damaged.
+fn loaded_and_judged(
+    reader: &Reader<'_>,
+    units: &[Unit],
+    asked: &[(Unit, ChangeQuery)],
+) -> Result<(Vec<Loaded>, Vec<Exported>), QueryError> {
+    let loaded = reader.load_all(units)?;
+    let changes_written = exported_changes(reader, &loaded, asked)?;
+    let damaged: Vec<Unit> = loaded
+        .iter()
+        .filter(|loaded| loaded.held.is_damaged())
+        .map(|loaded| loaded.unit.clone())
+        .collect();
+    if damaged.is_empty() {
+        return Ok((loaded, changes_written));
+    }
+    drop((loaded, changes_written));
+    for unit in &damaged {
+        release(held_rebuilt(reader.store, unit)?);
+    }
+    let loaded = reader.load_all(units)?;
+    let changes_written = exported_changes(reader, &loaded, asked)?;
+    Ok((loaded, changes_written))
 }
 
 /// Each change an export is told to hold, as `change` asks it, refused before anything is
