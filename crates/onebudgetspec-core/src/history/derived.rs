@@ -27,7 +27,7 @@ mod file;
 
 pub(super) use file::Opened;
 #[cfg(any(test, feature = "testing"))]
-pub(crate) use file::{derived_from_view, derived_view};
+pub(crate) use file::{derived_from_view, derived_in_layout_before, derived_view};
 
 /// What the cache holds of one repository's base branch.
 #[non_exhaustive]

@@ -149,7 +149,7 @@ pub use change::{ChangeQuery, ChangeState, HistoryChange, RemovedBudget, change}
 pub(crate) use change::{Judgement, judge_change};
 pub use derived::{Held, HeldBudget, Measurement, NewestRun};
 #[cfg(any(test, feature = "testing"))]
-pub(crate) use derived::{derived_from_view, derived_view};
+pub(crate) use derived::{derived_from_view, derived_in_layout_before, derived_view};
 pub use documents::{
     BudgetLeftOut, BudgetLimit, BudgetPoint, BudgetStep, BudgetStretch, ExportedChange,
     HistoryBudget, HistoryIndex, HistoryList, HistoryShifts, HistoryTree, IndexChange,

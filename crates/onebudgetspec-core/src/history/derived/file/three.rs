@@ -118,7 +118,7 @@ pub(super) fn read(bytes: &[u8], base_ref: &str, built_from: &[String]) -> Optio
 
 /// The file of this layout `held` would have been written as, its compact history `pack`
 /// whole, without its runs: what a test migrates from.
-#[cfg(test)]
+#[cfg(any(test, feature = "testing"))]
 pub(super) fn write(held: &Held, pack: Option<HistoryPack>, built_from: &[String]) -> Vec<u8> {
     let mut readings = Vec::new();
     let budgets = held

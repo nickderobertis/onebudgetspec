@@ -610,7 +610,7 @@ pub(super) fn open(
 
 /// What derived file `bytes` holds, read whole and every part checked; a file of the layout
 /// before read as it was written.
-#[cfg(test)]
+#[cfg(any(test, feature = "testing"))]
 pub(super) fn read_whole(bytes: &[u8], base_ref: &str, built_from: &[String]) -> Option<Held> {
     match open(
         crate::history::cache::in_memory(bytes.to_vec()),
@@ -814,6 +814,27 @@ struct BudgetView {
     reads: Vec<ReadDoc>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     carried: Option<CarriedPart>,
+}
+
+/// Derived file `bytes`, of this layout, written in the layout before, its compact history
+/// `pack` whole, as an earlier release wrote it: what a test migrates from; `None` for
+/// bytes that are not a derived file of this layout or a `pack` that is no compact history.
+#[cfg(any(test, feature = "testing"))]
+pub(crate) fn derived_in_layout_before(bytes: &[u8], pack: &[u8]) -> Option<Vec<u8>> {
+    let read = |offset: u64, buffer: &mut [u8]| {
+        let start = usize::try_from(offset).ok()?;
+        buffer.copy_from_slice(bytes.get(start..start.checked_add(buffer.len())?)?);
+        Some(())
+    };
+    (layout_of(&read, bytes.len() as u64)? == LAYOUT).then_some(())?;
+    let (header, _) = head(&read, bytes.len() as u64)?;
+    let held = read_whole(bytes, &header.base_ref, &header.built_from)?;
+    let pack: HistoryPack = serde_json::from_slice(pack).ok()?;
+    Some(three::write(
+        &held,
+        Some(pack.without_runs()),
+        &header.built_from,
+    ))
 }
 
 /// A derived file as JSON, its readings among the rest, for a test to damage and write back

@@ -230,7 +230,7 @@ impl HistoryPack {
 
     /// The same file without its runs: what a reader needs once the runs are read apart,
     /// its carried history, commits and settings.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     pub(super) fn without_runs(&self) -> Self {
         let mut wire = self.wire.clone();
         wire.runs.clear();

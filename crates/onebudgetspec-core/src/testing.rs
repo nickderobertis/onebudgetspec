@@ -1119,6 +1119,15 @@ impl Cache for InMemory {
     }
 }
 
+/// Derived file `bytes` of the host cache written as a release before this one wrote it,
+/// `pack` the compact history it was built from, for a test to see it read as it was and
+/// written again; `None` for bytes that are not a derived file this release writes, or a
+/// `pack` that is no compact history.
+#[must_use]
+pub fn derived_in_layout_before(bytes: &[u8], pack: &[u8]) -> Option<Vec<u8>> {
+    crate::history::derived_in_layout_before(bytes, pack)
+}
+
 /// A derived file of the host cache as JSON, its readings among the rest, for a test to
 /// damage and write back with [`derived_from_view`]; `None` for bytes that are not one.
 #[must_use]

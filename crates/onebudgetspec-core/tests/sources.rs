@@ -2782,8 +2782,11 @@ fn a_list_across_repositories_over_a_record_found_damaged_answers_as_over_whole_
         scenario.repository = repository.into();
         scenario.budgets = (0..budgets)
             .map(|index| {
-                let mut budget =
-                    BudgetScenario::new(format!("budget-{index:02}"), 10.0 + index as f64, 1.0);
+                let mut budget = BudgetScenario::new(
+                    format!("budget-{index:02}"),
+                    10.0 + f64::from(u32::try_from(index).unwrap()),
+                    1.0,
+                );
                 if index % 3 == 0 {
                     budget.events.push(Event::Shift { at: 4, by: 5.0 });
                 }
@@ -2861,4 +2864,79 @@ fn a_list_across_repositories_over_a_record_found_damaged_answers_as_over_whole_
         assert_eq!(&answered, whole, "{limit} a page");
         assert_eq!(memory.value(alpha_key), Some(written.clone()), "rebuilt");
     }
+}
+
+/// A derived file an earlier release wrote, of the layout before, over a history whose
+/// compact file carries older steps and a budget removed before its runs, is read through
+/// the store as it was, by a question reading it a budget at a time and by
+/// [`history::held`] reading it whole: each answers as over a file of this layout, asks the
+/// provider nothing, and leaves it written again in this layout.
+#[test]
+fn a_derived_file_of_the_layout_before_is_read_through_the_store_and_written_again() {
+    use onebudgetspec_core::history::{ListQuery, Reader};
+    let mut scenario = Scenario::new(47, 230);
+    let mut shifted = BudgetScenario::new("a-shifted", 100.0, 2.0);
+    shifted.events.push(Event::Shift { at: 15, by: 10.0 });
+    let mut removed = BudgetScenario::new("b-removed", 10.0, 1.0);
+    removed.events.push(Event::Shift { at: 10, by: 4.0 });
+    removed.events.push(Event::Remove { at: 25 });
+    scenario.budgets = vec![shifted, removed, BudgetScenario::new("c-steady", 5.0, 0.5)];
+    let generated = scenario.generate();
+    let serving = Serving::newest(&generated);
+    let pack = serving.pack.clone();
+    let memory = Memory::default();
+    let store = Store::new(serving, memory.clone());
+    let unit = Unit::new("owner/repo");
+    let held = history::held(&store, &unit).unwrap();
+    let current = memory.value(DERIVED_KEY).unwrap();
+    let before = onebudgetspec_core::testing::derived_in_layout_before(&current, &pack)
+        .expect("written in the layout before");
+    assert_ne!(before, current, "another layout");
+    assert!(
+        onebudgetspec_core::testing::derived_view(&before).is_none(),
+        "not a file of this layout"
+    );
+
+    let sources = Sources::new(env!("CARGO_MANIFEST_DIR"));
+    let setup = HistorySetup::default();
+    let reader = Reader::new(&store, &sources, &setup);
+    let mut query = ListQuery::new();
+    query.units = vec![unit.repository.clone()];
+    query.since = generated
+        .base
+        .commits
+        .iter()
+        .map(|commit| commit.committed_at)
+        .min();
+    let ask = || {
+        let list = history::list(&reader, &query).unwrap();
+        (list.rows, list.totals, list.notes)
+    };
+    let answer = ask();
+    assert_eq!(answer.0.len(), 2, "the two budgets still declared");
+
+    let put_before = || {
+        memory
+            .0
+            .lock()
+            .unwrap()
+            .insert(DERIVED_KEY.to_owned(), before.clone());
+    };
+    put_before();
+    let spent = store.spent();
+    assert_eq!(ask(), answer, "a question");
+    assert!(
+        memory.value(DERIVED_KEY).as_ref() == Some(&current),
+        "a question leaves it written again in this layout"
+    );
+    assert_eq!(store.spent().since(spent).requests(), 0, "asking nothing");
+
+    put_before();
+    let spent = store.spent();
+    assert_eq!(history::held(&store, &unit).unwrap(), held, "read whole");
+    assert!(
+        memory.value(DERIVED_KEY).as_ref() == Some(&current),
+        "reading it whole leaves it written again in this layout"
+    );
+    assert_eq!(store.spent().since(spent).requests(), 0, "asking nothing");
 }

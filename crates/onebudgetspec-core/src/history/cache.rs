@@ -172,7 +172,7 @@ pub trait CachedValue: Send + Sync {
 }
 
 /// `bytes`, as a value opened to be read a part at a time.
-#[cfg(test)]
+#[cfg(any(test, feature = "testing"))]
 pub(crate) fn in_memory(bytes: Vec<u8>) -> Box<dyn CachedValue> {
     Box::new(InMemory(bytes))
 }
