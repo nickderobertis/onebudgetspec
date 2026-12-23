@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use chrono::{Duration, TimeZone};
 
 use super::*;
+use crate::history::held;
 
 use crate::history::derived::analysed;
 use crate::history::provider::{

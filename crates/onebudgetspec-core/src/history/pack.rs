@@ -215,18 +215,6 @@ impl HistoryPack {
         Some(counts_of(item))
     }
 
-    /// What the carried history of every budget it carries holds, by file and id.
-    pub(super) fn carried_counts(&self) -> HashMap<(String, String), CarriedCounts> {
-        self.wire
-            .carried
-            .iter()
-            .filter_map(|item| {
-                let budget = self.wire.budgets.get(item.budget)?;
-                Some(((budget.file.clone(), budget.id.clone()), counts_of(item)))
-            })
-            .collect()
-    }
-
     /// What budget `id` of `file` no longer holds, when it counts anything.
     #[must_use]
     pub fn left_out(&self, file: &str, id: &str) -> Option<LeftOut> {
@@ -242,10 +230,89 @@ impl HistoryPack {
 
     /// The same file without its runs: what a reader needs once the runs are read apart,
     /// its carried history, commits and settings.
+    #[cfg(test)]
     pub(super) fn without_runs(&self) -> Self {
         let mut wire = self.wire.clone();
         wire.runs.clear();
         Self { wire }
+    }
+
+    /// The same file without its runs and without any budget's carried history: what is
+    /// read of it beside each budget's [`CarriedPart`], its commits, settings and what it
+    /// left out.
+    pub(super) fn shell(&self) -> Self {
+        let wire = &self.wire;
+        Self {
+            wire: PackWire {
+                schema_version: wire.schema_version,
+                repository: wire.repository.clone(),
+                base_ref: wire.base_ref.clone(),
+                analysis: wire.analysis.clone(),
+                commits: wire.commits.clone(),
+                budgets: Vec::new(),
+                catalogs: Vec::new(),
+                reasons: Vec::new(),
+                links: Vec::new(),
+                carried: Vec::new(),
+                earlier: wire.earlier.clone(),
+                runs: Vec::new(),
+                dropped: wire.dropped,
+            },
+        }
+    }
+
+    /// Every budget's carried history apart from the rest, by file and id, each read
+    /// against this file's [`HistoryPack::shell`] by [`HistoryPack::carried_part`].
+    pub(super) fn carried_parts(&self) -> BTreeMap<(String, String), CarriedPart> {
+        let wire = &self.wire;
+        wire.carried
+            .iter()
+            .filter_map(|item| {
+                let own = wire.budgets.get(item.budget)?;
+                let mut named: Vec<usize> = Vec::new();
+                let mut local = |entry: usize| {
+                    named
+                        .iter()
+                        .position(|seen| *seen == entry)
+                        .unwrap_or_else(|| {
+                            named.push(entry);
+                            named.len() - 1
+                        })
+                };
+                let mut item = item.clone();
+                item.budget = local(item.budget);
+                for change in &mut item.remeasured {
+                    change.from = local(change.from);
+                    change.to = local(change.to);
+                }
+                let budgets = named
+                    .iter()
+                    .map(|entry| wire.budgets.get(*entry).cloned())
+                    .collect::<Option<_>>()?;
+                Some((
+                    (own.file.clone(), own.id.clone()),
+                    CarriedPart { budgets, item },
+                ))
+            })
+            .collect()
+    }
+
+    /// The carried history `part` holds, its commits this file's; `None` when it names
+    /// something this file does not hold, or is not valid, as a whole file holding it would
+    /// be refused.
+    pub(super) fn carried_part(&self, part: &CarriedPart) -> Option<CarriedBudget> {
+        let tables = Tables {
+            budgets: &part.budgets,
+            earlier: &self.wire.earlier,
+            commits: &self.wire.commits,
+            carried: std::slice::from_ref(&part.item),
+        };
+        validate_carried(&tables).ok()?;
+        let decoding = Decoding {
+            tables: &tables,
+            order: &|index| index,
+        };
+        Some(decoding.item(&part.item))
     }
 
     /// The commit of the oldest run it holds.
@@ -258,6 +325,28 @@ impl HistoryPack {
     pub(super) fn newest_sha(&self) -> Option<&str> {
         let run = self.wire.runs.last()?;
         self.wire.commits.get(run.commit).map(|c| c.sha.as_str())
+    }
+}
+
+/// One budget's carried history apart from the rest of its file: the declarations it names,
+/// and the history, naming them by their place here.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub(super) struct CarriedPart {
+    budgets: Vec<ListedWire>,
+    item: CarriedWire,
+}
+
+impl CarriedPart {
+    /// What it holds, by count.
+    pub(super) fn counts(&self) -> CarriedCounts {
+        counts_of(&self.item)
+    }
+
+    /// The file and id of the budget it is of.
+    pub(super) fn key(&self) -> Option<(&str, &str)> {
+        self.budgets
+            .get(self.item.budget)
+            .map(|budget| (budget.file.as_str(), budget.id.as_str()))
     }
 }
 
@@ -559,7 +648,7 @@ fn validate(wire: &PackWire) -> Result<(), String> {
             return Err("an unavailable budget names something not listed".into());
         }
     }
-    validate_carried(wire)?;
+    validate_carried(&Tables::of(wire))?;
     for (index, run) in wire.runs.iter().enumerate() {
         let newest = index + 1 == wire.runs.len();
         let expanded = expand(wire, run, newest)?;
@@ -574,7 +663,7 @@ fn validate(wire: &PackWire) -> Result<(), String> {
 /// Every index the carried histories of `wire` name held to its table and in order, every
 /// declaration they name valid and of their own budget, every number finite, and every
 /// limit and deviation not below zero.
-fn validate_carried(wire: &PackWire) -> Result<(), String> {
+fn validate_carried(wire: &Tables<'_>) -> Result<(), String> {
     let declared: Vec<ListedBudget> = wire
         .budgets
         .iter()
@@ -584,7 +673,7 @@ fn validate_carried(wire: &PackWire) -> Result<(), String> {
         .map_err(|reason| format!("a listed budget is not valid: {reason}"))?;
     let earlier = wire.earlier.len();
     let mut items = HashSet::with_capacity(wire.carried.len());
-    for item in &wire.carried {
+    for item in wire.carried {
         let own = declared
             .get(item.budget)
             .map(|budget| (&budget.file, &budget.id));
@@ -694,7 +783,11 @@ fn decode(
     wire: &PackWire,
     order: &dyn Fn(usize) -> usize,
 ) -> BTreeMap<(String, String), CarriedBudget> {
-    let decoding = Decoding { wire, order };
+    let tables = Tables::of(wire);
+    let decoding = Decoding {
+        tables: &tables,
+        order,
+    };
     wire.carried
         .iter()
         .map(|item| {
@@ -705,9 +798,29 @@ fn decode(
         .collect()
 }
 
+/// What a carried history names by index: the declarations and the commits, and the
+/// carried histories themselves, of a whole file or of one budget's part of it.
+struct Tables<'w> {
+    budgets: &'w [ListedWire],
+    earlier: &'w [CommitWire],
+    commits: &'w [CommitWire],
+    carried: &'w [CarriedWire],
+}
+
+impl<'w> Tables<'w> {
+    fn of(wire: &'w PackWire) -> Self {
+        Self {
+            budgets: &wire.budgets,
+            earlier: &wire.earlier,
+            commits: &wire.commits,
+            carried: &wire.carried,
+        }
+    }
+}
+
 /// A file's carried histories being read, their commits placed in commit order by `order`.
 struct Decoding<'w> {
-    wire: &'w PackWire,
+    tables: &'w Tables<'w>,
     order: &'w dyn Fn(usize) -> usize,
 }
 
@@ -715,9 +828,9 @@ impl Decoding<'_> {
     /// Commit `index`: of `earlier`, or past its end of `commits`, where a gradual move's
     /// line can end.
     fn commit(&self, index: usize) -> Commit {
-        let wire = self.wire;
-        wire.earlier.get(index).map_or_else(
-            || commit_of(&wire.commits[index - wire.earlier.len()]),
+        let tables = self.tables;
+        tables.earlier.get(index).map_or_else(
+            || commit_of(&tables.commits[index - tables.earlier.len()]),
             commit_of,
         )
     }
@@ -750,7 +863,7 @@ impl Decoding<'_> {
     }
 
     fn declared(&self, entry: usize) -> (ListedBudget, BudgetExtras) {
-        self.wire.budgets[entry].clone().split()
+        self.tables.budgets[entry].clone().split()
     }
 
     fn step(&self, step: &StepWire) -> CarriedStep {

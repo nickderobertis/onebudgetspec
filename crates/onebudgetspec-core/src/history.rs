@@ -881,12 +881,14 @@ pub(crate) fn analyse_holding(
     let mut rejected = Vec::new();
     let held = window(base, saved, current, most, &mut rejected);
     let positions: Vec<usize> = held.runs.iter().map(|(position, _)| *position).collect();
-    let newest_catalog = held.runs.last().map(|(_, run)| {
-        run.run
-            .catalog
-            .iter()
-            .map(|budget| (budget.file.as_str(), budget.id.as_str()))
-            .collect()
+    let newest_catalog = held.runs.last().map_or(Newest::Unknown, |(_, run)| {
+        Newest::Catalog(
+            run.run
+                .catalog
+                .iter()
+                .map(|budget| (budget.file.as_str(), budget.id.as_str()))
+                .collect(),
+        )
     });
     judge_held(
         &Judged {
@@ -911,10 +913,33 @@ pub(in crate::history) struct Judged<'a> {
     pub reach: Reach,
     /// The base position of each run held, oldest first.
     pub positions: &'a [usize],
-    /// The budgets the newest run held declares, when one is held.
-    pub newest_catalog: Option<std::collections::HashSet<(&'a str, &'a str)>>,
+    /// The budgets the newest run held declares.
+    pub newest_catalog: Newest<'a>,
     /// The compact history the window's analysis starts from.
     pub pack: Option<&'a HistoryPack>,
+}
+
+/// The budgets the newest run held declares, as a history knows them.
+pub(in crate::history) enum Newest<'a> {
+    /// No run is held.
+    Unknown,
+    /// Its catalog.
+    Catalog(std::collections::HashSet<(&'a str, &'a str)>),
+    /// Every budget whose newest reading analysed is at this base position, the newest
+    /// run's: what a held history knows of its newest run's catalog.
+    ReadAt(usize),
+}
+
+impl Newest<'_> {
+    /// Whether the newest run declares budget `id` of `file`, whose newest reading analysed
+    /// is at base position `last`; `None` when no run is held.
+    fn declares(&self, file: &str, id: &str, last: Option<usize>) -> Option<bool> {
+        match self {
+            Self::Unknown => None,
+            Self::Catalog(catalog) => Some(catalog.contains(&(file, id))),
+            Self::ReadAt(newest) => Some(last == Some(*newest)),
+        }
+    }
 }
 
 /// Every budget's history from its `readings`, and, when `current` is given, how each of
@@ -965,6 +990,45 @@ pub(in crate::history) fn judge_each<'a, T: Send, R: Send>(
     reads_of: impl Fn(T) -> ((&'a str, &'a str), Vec<Read<'a>>) + Sync,
     each: impl Fn(BudgetHistory) -> R + Sync,
 ) -> Vec<R> {
+    judge_each_by(held, budgets, current, dated, |budget, judge| {
+        let ((file, id), reads) = reads_of(budget);
+        each(judge.budget(file, id, reads, None))
+    })
+}
+
+/// What [`judge_each_by`] hands each budget's work: what a budget's history is worked out
+/// and its current result judged with.
+pub(in crate::history) struct Judge<'j> {
+    judging: Judging<'j>,
+    carried: &'j BTreeMap<(String, String), CarriedBudget>,
+}
+
+impl Judge<'_> {
+    /// The history of budget `id` of `file` from its `reads`, oldest first, and its
+    /// carried history: `carried` where given, else what the compact history the window
+    /// starts from carries of it.
+    pub(in crate::history) fn budget(
+        &self,
+        file: &str,
+        id: &str,
+        reads: Vec<Read<'_>>,
+        carried: Option<&CarriedBudget>,
+    ) -> BudgetHistory {
+        let carried = carried.or_else(|| self.carried.get(&(file.to_owned(), id.to_owned())));
+        self.judging.budget(file, id, reads, carried)
+    }
+}
+
+/// `work` of each of `budgets`, in their order, as [`judge_each`] does it, each handed what
+/// its history is worked out with, so that it may read the budget's readings itself and
+/// hold them no longer than its history takes.
+pub(in crate::history) fn judge_each_by<'a, T: Send, R: Send>(
+    held: &Judged<'a>,
+    budgets: Vec<T>,
+    current: Option<&'a MeasuredRun>,
+    dated: bool,
+    work: impl Fn(T, &Judge<'_>) -> R + Sync,
+) -> Vec<R> {
     let carried = held
         .pack
         .map(HistoryPack::carried_budgets)
@@ -979,24 +1043,19 @@ pub(in crate::history) fn judge_each<'a, T: Send, R: Send>(
     let current = current
         .filter(|_| current_error.is_none())
         .map(|run| (run, Index::new(run)));
-    let judging = Judging {
-        ctx: &ctx,
-        positions: held.positions,
-        newest_catalog: held.newest_catalog.as_ref(),
-        current: current.as_ref(),
-        current_error: current_error.as_deref(),
+    let judge = Judge {
+        judging: Judging {
+            ctx: &ctx,
+            positions: held.positions,
+            newest_catalog: &held.newest_catalog,
+            current: current.as_ref(),
+            current_error: current_error.as_deref(),
+        },
+        carried: &carried,
     };
     #[cfg(feature = "testing")]
     crate::testing::analysis_begins();
-    side_by_side(budgets, |budget| {
-        let ((file, id), reads) = reads_of(budget);
-        each(judging.budget(
-            file,
-            id,
-            reads,
-            carried.get(&(file.to_owned(), id.to_owned())),
-        ))
-    })
+    side_by_side(budgets, |budget| work(budget, &judge))
 }
 
 /// The fewest budgets that are worth a thread of their own: [`side_by_side`] starts no more
@@ -1098,7 +1157,7 @@ pub(in crate::history) fn readings<'a>(
 struct Judging<'a> {
     ctx: &'a Context<'a>,
     positions: &'a [usize],
-    newest_catalog: Option<&'a std::collections::HashSet<(&'a str, &'a str)>>,
+    newest_catalog: &'a Newest<'a>,
     current: Option<&'a (&'a MeasuredRun, Index<'a>)>,
     current_error: Option<&'a str>,
 }
@@ -1149,7 +1208,8 @@ impl Judging<'_> {
             file: file.to_owned(),
             id: id.to_owned(),
             removed: last.and_then(|last| {
-                removed(base, self.positions, self.newest_catalog, last, file, id)
+                let declared = self.newest_catalog.declares(file, id, Some(last));
+                removed(base, self.positions, declared, last)
             }),
             limit_known_from,
             stretches,
@@ -1159,18 +1219,16 @@ impl Judging<'_> {
     }
 }
 
-/// Where the newest base run, whose catalog is `newest`, no longer declares budget `id` of
-/// `file`, last declared at base position `last`: the first analysed run after it, and the
+/// Where the newest base run no longer declares a budget, as `declared` says, that was last
+/// declared at base position `last`: the first analysed run after it, and the
 /// commits since.
 fn removed(
     base: &Base,
     positions: &[usize],
-    newest: Option<&std::collections::HashSet<(&str, &str)>>,
+    declared: Option<bool>,
     last: usize,
-    file: &str,
-    id: &str,
 ) -> Option<Removed> {
-    if newest?.contains(&(file, id)) {
+    if declared? {
         return None;
     }
     // Positions count from the newest commit, so the first run after `last` is the first

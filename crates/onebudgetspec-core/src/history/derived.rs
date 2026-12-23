@@ -6,25 +6,28 @@
 //! an answer: [`Held::analyse`] gives what [`analyse`](super::analyse) gives over the entries
 //! it was built from.
 
-use std::collections::{BTreeMap, HashSet};
+use std::borrow::Cow;
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use super::pack::Dropped;
+use super::pack::{CarriedPart, Dropped};
 use super::rows::{BudgetRow, budget_row};
 use super::{
     AnalysisSettings, Base, BudgetHistory, CarriedCounts, Commit, HISTORY_COMMITS, History,
-    HistoryPack, Judged, Reach, Read, Reading, Rejected, SampleRange, SavedRuns, Taken, Window,
-    judge_each, readings, replays, same_measurement, side_by_side, window,
+    HistoryPack, Judged, Newest, Reach, Read, Reading, Rejected, SampleRange, SavedRuns, Taken,
+    Window, judge_each_by, readings, replays, same_measurement, window,
 };
 use crate::ListedBudget;
 use crate::comparison::validate_run;
 use crate::measured::SavedAnalysis;
-use crate::measured::{BudgetExtras, Link, ListedWire, MeasuredRun};
+use crate::measured::{BudgetExtras, Link, MeasuredRun};
 
-/// The version of the derived file's layout; a file of another is rebuilt.
-pub(super) const LAYOUT: u32 = 3;
+mod file;
+
+pub(super) use file::Opened;
+#[cfg(any(test, feature = "testing"))]
+pub(crate) use file::{derived_from_view, derived_view};
 
 /// What the cache holds of one repository's base branch.
 #[non_exhaustive]
@@ -47,8 +50,15 @@ pub struct Held {
     positions: Vec<usize>,
     /// Where each run held shows its results, as `positions`.
     run_urls: Vec<Option<String>>,
-    /// The compact history the analysis starts from, without its runs.
+    /// The compact history the analysis starts from, without its runs or any budget's
+    /// carried history, which each budget holds apart.
     pack: Option<HistoryPack>,
+    /// The carried histories of budgets no run held reads, by file then id: what a current
+    /// result declaring one of them is judged with.
+    carried_only: Vec<CarriedPart>,
+    /// The derived file its budgets are read from one at a time, when they were not read
+    /// whole into `budgets`, which is then empty.
+    records: Option<file::Lazy>,
 }
 
 // llmlint: ignore-block[invalid_states_unrepresentable] `run_id` is the id a provider gave the run, opaque to this library; a saved run with a blank one is refused before it enters the cache, and a derived file naming a blank one is damaged and rebuilt (`runs_hold_together`).
@@ -78,6 +88,8 @@ pub struct HeldBudget {
     versions: Vec<(ListedBudget, BudgetExtras)>,
     /// Its reading in every run held that catalogs it, oldest first.
     reads: Vec<HeldRead>,
+    /// What the compact history carried of it from before its runs.
+    part: Option<CarriedPart>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -192,11 +204,8 @@ impl Held {
             run_id: run.run.run_id.clone(),
             analysis: run.analysis.clone(),
         });
-        let pack = windowed.pack.as_deref().map(HistoryPack::without_runs);
-        let mut carried = pack
-            .as_ref()
-            .map(HistoryPack::carried_counts)
-            .unwrap_or_default();
+        let pack = windowed.pack.as_deref();
+        let mut parts = pack.map(HistoryPack::carried_parts).unwrap_or_default();
         let budgets = readings(&windowed.runs)
             .into_iter()
             .map(|((file, id), reads)| {
@@ -225,25 +234,29 @@ impl Held {
                         }
                     })
                     .collect();
+                let part = parts.remove(&(file.to_owned(), id.to_owned()));
                 HeldBudget {
                     file: file.to_owned(),
                     id: id.to_owned(),
-                    carried: carried.remove(&(file.to_owned(), id.to_owned())),
+                    carried: part.as_ref().map(CarriedPart::counts),
                     versions,
                     reads,
+                    part,
                 }
             })
             .collect();
         Self {
             reach: windowed.reach,
-            dropped: pack.as_ref().and_then(HistoryPack::dropped),
+            dropped: pack.and_then(HistoryPack::dropped),
             base,
             budgets,
             rejected,
             newest,
             positions,
             run_urls,
-            pack,
+            pack: pack.map(HistoryPack::shell),
+            carried_only: parts.into_values().collect(),
+            records: None,
         }
     }
 
@@ -272,7 +285,7 @@ impl Held {
             .collect()
     }
 
-    /// Budget `id` of `file`.
+    /// Budget `id` of `file`, of a history read whole, as [`held`](super::held) gives it.
     #[must_use]
     pub fn budget(&self, file: &str, id: &str) -> Option<&HeldBudget> {
         self.budgets
@@ -382,10 +395,10 @@ impl Held {
     /// id, and whether the newest run held declares it, which every budget the history
     /// counts as declared is. Where `dated`, each point holds only its commit's time, as
     /// rows need.
-    pub(super) fn analyse_each<R: Send>(
-        &self,
+    pub(super) fn analyse_each<'h, R: Send>(
+        &'h self,
         landed: Option<usize>,
-        current: Option<&MeasuredRun>,
+        current: Option<&'h MeasuredRun>,
         settings: &AnalysisSettings,
         dated: bool,
         keep: impl Fn(&str, &str, bool) -> bool,
@@ -393,59 +406,168 @@ impl Held {
     ) -> Vec<R> {
         let scope = Scope::of(self, landed, current);
         let newest = scope.positions.last().copied();
-        let last_kept = |budget: &HeldBudget| {
-            budget
-                .reads
-                .iter()
-                .rev()
-                .map(|read| read.position)
-                .find(|position| scope.keeps(*position))
-        };
-        let newest_catalog: HashSet<(&str, &str)> = self
-            .budgets
+        // Every budget a valid `current` declares, by file then id, and whether a budget
+        // held is it: one declared by `current` alone has no reads.
+        let valid = current.filter(|current| validate_run(&current.run).is_ok());
+        let mut declared: Vec<(&str, &str)> = valid
             .iter()
-            .filter(|budget| newest.is_some() && last_kept(budget) == newest)
+            .flat_map(|run| &run.run.catalog)
             .map(|budget| (budget.file.as_str(), budget.id.as_str()))
             .collect();
-        // Every budget a run kept reads, and every one a valid `current` declares, as
-        // `judge_held` takes them: a budget declared by `current` alone has no reads.
-        let mut chosen: BTreeMap<(&str, &str), Option<&HeldBudget>> = BTreeMap::new();
-        for budget in &self.budgets {
-            let key = (budget.file.as_str(), budget.id.as_str());
-            if last_kept(budget).is_some() && keep(key.0, key.1, newest_catalog.contains(&key)) {
-                chosen.insert(key, Some(budget));
+        declared.sort_unstable();
+        declared.dedup();
+        let mut found = vec![false; declared.len()];
+        let mut chosen: Vec<Chosen<'h>> = Vec::new();
+        // Every budget a run kept reads, and every one `current` declares, as `judge_held`
+        // takes them, given whether it is a budget held and its newest reading kept.
+        let mut consider = |file: Cow<'h, str>,
+                            id: Cow<'h, str>,
+                            kept: Option<Option<usize>>,
+                            source: Source<'h>| {
+            let at = declared.binary_search(&(file.as_ref(), id.as_ref())).ok();
+            if let Some(at) = at {
+                found[at] = true;
+            }
+            let last_kept = kept.flatten();
+            let in_newest = newest.is_some() && last_kept == newest;
+            let reads = last_kept.is_some() && keep(&file, &id, in_newest);
+            if reads || (at.is_some() && keep(&file, &id, in_newest)) {
+                chosen.push(Chosen {
+                    file,
+                    id,
+                    source,
+                    reads,
+                });
+            }
+        };
+        let complete = match &self.records {
+            None => {
+                for budget in &self.budgets {
+                    let last_kept = budget
+                        .reads
+                        .iter()
+                        .rev()
+                        .map(|read| read.position)
+                        .find(|position| scope.keeps(*position));
+                    consider(
+                        Cow::Borrowed(&budget.file),
+                        Cow::Borrowed(&budget.id),
+                        Some(last_kept),
+                        Source::Budget(budget),
+                    );
+                }
+                for part in &self.carried_only {
+                    if let Some((file, id)) = part.key() {
+                        consider(
+                            Cow::Borrowed(file),
+                            Cow::Borrowed(id),
+                            None,
+                            Source::Carried(part),
+                        );
+                    }
+                }
+                true
+            }
+            Some(records) => records.scan(|scanned| {
+                let last_kept = scanned.budget.then(|| {
+                    scanned
+                        .positions
+                        .iter()
+                        .rev()
+                        .copied()
+                        .find(|position| scope.keeps(*position))
+                });
+                consider(
+                    Cow::Owned(scanned.file),
+                    Cow::Owned(scanned.id),
+                    last_kept,
+                    Source::Record(scanned.location),
+                );
+            }),
+        };
+        if !complete {
+            return Vec::new();
+        }
+        for ((file, id), found) in declared.iter().zip(found) {
+            if !found && keep(file, id, false) {
+                chosen.push(Chosen {
+                    file: Cow::Borrowed(file),
+                    id: Cow::Borrowed(id),
+                    source: Source::Declared,
+                    reads: false,
+                });
             }
         }
-        let valid = current.filter(|current| validate_run(&current.run).is_ok());
-        for declared in valid.iter().flat_map(|run| &run.run.catalog) {
-            let key = (declared.file.as_str(), declared.id.as_str());
-            if !chosen.contains_key(&key) && keep(key.0, key.1, newest_catalog.contains(&key)) {
-                chosen.insert(key, None);
-            }
-        }
+        chosen.sort_by(|left, right| (&left.file, &left.id).cmp(&(&right.file, &right.id)));
         let judged = Judged {
             base: &self.base,
             settings,
             reach: self.reach,
             positions: &scope.positions,
-            newest_catalog: newest.map(|_| newest_catalog),
+            newest_catalog: newest.map_or(Newest::Unknown, Newest::ReadAt),
             pack: self.pack.as_ref(),
         };
-        judge_each(
-            &judged,
-            chosen.into_iter().collect(),
-            current,
-            dated,
-            |(key, budget)| {
-                #[cfg(test)]
-                analysed::record(&self.base.repository, key);
-                let reads = budget.map_or_else(Vec::new, |budget| {
+        judge_each_by(&judged, chosen, current, dated, |chosen, judge| {
+            #[cfg(test)]
+            analysed::record(&self.base.repository, (&chosen.file, &chosen.id));
+            let record;
+            let (budget, part) = match chosen.source {
+                Source::Budget(budget) => (Some(budget), budget.part.as_ref()),
+                Source::Carried(part) => (None, Some(part)),
+                Source::Declared => (None, None),
+                Source::Record(location) => {
+                    record = self
+                        .records
+                        .as_ref()?
+                        .read(&location, &chosen.file, &chosen.id)?;
+                    (record.budget.as_ref(), record.part.as_ref())
+                }
+            };
+            let reads = match budget {
+                Some(budget) if chosen.reads => {
                     budget.reads_where(|position| scope.keeps(position))
-                });
-                (key, reads)
-            },
-            each,
-        )
+                }
+                _ => Vec::new(),
+            };
+            let carried = match part {
+                Some(part) => {
+                    let carried = self.pack.as_ref().and_then(|pack| pack.carried_part(part));
+                    if carried.is_none() {
+                        self.damaged();
+                        return None;
+                    }
+                    carried
+                }
+                None => None,
+            };
+            Some(each(judge.budget(
+                &chosen.file,
+                &chosen.id,
+                reads,
+                carried.as_ref(),
+            )))
+        })
+        .into_iter()
+        .collect::<Option<Vec<R>>>()
+        .unwrap_or_default()
+    }
+
+    /// This with every budget its derived file holds read into it, when it was opened to be
+    /// read one budget at a time; `None` where they do not hold together.
+    pub(super) fn whole(self) -> Option<Self> {
+        file::whole(self)
+    }
+
+    /// Whether what was read of its derived file one budget at a time did not hold
+    /// together: an answer worked out from it is no answer, and the file is rebuilt.
+    pub(super) fn is_damaged(&self) -> bool {
+        self.records.as_ref().is_some_and(file::Lazy::is_damaged)
+    }
+
+    fn damaged(&self) {
+        if let Some(records) = &self.records {
+            records.mark_damaged();
+        }
     }
 
     /// `each` of the row [`overview`](super::overview) gives of every budget of a file and
@@ -480,123 +602,28 @@ impl Held {
 
     /// The derived file: this, and the names of what it was built from.
     pub(super) fn to_file(&self, built_from: &[String]) -> Vec<u8> {
-        let file = DerivedFile {
-            layout: LAYOUT,
-            built_from: built_from.to_vec(),
-            repository: self.base.repository.clone(),
-            base_ref: self.base.base_ref.clone(),
-            commits: self.base.commits.iter().map(CommitDoc::new).collect(),
-            reach: match self.reach {
-                Reach::Limited => ReachDoc::Limited,
-                _ => ReachDoc::Full,
-            },
-            rejected: self
-                .rejected
-                .iter()
-                .map(|rejected| [rejected.name.clone(), rejected.reason.clone()])
-                .collect(),
-            positions: self.positions.clone(),
-            run_urls: self.run_urls.clone(),
-            newest: self.newest.clone(),
-            pack: self.pack.clone(),
-            budgets: self
-                .budgets
-                .iter()
-                .map(|budget| BudgetDoc {
-                    file: budget.file.clone(),
-                    id: budget.id.clone(),
-                    versions: budget
-                        .versions
-                        .iter()
-                        .map(|(declared, extras)| VersionDoc {
-                            threshold: declared.threshold.to_bits(),
-                            listed: ListedWire::new(declared, Some(extras)),
-                        })
-                        .collect(),
-                    reads: budget.reads.iter().map(ReadDoc::new).collect(),
-                    encoded: None,
-                    encoded_bytes: None,
-                })
-                .collect(),
-        };
-        file.encode()
+        file::write(self, built_from)
     }
 
-    /// What a derived file holds, when it is of this layout, names a repository and the
-    /// branch `base_ref` it is kept under, was built from exactly `built_from` and holds
-    /// together; `None` for one that is missing, unreadable, of another layout or branch,
-    /// names no repository, or is behind, or whose parts disagree, its compact history among
-    /// them.
+    /// What a derived file holds, read whole, when it is of this layout or the one before,
+    /// names a repository and the branch `base_ref` it is kept under, was built from exactly
+    /// `built_from` and holds together; `None` for one that is missing, unreadable, of
+    /// another layout or branch, names no repository, or is behind, or whose parts
+    /// disagree, its compact history among them.
+    #[cfg(test)]
     pub(super) fn from_file(bytes: &[u8], base_ref: &str, built_from: &[String]) -> Option<Self> {
-        let (mut file, sections) = DerivedFile::split(bytes)?;
-        if file.layout != LAYOUT || file.built_from != built_from || !file.runs_hold_together() {
-            return None;
-        }
-        // It names a repository and the branch it is kept under: a blank repository or another
-        // branch is no history this cache built.
-        if file.repository.trim().is_empty() || file.base_ref != base_ref {
-            return None;
-        }
-        // The compact history it carries is of its own repository and base branch.
-        if file.pack.as_ref().is_some_and(|pack| {
-            pack.repository() != file.repository || pack.base_ref() != file.base_ref
-        }) {
-            return None;
-        }
-        // Each commit it names has a hash, and no hash is named twice.
-        if !super::store::distinct_names(file.commits.iter().map(|commit| commit.sha.as_str())) {
-            return None;
-        }
-        let commits: Vec<Commit> = file.commits.into_iter().map(CommitDoc::commit).collect();
-        let count = commits.len();
-        let mut carried = file
-            .pack
-            .as_ref()
-            .map(HistoryPack::carried_counts)
-            .unwrap_or_default();
-        let mut held_positions = vec![false; count];
-        for position in &file.positions {
-            if let Some(held) = held_positions.get_mut(*position) {
-                *held = true;
-            }
-        }
-        let documents: Vec<(BudgetDoc, &[u8])> = std::mem::take(&mut file.budgets)
-            .into_iter()
-            .zip(sections)
-            .collect();
-        let read = side_by_side(documents, |(doc, section)| {
-            HeldBudget::read(doc, section, count, &held_positions)
-        });
-        let mut budgets: Vec<HeldBudget> = read.into_iter().collect::<Option<_>>()?;
-        for budget in &mut budgets {
-            budget.carried = carried.remove(&(budget.file.clone(), budget.id.clone()));
-        }
-        // Runs are held oldest first, so their positions, counted from the newest commit,
-        // fall; budgets are held once each, by file then id.
-        let budgets_ordered = budgets
-            .windows(2)
-            .all(|pair: &[HeldBudget]| (&pair[0].file, &pair[0].id) < (&pair[1].file, &pair[1].id));
-        if !budgets_ordered || file.positions.iter().any(|position| *position >= count) {
-            return None;
-        }
-        Some(Self {
-            base: Base::new(file.repository, file.base_ref, commits),
-            reach: match file.reach {
-                ReachDoc::Full => Reach::Full,
-                ReachDoc::Limited => Reach::Limited,
-            },
-            budgets,
-            rejected: file
-                .rejected
-                .into_iter()
-                .map(|[name, reason]| Rejected { name, reason })
-                .collect(),
-            dropped: file.pack.as_ref().and_then(HistoryPack::dropped),
-            newest: file.newest,
-            positions: file.positions,
-            run_urls: file.run_urls,
-            pack: file.pack,
-        })
+        file::read_whole(bytes, base_ref, built_from)
+    }
+
+    /// What derived file `value` holds, as [`Held::from_file`] reads it, but with its
+    /// budgets read one at a time as a question works them out; a file of the layout before
+    /// is read whole, and said to be.
+    pub(super) fn open(
+        value: Box<dyn crate::history::cache::CachedValue>,
+        base_ref: &str,
+        built_from: &[String],
+    ) -> Option<Opened> {
+        file::open(value, base_ref, built_from)
     }
 }
 
@@ -682,709 +709,26 @@ impl HeldBudget {
             })
             .collect()
     }
-
-    /// The budget `doc` and its encoded readings `section` describe, of a history of
-    /// `count` commits whose runs are at `held_positions`, when it holds together.
-    fn read(doc: BudgetDoc, section: &[u8], count: usize, held_positions: &[bool]) -> Option<Self> {
-        {
-            let versions: Vec<(ListedBudget, BudgetExtras)> = doc
-                .versions
-                .into_iter()
-                .map(|version| {
-                    let (mut declared, extras) = version.listed.split();
-                    declared.threshold = finite(version.threshold)?;
-                    crate::comparison::validate_declarations([&declared]).ok()?;
-                    Some((declared, extras))
-                })
-                .collect::<Option<_>>()?;
-            // Each encoded reading is checked as it is decoded, then those the header holds.
-            let encoded = doc.encoded.unwrap_or(0);
-            let reads: Option<Vec<HeldRead>> = DerivedFile::decoded(encoded, section)
-                .and_then(|decoded| {
-                    let mut reads = Vec::with_capacity(encoded + doc.reads.len());
-                    for read in decoded {
-                        reads.push(read?.held(versions.len(), count)?);
-                    }
-                    Some(reads)
-                })
-                .and_then(|mut reads| {
-                    for read in doc.reads {
-                        reads.push(read.held(versions.len(), count)?);
-                    }
-                    Some(reads)
-                });
-            let own = versions
-                .iter()
-                .all(|(declared, _)| declared.file == doc.file && declared.id == doc.id);
-            let reads = reads?;
-            // Its reads are its own runs', oldest first, each at most once.
-            let ordered = reads
-                .windows(2)
-                .all(|pair| pair[0].position > pair[1].position)
-                && reads
-                    .iter()
-                    .all(|read| held_positions.get(read.position) == Some(&true));
-            // It was built from its readings, so it has one at least, and a version is
-            // added only where a read changes it: the first read takes the first, and
-            // each next read keeps its version or takes the next, ending at the last.
-            // An empty budget would otherwise pass every check above.
-            let versioned = reads.first().is_some_and(|read| read.version == 0)
-                && reads.windows(2).all(|pair| {
-                    pair[1]
-                        .version
-                        .checked_sub(pair[0].version)
-                        .is_some_and(|step| step <= 1)
-                })
-                && reads
-                    .last()
-                    .is_some_and(|read| read.version + 1 == versions.len());
-            if !own || !ordered || !versioned {
-                return None;
-            }
-            Some(HeldBudget {
-                file: doc.file,
-                id: doc.id,
-                carried: None,
-                versions,
-                reads,
-            })
-        }
-    }
 }
 
-#[derive(Serialize, Deserialize)]
-struct DerivedFile {
-    layout: u32,
-    built_from: Vec<String>,
-    repository: String,
-    base_ref: String,
-    commits: Vec<CommitDoc>,
-    reach: ReachDoc,
-    rejected: Vec<[String; 2]>,
-    positions: Vec<usize>,
-    run_urls: Vec<Option<String>>,
-    newest: Option<NewestRun>,
-    pack: Option<HistoryPack>,
-    budgets: Vec<BudgetDoc>,
+/// A budget a question works out, and where its readings and carried history are read from.
+struct Chosen<'h> {
+    file: Cow<'h, str>,
+    id: Cow<'h, str>,
+    source: Source<'h>,
+    /// Whether its readings are read: a budget a run kept reads, rather than one the
+    /// current result alone asks about.
+    reads: bool,
 }
 
-impl DerivedFile {
-    /// Whether its runs are held oldest first, their positions, counted from the newest
-    /// commit, falling, each with an address that is absent or not blank, as a run is
-    /// refused with a blank one, and its newest run named by an id that is not blank exactly
-    /// when it holds one.
-    fn runs_hold_together(&self) -> bool {
-        self.positions.windows(2).all(|pair| pair[0] > pair[1])
-            && self.run_urls.len() == self.positions.len()
-            && self
-                .run_urls
-                .iter()
-                .flatten()
-                .all(|url| !url.trim().is_empty())
-            && self.newest.is_some() != self.positions.is_empty()
-            && self
-                .newest
-                .as_ref()
-                .is_none_or(|newest| !newest.run_id.trim().is_empty())
-    }
-}
-
-#[derive(Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum ReachDoc {
-    Full,
-    Limited,
-}
-
-#[derive(Serialize, Deserialize)]
-struct CommitDoc {
-    sha: String,
-    summary: String,
-    author: String,
-    committed_at: DateTime<Utc>,
-    url: Option<String>,
-}
-
-impl CommitDoc {
-    fn new(commit: &Commit) -> Self {
-        Self {
-            sha: commit.sha.clone(),
-            summary: commit.summary.clone(),
-            author: commit.author.clone(),
-            committed_at: commit.committed_at,
-            url: commit.url.clone(),
-        }
-    }
-
-    fn commit(self) -> Commit {
-        Commit {
-            sha: self.sha,
-            summary: self.summary,
-            author: self.author,
-            committed_at: self.committed_at,
-            url: self.url,
-        }
-    }
-}
-
-#[derive(Serialize, Deserialize)]
-struct BudgetDoc {
-    file: String,
-    id: String,
-    versions: Vec<VersionDoc>,
-    /// Its readings; in the file itself they follow the header, encoded, and here they
-    /// are empty, `encoded` counting them.
-    #[serde(default)]
-    reads: Vec<ReadDoc>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    encoded: Option<usize>,
-    /// The bytes its encoded readings take.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    encoded_bytes: Option<usize>,
-}
-
-/// A declaration, its limit kept as its bits so it reads back exactly.
-#[derive(Serialize, Deserialize)]
-struct VersionDoc {
-    threshold: u64,
-    listed: ListedWire,
-}
-
-/// A reading, every figure kept as its bits so it reads back exactly.
-#[derive(Serialize, Deserialize)]
-struct ReadDoc {
-    position: usize,
-    version: usize,
-    reading: ReadingDoc,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    measured_at: Option<DateTime<Utc>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    started_at: Option<DateTime<Utc>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    ended_at: Option<DateTime<Utc>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    link: Option<Link>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    samples: Option<(u32, u64, u64)>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    sample_values: Vec<u64>,
-}
-
-impl ReadDoc {
-    fn new(read: &HeldRead) -> Self {
-        Self {
-            position: read.position,
-            version: read.version,
-            reading: match &read.reading {
-                Ok(value) => ReadingDoc::Value(value.to_bits()),
-                Err(reason) => ReadingDoc::Reason(reason.clone()),
-            },
-            measured_at: read.measured_at,
-            started_at: read.started_at,
-            ended_at: read.ended_at,
-            link: read.link().cloned(),
-            samples: read
-                .samples()
-                .map(|range| (range.count, range.low.to_bits(), range.high.to_bits())),
-            sample_values: read
-                .sample_values()
-                .iter()
-                .map(|value| value.to_bits())
-                .collect(),
-        }
-    }
-
-    /// The reading, when it names a declaration and commit there are and every figure it
-    /// holds is finite, a sample range's lowest no higher than its highest and every sample
-    /// inside it.
-    fn held(self, versions: usize, commits: usize) -> Option<HeldRead> {
-        let backwards = matches!(
-            (self.started_at, self.ended_at),
-            (Some(start), Some(end)) if end < start
-        );
-        if self.version >= versions || self.position >= commits || backwards {
-            return None;
-        }
-        let reading = match self.reading {
-            ReadingDoc::Value(bits) => Ok(finite(bits)?),
-            ReadingDoc::Reason(reason) => Err(reason),
-        };
-        let samples = match self.samples {
-            Some((count, low, high)) => {
-                let (low, high) = (finite(low)?, finite(high)?);
-                if low > high || count == 0 {
-                    return None;
-                }
-                Some(SampleRange { count, low, high })
-            }
-            None => None,
-        };
-        let sample_values: Vec<f64> = self
-            .sample_values
-            .into_iter()
-            .map(finite)
-            .collect::<Option<_>>()?;
-        if sample_values.len() != samples.map_or(0, |range| range.count as usize) {
-            return None;
-        }
-        if let Some(range) = samples
-            && sample_values
-                .iter()
-                .any(|value| *value < range.low || *value > range.high)
-        {
-            return None;
-        }
-        Some(HeldRead {
-            position: self.position,
-            version: self.version,
-            reading,
-            measured_at: self.measured_at,
-            started_at: self.started_at,
-            ended_at: self.ended_at,
-            stated: Stated::held(self.link, samples, sample_values),
-        })
-    }
-}
-
-// The file as written: an 8-byte little-endian length, that many bytes of JSON holding every
-// part but the readings, then each budget's readings in its order, each as `ReadDoc::write`
-// writes it. A query parses one compact section rather than a million JSON objects.
-impl DerivedFile {
-    fn encode(mut self) -> Vec<u8> {
-        let mut readings = Vec::new();
-        for budget in &mut self.budgets {
-            let reads = std::mem::take(&mut budget.reads);
-            let before = readings.len();
-            for read in &reads {
-                read.write(&mut readings);
-            }
-            budget.encoded = Some(reads.len());
-            budget.encoded_bytes = Some(readings.len() - before);
-        }
-        let header = serde_json::to_vec(&self).unwrap_or_default();
-        let mut bytes = Vec::with_capacity(8 + header.len() + readings.len());
-        bytes.extend_from_slice(&(header.len() as u64).to_le_bytes());
-        bytes.extend_from_slice(&header);
-        bytes.extend_from_slice(&readings);
-        bytes
-    }
-
-    /// The file `bytes` hold, every reading decoded but none yet checked; `None` for bytes
-    /// that are not one, or hold anything after its last reading.
-    #[cfg(any(test, feature = "testing"))]
-    fn decode(bytes: &[u8]) -> Option<Self> {
-        let (mut file, sections) = Self::split(bytes)?;
-        for (budget, section) in file.budgets.iter_mut().zip(sections) {
-            budget.reads = Self::readings(budget, section)?;
-        }
-        Some(file)
-    }
-
-    /// The header `bytes` hold, and each budget's section of encoded readings, in order;
-    /// `None` for bytes that are not a derived file, or whose sections do not end where the
-    /// file does.
-    fn split(bytes: &[u8]) -> Option<(Self, Vec<&[u8]>)> {
-        let (length, rest) = bytes.split_first_chunk::<8>()?;
-        let length = usize::try_from(u64::from_le_bytes(*length)).ok()?;
-        let header = rest.get(..length)?;
-        let mut readings = Cursor(rest.get(length..)?);
-        let file: Self = serde_json::from_slice(header).ok()?;
-        let sections = file
-            .budgets
-            .iter()
-            .map(|budget| readings.bytes(budget.encoded_bytes.unwrap_or(0)))
-            .collect::<Option<Vec<&[u8]>>>()?;
-        readings.0.is_empty().then_some((file, sections))
-    }
-
-    /// The `encoded` readings `section` holds of `budget`, and nothing else.
-    #[cfg(any(test, feature = "testing"))]
-    fn readings(budget: &BudgetDoc, section: &[u8]) -> Option<Vec<ReadDoc>> {
-        let count = budget.encoded.unwrap_or(0);
-        let mut reads = Vec::with_capacity(count + budget.reads.len());
-        for read in Self::decoded(count, section)? {
-            reads.push(read?);
-        }
-        Some(reads)
-    }
-
-    /// Each of the `count` readings `section` holds, decoded in turn, `None` for one that
-    /// does not decode and, after the last, for bytes left over; `None` at once for a
-    /// count the section cannot hold.
-    fn decoded(count: usize, section: &[u8]) -> Option<impl Iterator<Item = Option<ReadDoc>>> {
-        // Every reading takes at least 3 bytes, so no count claims more than are there.
-        if count > section.len() / 3 {
-            return None;
-        }
-        let mut cursor = Cursor(section);
-        let mut left = count;
-        Some(std::iter::from_fn(move || {
-            if left == 0 {
-                // Past the last reading: nothing more, or one `None` for bytes left over.
-                return (!cursor.0.is_empty()).then(|| {
-                    cursor.0 = &[];
-                    None
-                });
-            }
-            left -= 1;
-            let read = ReadDoc::read(&mut cursor);
-            if read.is_none() {
-                left = 0;
-                cursor.0 = &[];
-            }
-            Some(read)
-        }))
-    }
-}
-
-/// What is left of a derived file's readings.
-struct Cursor<'a>(&'a [u8]);
-
-impl<'a> Cursor<'a> {
-    fn bytes(&mut self, count: usize) -> Option<&'a [u8]> {
-        let all: &'a [u8] = self.0;
-        let (taken, rest) = all.split_at_checked(count)?;
-        self.0 = rest;
-        Some(taken)
-    }
-
-    fn byte(&mut self) -> Option<u8> {
-        self.bytes(1).map(|taken| taken[0])
-    }
-
-    fn u64(&mut self) -> Option<u64> {
-        Some(u64::from_le_bytes(self.bytes(8)?.try_into().ok()?))
-    }
-
-    fn number(&mut self) -> Option<u64> {
-        let mut value = 0u64;
-        for shift in (0..64).step_by(7) {
-            let byte = self.byte()?;
-            let payload = u64::from(byte & 0x7f);
-            let shifted = payload.checked_shl(shift)?;
-            // A payload whose high bits a shift would drop overflows: the encoding is damaged.
-            if shifted >> shift != payload {
-                return None;
-            }
-            value |= shifted;
-            if byte & 0x80 == 0 {
-                return Some(value);
-            }
-        }
-        None
-    }
-
-    fn index(&mut self) -> Option<usize> {
-        usize::try_from(self.number()?).ok()
-    }
-
-    fn text(&mut self) -> Option<String> {
-        let length = self.index()?;
-        String::from_utf8(self.bytes(length)?.to_vec()).ok()
-    }
-
-    fn time(&mut self) -> Option<DateTime<Utc>> {
-        let seconds = i64::from_le_bytes(self.bytes(8)?.try_into().ok()?);
-        let nanos = u32::from_le_bytes(self.bytes(4)?.try_into().ok()?);
-        DateTime::from_timestamp(seconds, nanos)
-    }
-}
-
-fn write_number(out: &mut Vec<u8>, mut value: u64) {
-    loop {
-        let low = u8::try_from(value & 0x7f).unwrap_or_default();
-        value >>= 7;
-        if value == 0 {
-            out.push(low);
-            return;
-        }
-        out.push(low | 0x80);
-    }
-}
-
-fn write_text(out: &mut Vec<u8>, text: &str) {
-    write_number(out, text.len() as u64);
-    out.extend_from_slice(text.as_bytes());
-}
-
-fn write_time(out: &mut Vec<u8>, at: DateTime<Utc>) {
-    out.extend_from_slice(&at.timestamp().to_le_bytes());
-    out.extend_from_slice(&at.timestamp_subsec_nanos().to_le_bytes());
-}
-
-/// What a reading's first byte says it holds after its position and declaration.
-mod holds {
-    pub const VALUE: u8 = 1;
-    pub const MEASURED_AT: u8 = 2;
-    pub const STARTED_AT: u8 = 4;
-    pub const ENDED_AT: u8 = 8;
-    pub const LINK: u8 = 16;
-    pub const SAMPLES: u8 = 32;
-    pub const SAMPLE_VALUES: u8 = 64;
-}
-
-impl ReadDoc {
-    /// Append this reading: its position and declaration as variable-length numbers, a byte
-    /// saying which parts follow, then its value's bits or its reason, its times as seconds
-    /// and nanoseconds, its link, its sample range and its samples' bits.
-    fn write(&self, out: &mut Vec<u8>) {
-        write_number(out, self.position as u64);
-        write_number(out, self.version as u64);
-        let mut flags = 0;
-        for (present, flag) in [
-            (matches!(self.reading, ReadingDoc::Value(_)), holds::VALUE),
-            (self.measured_at.is_some(), holds::MEASURED_AT),
-            (self.started_at.is_some(), holds::STARTED_AT),
-            (self.ended_at.is_some(), holds::ENDED_AT),
-            (self.link.is_some(), holds::LINK),
-            (self.samples.is_some(), holds::SAMPLES),
-            (!self.sample_values.is_empty(), holds::SAMPLE_VALUES),
-        ] {
-            if present {
-                flags |= flag;
-            }
-        }
-        out.push(flags);
-        match &self.reading {
-            ReadingDoc::Value(bits) => out.extend_from_slice(&bits.to_le_bytes()),
-            ReadingDoc::Reason(reason) => write_text(out, reason),
-        }
-        for at in [self.measured_at, self.started_at, self.ended_at]
-            .into_iter()
-            .flatten()
-        {
-            write_time(out, at);
-        }
-        if let Some(link) = &self.link {
-            write_text(out, link.url());
-            write_text(out, link.label());
-        }
-        if let Some((count, low, high)) = self.samples {
-            write_number(out, u64::from(count));
-            out.extend_from_slice(&low.to_le_bytes());
-            out.extend_from_slice(&high.to_le_bytes());
-        }
-        if !self.sample_values.is_empty() {
-            write_number(out, self.sample_values.len() as u64);
-            for bits in &self.sample_values {
-                out.extend_from_slice(&bits.to_le_bytes());
-            }
-        }
-    }
-
-    /// The reading `cursor` starts with, as [`ReadDoc::write`] wrote it; `None` when it is
-    /// cut short, names a time past the calendar, a link that is not one, or a flag no
-    /// reading writes.
-    fn read(cursor: &mut Cursor<'_>) -> Option<Self> {
-        let position = cursor.index()?;
-        let version = cursor.index()?;
-        let flags = cursor.byte()?;
-        if flags >= 128 {
-            return None;
-        }
-        let has = |flag: u8| flags & flag != 0;
-        let reading = if has(holds::VALUE) {
-            ReadingDoc::Value(cursor.u64()?)
-        } else {
-            ReadingDoc::Reason(cursor.text()?)
-        };
-        let mut time = |flag: u8| -> Option<Option<DateTime<Utc>>> {
-            if has(flag) {
-                cursor.time().map(Some)
-            } else {
-                Some(None)
-            }
-        };
-        let measured_at = time(holds::MEASURED_AT)?;
-        let started_at = time(holds::STARTED_AT)?;
-        let ended_at = time(holds::ENDED_AT)?;
-        let link = if has(holds::LINK) {
-            let url = cursor.text()?;
-            let label = cursor.text()?;
-            Some(Link::new(url, label).ok()?)
-        } else {
-            None
-        };
-        let samples = if has(holds::SAMPLES) {
-            let count = u32::try_from(cursor.number()?).ok()?;
-            Some((count, cursor.u64()?, cursor.u64()?))
-        } else {
-            None
-        };
-        let sample_values = if has(holds::SAMPLE_VALUES) {
-            let count = cursor.index()?;
-            if count > cursor.0.len() / 8 {
-                return None;
-            }
-            (0..count).map(|_| cursor.u64()).collect::<Option<_>>()?
-        } else {
-            Vec::new()
-        };
-        Some(Self {
-            position,
-            version,
-            reading,
-            measured_at,
-            started_at,
-            ended_at,
-            link,
-            samples,
-            sample_values,
-        })
-    }
-}
-
-/// A derived file as JSON, its readings among the rest, for a test to damage and write back
-/// with [`derived_from_view`]; `None` for bytes that are not one.
-#[cfg(any(test, feature = "testing"))]
-#[must_use]
-pub(crate) fn derived_view(bytes: &[u8]) -> Option<serde_json::Value> {
-    serde_json::to_value(DerivedFile::decode(bytes)?).ok()
-}
-
-/// The bytes of the derived file `view` describes, written whatever it holds, for a test
-/// to see a damaged one read as none; `None` for a view not of its shape.
-#[cfg(any(test, feature = "testing"))]
-#[must_use]
-pub(crate) fn derived_from_view(view: &serde_json::Value) -> Option<Vec<u8>> {
-    let file: DerivedFile = serde_json::from_value(view.clone()).ok()?;
-    Some(file.encode())
-}
-
-/// A figure written as its bits, held to be finite as every saved figure is.
-#[derive(Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum ReadingDoc {
-    Value(u64),
-    Reason(String),
-}
-
-/// The finite number `bits` are; `None` for one that is not.
-fn finite(bits: u64) -> Option<f64> {
-    Some(f64::from_bits(bits)).filter(|figure| figure.is_finite())
-}
-
-#[cfg(test)]
-mod tests {
-    use serde_json::{Value, json};
-
-    use super::Held;
-    use crate::testing::{BudgetScenario, Scenario};
-
-    /// One way to damage a derived file.
-    type Damage = Box<dyn Fn(&mut Value)>;
-
-    /// A held history of two budgets over 12 commits, one taking 3 samples a measurement.
-    fn held() -> Held {
-        let mut scenario = Scenario::new(29, 12);
-        let mut sampled = BudgetScenario::new("a-build", 50.0, 2.0);
-        sampled.samples = 3;
-        scenario.budgets = vec![sampled, BudgetScenario::new("b-size", 10.0, 1.0)];
-        let generated = scenario.generate();
-        Held::from_runs(generated.base.clone(), &generated.saved())
-    }
-
-    #[test]
-    fn a_derived_file_whose_parts_disagree_is_rebuilt_rather_than_read() {
-        let held = held();
-        let built_from = vec!["entry e".to_owned()];
-        let written: Value = super::derived_view(&held.to_file(&built_from)).unwrap();
-        let base_ref = held.base.base_ref.clone();
-        let read = |file: &Value, from: &[String]| {
-            Held::from_file(&super::derived_from_view(file).unwrap(), &base_ref, from)
-        };
-        assert_eq!(read(&written, &built_from), Some(held));
-        assert_eq!(read(&written, &[]), None, "behind what is held");
-        let nan = f64::NAN.to_bits();
-        let far = 1.0e9_f64.to_bits();
-        let damages: [(&str, Damage); 11] = [
-            ("another layout", Box::new(|file| file["layout"] = json!(0))),
-            (
-                "runs out of order",
-                Box::new(|file| {
-                    file["positions"].as_array_mut().unwrap().reverse();
-                }),
-            ),
-            (
-                "a run past the branch",
-                Box::new(|file| file["positions"][0] = json!(1000)),
-            ),
-            (
-                "budgets out of order",
-                Box::new(|file| {
-                    file["budgets"].as_array_mut().unwrap().reverse();
-                }),
-            ),
-            (
-                "a declaration of another budget",
-                Box::new(|file| {
-                    file["budgets"][0]["versions"][0]["listed"]["id"] = json!("other");
-                }),
-            ),
-            (
-                "reads out of order",
-                Box::new(|file| {
-                    file["budgets"][0]["reads"]
-                        .as_array_mut()
-                        .unwrap()
-                        .reverse();
-                }),
-            ),
-            (
-                "a measurement ending before it began",
-                Box::new(|file| {
-                    let read = &mut file["budgets"][0]["reads"][0];
-                    let (start, end) = (read["started_at"].clone(), read["ended_at"].clone());
-                    assert_ne!(start, end);
-                    read["started_at"] = end;
-                    read["ended_at"] = start;
-                }),
-            ),
-            (
-                "a reading of no declaration",
-                Box::new(|file| {
-                    file["budgets"][0]["reads"][0]["version"] = json!(9);
-                }),
-            ),
-            (
-                "a value that is not finite",
-                Box::new(move |file| {
-                    file["budgets"][0]["reads"][0]["reading"] = json!({"value": nan});
-                }),
-            ),
-            (
-                "samples lowest above highest",
-                Box::new(|file| {
-                    let samples = &mut file["budgets"][0]["reads"][0]["samples"];
-                    let (low, high) = (samples[1].clone(), samples[2].clone());
-                    samples[1] = high;
-                    samples[2] = low;
-                    samples[0] = json!(3);
-                }),
-            ),
-            (
-                "a sample outside its range",
-                Box::new(move |file| {
-                    let read = &mut file["budgets"][0]["reads"][0];
-                    assert_eq!(read["sample_values"].as_array().map(Vec::len), Some(3));
-                    read["sample_values"][0] = json!(far);
-                }),
-            ),
-        ];
-        for (damage, apply) in damages {
-            let mut file = written.clone();
-            apply(&mut file);
-            assert_eq!(read(&file, &built_from), None, "{damage}");
-        }
-    }
-
-    #[test]
-    fn a_number_whose_high_bits_would_be_dropped_is_damaged() {
-        let mut most = vec![0xff_u8; 9];
-        most.push(0x01);
-        assert_eq!(super::Cursor(&most).number(), Some(u64::MAX));
-        let mut over = vec![0xff_u8; 9];
-        over.push(0x02);
-        assert_eq!(super::Cursor(&over).number(), None);
-    }
+/// Where a budget's readings and carried history are read from.
+enum Source<'h> {
+    /// Held in memory.
+    Budget(&'h HeldBudget),
+    /// Its carried history alone, held in memory.
+    Carried(&'h CarriedPart),
+    /// A record of the derived file, read as the budget is worked out.
+    Record(file::Location),
+    /// Nothing: a budget the current result alone declares.
+    Declared,
 }

@@ -2386,28 +2386,25 @@ fn a_derived_file_with_impossible_samples_or_an_overflowing_number_is_rebuilt() 
     }
 
     // The first reading's position, written again as ten bytes that give the same value
-    // but for a bit past 64, its budget's section and the header's length grown to hold
-    // them: a decoder dropping that bit would read the file as it was.
+    // but for a bit past 64, its record's length grown to hold them: a decoder dropping
+    // that bit would read the file as it was.
     {
         let mut values = memory.0.lock().unwrap();
         let bytes = values.get_mut(derived_key).unwrap();
-        let length = usize::try_from(u64::from_le_bytes(bytes[..8].try_into().unwrap())).unwrap();
-        let mut header: serde_json::Value = serde_json::from_slice(&bytes[8..8 + length]).unwrap();
-        let readings = bytes[8 + length..].to_vec();
-        let first = readings.iter().position(|byte| byte & 0x80 == 0).unwrap() + 1;
+        let mut raw = Raw::of(bytes);
+        let first = raw
+            .readings
+            .iter()
+            .position(|byte| byte & 0x80 == 0)
+            .unwrap()
+            + 1;
         assert_eq!(first, 1, "a position of one byte");
-        let mut overflowing = vec![readings[0] | 0x80];
+        let mut overflowing = vec![raw.readings[0] | 0x80];
         overflowing.extend([0x80; 8]);
         overflowing.push(0x02);
-        let grown = overflowing.len() - first;
-        let section = &mut header["budgets"][0]["encoded_bytes"];
-        *section = serde_json::json!(section.as_u64().unwrap() + grown as u64);
-        let header = serde_json::to_vec(&header).unwrap();
-        let mut damaged = (header.len() as u64).to_le_bytes().to_vec();
-        damaged.extend_from_slice(&header);
-        damaged.extend_from_slice(&overflowing);
-        damaged.extend_from_slice(&readings[first..]);
-        *bytes = damaged;
+        overflowing.extend_from_slice(&raw.readings[first..]);
+        raw.readings = overflowing;
+        *bytes = raw.bytes(0);
     }
     assert_eq!(history::held(&store, &unit).unwrap(), held);
     assert_eq!(
@@ -2542,16 +2539,92 @@ impl Layout {
     }
 }
 
-/// A derived file whose bytes do not hold together, in its header or in a reading, is read
-/// as none and rebuilt from the entries held.
+/// A derived file of one budget taken apart as it is written: the JSON at its head, then
+/// its one record's length, the record's kind, file, id and positions, its JSON, and its
+/// readings.
+#[derive(Clone)]
+struct Raw {
+    head: serde_json::Value,
+    prefix: Vec<u8>,
+    doc: serde_json::Value,
+    readings: Vec<u8>,
+}
+
+/// A variable-length number at the start of `bytes`, and the bytes it takes.
+fn number(bytes: &[u8]) -> (usize, usize) {
+    let mut value = 0;
+    for (index, byte) in bytes.iter().enumerate() {
+        value |= usize::from(byte & 0x7f) << (7 * index);
+        if byte & 0x80 == 0 {
+            return (value, index + 1);
+        }
+    }
+    panic!("a number cut short")
+}
+
+impl Raw {
+    fn of(derived: &[u8]) -> Self {
+        let length = usize::try_from(u64::from_le_bytes(derived[..8].try_into().unwrap())).unwrap();
+        let head: serde_json::Value = serde_json::from_slice(&derived[8..8 + length]).unwrap();
+        assert_eq!(head["records"], 1, "one budget");
+        let rest = &derived[8 + length..];
+        let record = usize::try_from(u64::from_le_bytes(rest[..8].try_into().unwrap())).unwrap();
+        let body = &rest[8..];
+        assert_eq!(body.len(), record, "one record ending the file");
+        // Its kind, then its file and id as lengths and text, then its positions.
+        let mut at = 1;
+        for _ in 0..2 {
+            let (text, taken) = number(&body[at..]);
+            at += taken + text;
+        }
+        let (positions, taken) = number(&body[at..]);
+        at += taken;
+        for _ in 0..positions {
+            at += number(&body[at..]).1;
+        }
+        let prefix = body[..at].to_vec();
+        let (doc, taken) = number(&body[at..]);
+        at += taken;
+        Self {
+            head,
+            prefix,
+            doc: serde_json::from_slice(&body[at..at + doc]).unwrap(),
+            readings: body[at + doc..].to_vec(),
+        }
+    }
+
+    /// The file it describes, its record's length stated `more` bytes longer than it is.
+    fn bytes(&self, more: u64) -> Vec<u8> {
+        let head = serde_json::to_vec(&self.head).unwrap();
+        let doc = serde_json::to_vec(&self.doc).unwrap();
+        let mut body = self.prefix.clone();
+        let mut length = doc.len();
+        loop {
+            let low = u8::try_from(length & 0x7f).unwrap();
+            length >>= 7;
+            if length == 0 {
+                body.push(low);
+                break;
+            }
+            body.push(low | 0x80);
+        }
+        body.extend_from_slice(&doc);
+        body.extend_from_slice(&self.readings);
+        let mut bytes = (head.len() as u64).to_le_bytes().to_vec();
+        bytes.extend_from_slice(&head);
+        bytes.extend_from_slice(&(body.len() as u64 + more).to_le_bytes());
+        bytes.extend_from_slice(&body);
+        bytes
+    }
+}
+
+/// A derived file whose bytes do not hold together, in its head, its record or a reading,
+/// is read as none and rebuilt from the entries held.
 #[test]
 fn a_derived_file_whose_bytes_do_not_hold_together_is_rebuilt() {
     let case = DerivedCase::new();
-    let derived = &case.derived;
-    let length = usize::try_from(u64::from_le_bytes(derived[..8].try_into().unwrap())).unwrap();
-    let header: serde_json::Value = serde_json::from_slice(&derived[8..8 + length]).unwrap();
-    let readings = derived[8 + length..].to_vec();
-    assert_eq!(header["budgets"].as_array().unwrap().len(), 1, "one budget");
+    let raw = Raw::of(&case.derived);
+    let readings = raw.readings.clone();
     let Layout {
         flags,
         first_time,
@@ -2559,78 +2632,72 @@ fn a_derived_file_whose_bytes_do_not_hold_together_is_rebuilt() {
         sample_values,
     } = Layout::of(&readings);
 
-    let write = |header: &serde_json::Value, readings: &[u8]| {
-        let header = serde_json::to_vec(header).unwrap();
-        let mut bytes = (header.len() as u64).to_le_bytes().to_vec();
-        bytes.extend_from_slice(&header);
-        bytes.extend_from_slice(readings);
+    let write = |bytes: Vec<u8>| {
         case.memory
             .0
             .lock()
             .unwrap()
             .insert(DERIVED_KEY.to_owned(), bytes);
     };
-    let with = |pointer: &str, change: &dyn Fn(u64) -> u64| {
-        let mut header = header.clone();
-        let at = header.pointer_mut(pointer).unwrap();
-        *at = serde_json::json!(change(at.as_u64().unwrap()));
-        header
-    };
-    let at = |offset: usize, bytes: &[u8]| {
-        let mut changed = readings.clone();
-        changed[offset..offset + bytes.len()].copy_from_slice(bytes);
+    let with = |change: &dyn Fn(&mut Raw)| {
+        let mut changed = raw.clone();
+        change(&mut changed);
         changed
     };
-    let one_more = [&readings[..], &[0]].concat();
-    let raw_damages: Vec<(&str, serde_json::Value, Vec<u8>)> = vec![
+    let at = |offset: usize, bytes: &[u8]| {
+        with(&|raw| raw.readings[offset..offset + bytes.len()].copy_from_slice(bytes))
+    };
+    // Taken apart and put together again, it is read as it is, nothing rebuilt.
+    write(raw.bytes(0));
+    assert_eq!(history::held(&case.store, &case.unit).unwrap(), case.held);
+    assert_eq!(case.memory.value(DERIVED_KEY), Some(raw.bytes(0)));
+    let raw_damages: Vec<(&str, Vec<u8>)> = vec![
+        ("a record past the end of the file", raw.bytes(5)),
         (
-            "a section past the end of the file",
-            with("/budgets/0/encoded_bytes", &|bytes| bytes + 5),
-            readings.clone(),
+            "a byte after the last record",
+            [raw.bytes(0), vec![0]].concat(),
         ),
         (
-            "a byte after the last section",
-            header.clone(),
-            one_more.clone(),
+            "more records than the file holds",
+            with(&|raw| raw.head["records"] = serde_json::json!(2)).bytes(0),
         ),
         (
-            "more readings than the section could hold",
-            with("/budgets/0/encoded", &|_| 1_000_000),
-            readings.clone(),
+            "more readings than the record could hold",
+            with(&|raw| raw.doc["encoded"] = serde_json::json!(1_000_000)).bytes(0),
         ),
         (
-            "a byte after a section's last reading",
-            with("/budgets/0/encoded_bytes", &|bytes| bytes + 1),
-            one_more,
+            "a byte after a record's last reading",
+            with(&|raw| raw.readings.push(0)).bytes(0),
         ),
         (
-            "a flag no reading writes",
-            header.clone(),
-            at(2, &[flags | 0x80]),
+            "positions other than its readings'",
+            with(&|raw| {
+                let last = raw.prefix.len() - 1;
+                raw.prefix[last] = raw.prefix[last].wrapping_add(1) & 0x7f;
+            })
+            .bytes(0),
         ),
+        (
+            "a kind no record is",
+            with(&|raw| raw.prefix[0] = 7).bytes(0),
+        ),
+        ("a flag no reading writes", at(2, &[flags | 0x80]).bytes(0)),
         (
             "a time outside the calendar",
-            header.clone(),
-            at(first_time, &i64::MAX.to_le_bytes()),
+            at(first_time, &i64::MAX.to_le_bytes()).bytes(0),
         ),
         (
             "an address that is not http",
-            header.clone(),
-            at(url_text, b"ftpss"),
+            at(url_text, b"ftpss").bytes(0),
         ),
-        (
-            "text that is not UTF-8",
-            header.clone(),
-            at(url_text, &[0xff]),
-        ),
+        ("text that is not UTF-8", at(url_text, &[0xff]).bytes(0)),
         (
             "more sample values than are left",
-            header.clone(),
-            at(sample_values, &[0x7f]),
+            at(sample_values, &[0x7f]).bytes(0),
         ),
     ];
-    for (what, header, readings) in raw_damages {
-        write(&header, &readings);
+    for (what, bytes) in raw_damages {
+        write(bytes);
         case.rebuilt(what);
     }
 }

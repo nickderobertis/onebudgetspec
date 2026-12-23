@@ -144,6 +144,103 @@ pub trait Cache: Send + Sync {
         let _ = (key, claim);
         Ok(())
     }
+
+    /// The value held under `key`, opened to be read a part at a time, or `None` when it
+    /// holds none. Every part read is of the value as it was opened, whatever is put
+    /// under `key` meanwhile. Unless a cache reads parts of its own, the value is got
+    /// whole with [`Cache::get`] and its parts read from memory.
+    ///
+    /// # Errors
+    /// When the cache cannot be asked.
+    fn open(&self, key: &str) -> Result<Option<Box<dyn CachedValue>>, CacheError> {
+        Ok(self
+            .get(key)?
+            .map(|bytes| Box::new(InMemory(bytes)) as Box<dyn CachedValue>))
+    }
+}
+
+/// A value [`Cache::open`] opened, read a part at a time.
+pub trait CachedValue: Send + Sync {
+    /// How many bytes it holds.
+    fn size(&self) -> u64;
+
+    /// Fill `buffer` with its bytes from `offset` on.
+    ///
+    /// # Errors
+    /// When they cannot be read, or run past its end.
+    fn read_at(&self, offset: u64, buffer: &mut [u8]) -> Result<(), CacheError>;
+}
+
+/// `bytes`, as a value opened to be read a part at a time.
+#[cfg(test)]
+pub(crate) fn in_memory(bytes: Vec<u8>) -> Box<dyn CachedValue> {
+    Box::new(InMemory(bytes))
+}
+
+/// A value got whole, its parts read from memory.
+struct InMemory(Vec<u8>);
+
+impl CachedValue for InMemory {
+    fn size(&self) -> u64 {
+        self.0.len() as u64
+    }
+
+    fn read_at(&self, offset: u64, buffer: &mut [u8]) -> Result<(), CacheError> {
+        let part = usize::try_from(offset)
+            .ok()
+            .and_then(|start| self.0.get(start..start.checked_add(buffer.len())?))
+            .ok_or_else(|| CacheError::new("a part past the end of a cached value"))?;
+        buffer.copy_from_slice(part);
+        Ok(())
+    }
+}
+
+/// A value of the host cache: its file, held open, so that a value put meanwhile, which
+/// replaces the file, leaves what is read of this one whole.
+struct OpenFile {
+    file: File,
+    size: u64,
+    path: PathBuf,
+}
+
+impl CachedValue for OpenFile {
+    fn size(&self) -> u64 {
+        self.size
+    }
+
+    fn read_at(&self, offset: u64, buffer: &mut [u8]) -> Result<(), CacheError> {
+        let past = || CacheError::new(format!("{} is shorter than it was", self.path.display()));
+        if offset
+            .checked_add(buffer.len() as u64)
+            .is_none_or(|end| end > self.size)
+        {
+            return Err(past());
+        }
+        read_exact_at(&self.file, buffer, offset).map_err(|error| {
+            CacheError::new(format!("{} cannot be read: {error}", self.path.display()))
+        })
+    }
+}
+
+#[cfg(unix)]
+fn read_exact_at(file: &File, buffer: &mut [u8], offset: u64) -> io::Result<()> {
+    std::os::unix::fs::FileExt::read_exact_at(file, buffer, offset)
+}
+
+#[cfg(windows)]
+fn read_exact_at(file: &File, mut buffer: &mut [u8], mut offset: u64) -> io::Result<()> {
+    while !buffer.is_empty() {
+        match std::os::windows::fs::FileExt::seek_read(file, buffer, offset) {
+            Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
+            Ok(read) => {
+                buffer = &mut std::mem::take(&mut buffer)[read..];
+                offset += read as u64;
+            }
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
 }
 
 /// The default cache: one directory per host and user, shared by every program that uses
@@ -313,6 +410,22 @@ impl Cache for HostCache {
 
     fn put(&self, key: &str, value: &[u8]) -> Result<(), CacheError> {
         write_atomically(&self.value_path(key), value).map_err(|error| self.failed(&error))
+    }
+
+    fn open(&self, key: &str) -> Result<Option<Box<dyn CachedValue>>, CacheError> {
+        // A file that cannot be opened is fetched again, never an error, as for `get`.
+        let path = self.value_path(key);
+        let Ok(file) = File::open(&path) else {
+            return Ok(None);
+        };
+        let Ok(metadata) = file.metadata() else {
+            return Ok(None);
+        };
+        Ok(Some(Box::new(OpenFile {
+            file,
+            size: metadata.len(),
+            path,
+        })))
     }
 
     fn claim(

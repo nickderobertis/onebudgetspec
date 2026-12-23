@@ -27,8 +27,10 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use super::cache::{CLAIM_SECONDS, Cache, CacheError, ClaimState, HostCache, Mark, ProgramCache};
-use super::derived::Held;
+use super::cache::{
+    CLAIM_SECONDS, Cache, CacheError, CachedValue, ClaimState, HostCache, Mark, ProgramCache,
+};
+use super::derived::{Held, Opened};
 use super::provider::{
     CommitsQuery, Cost, EntriesQuery, ListedCommit, ListedEntry, ProgramProvider, Provider,
     ProviderError,
@@ -239,7 +241,7 @@ pub fn refresh(store: &Store, units: &[Unit]) -> Result<Vec<Refreshed>, HistoryE
             let reader = Reader { store, unit };
             reader.look_all(started)?;
             let (found, waiting) = reader.look_for_changes(started)?;
-            let held = reader.held_now()?;
+            let held = reader.held_opened()?;
             let after = store.spent();
             Ok(Refreshed {
                 repository: unit.repository.clone(),
@@ -265,6 +267,32 @@ pub fn held(store: &Store, unit: &Unit) -> Result<Held, HistoryError> {
         reader.look_all(Utc::now())?;
     }
     reader.held_now()
+}
+
+/// What the cache holds of `unit`, as [`held`] gives it, but with its budgets read from its
+/// derived file one at a time as a question works them out, never whole; where what is
+/// read of it does not hold together ([`Held::is_damaged`]), [`held_rebuilt`] gives it
+/// again.
+///
+/// # Errors
+/// As [`held`].
+pub(crate) fn held_opened(store: &Store, unit: &Unit) -> Result<Held, HistoryError> {
+    checked(unit)?;
+    let reader = Reader { store, unit };
+    if !reader.ever_held()? {
+        reader.look_all(Utc::now())?;
+    }
+    reader.held_opened()
+}
+
+/// What the cache holds of `unit`, rebuilt from the entries held whatever its derived file
+/// holds, with no provider request, and stored.
+///
+/// # Errors
+/// When the cache fails.
+pub(crate) fn held_rebuilt(store: &Store, unit: &Unit) -> Result<Held, HistoryError> {
+    checked(unit)?;
+    Reader { store, unit }.held_rebuilt()
 }
 
 /// The result a change at `head_sha` saved, from the cache, else from the provider. When it
@@ -556,8 +584,14 @@ const FINGERPRINT_ENDS: usize = 64 * 1024;
 fn fingerprint(bytes: &[u8]) -> String {
     let head = &bytes[..bytes.len().min(FINGERPRINT_ENDS)];
     let tail = &bytes[bytes.len().saturating_sub(FINGERPRINT_ENDS)..];
+    fingerprinted(bytes.len() as u64, head, tail)
+}
+
+/// The [`fingerprint`] of a file of `length` bytes that begins with `head` and ends with
+/// `tail`, each its first and last [`FINGERPRINT_ENDS`] bytes.
+fn fingerprinted(length: u64, head: &[u8], tail: &[u8]) -> String {
     let mut hasher = Sha256::new();
-    hasher.update((bytes.len() as u64).to_le_bytes());
+    hasher.update(length.to_le_bytes());
     hasher.update(head);
     hasher.update(tail);
     hasher
@@ -674,6 +708,93 @@ impl Bundle {
     }
 }
 
+/// An entry as the cache holds it, its frame read and its contents left where they are until
+/// asked for: what choosing entries and answering from a current derived file read of it.
+enum Framed {
+    /// Opened in the cache: each file's name, digest, and where its content lies.
+    Stored {
+        value: Box<dyn CachedValue>,
+        files: Vec<(String, u64, u64)>,
+    },
+    /// Held whole, as just fetched or read.
+    Held(Bundle),
+}
+
+impl Framed {
+    /// The entry `value` holds, by its frame alone, which is read as [`Bundle::read`] reads
+    /// it; `None` for one whose frame is damaged.
+    fn read(value: Box<dyn CachedValue>) -> Option<Self> {
+        let size = value.size();
+        let read = |offset: u64, length: u64| -> Option<Vec<u8>> {
+            let mut bytes = vec![0; usize::try_from(length).ok()?];
+            value.read_at(offset, &mut bytes).ok()?;
+            Some(bytes)
+        };
+        let magic = BUNDLE_MAGIC.len() as u64;
+        if size < magic || read(0, magic)? != BUNDLE_MAGIC {
+            return None;
+        }
+        let length = |offset: u64| -> Option<u64> {
+            let bytes = read(offset, 8)?;
+            Some(u64::from_le_bytes(bytes.try_into().ok()?))
+        };
+        let mut offset = magic;
+        let mut files = Vec::new();
+        while offset < size {
+            let name = length(offset)?;
+            offset = offset.checked_add(8)?;
+            if offset.checked_add(name)? > size {
+                return None;
+            }
+            let name = String::from_utf8(read(offset, name)?).ok()?;
+            offset = offset.checked_add(name.len() as u64 + 32)?;
+            let content = length(offset)?;
+            offset = offset.checked_add(8)?;
+            if offset.checked_add(content)? > size {
+                return None;
+            }
+            files.push((name, offset, content));
+            offset += content;
+        }
+        let known = files
+            .iter()
+            .all(|(name, _, _)| [PACK_FILE, ROLLING_FILE, RUN_FILE].contains(&name.as_str()));
+        (known && distinct_names(files.iter().map(|(name, _, _)| name.as_str())))
+            .then_some(Self::Stored { value, files })
+    }
+
+    /// The [`fingerprint`] of its file `name`, when it holds one, read from its ends alone.
+    fn fingerprint(&self, name: &str) -> Option<String> {
+        match self {
+            Self::Held(bundle) => bundle.file(name).map(fingerprint),
+            Self::Stored { value, files } => {
+                let (_, offset, length) = files.iter().find(|(file, _, _)| file == name)?;
+                let ends = FINGERPRINT_ENDS as u64;
+                let read = |from: u64, count: u64| -> Option<Vec<u8>> {
+                    let mut bytes = vec![0; usize::try_from(count).ok()?];
+                    value.read_at(offset + from, &mut bytes).ok()?;
+                    Some(bytes)
+                };
+                let head = read(0, (*length).min(ends))?;
+                let tail = read(length.saturating_sub(ends), (*length).min(ends))?;
+                Some(fingerprinted(*length, &head, &tail))
+            }
+        }
+    }
+
+    /// Its files whole, their contents unchecked, as [`Reader::entry`] gives them.
+    fn bundle(self) -> Option<Bundle> {
+        match self {
+            Self::Held(bundle) => Some(bundle),
+            Self::Stored { value, .. } => {
+                let mut bytes = vec![0; usize::try_from(value.size()).ok()?];
+                value.read_at(0, &mut bytes).ok()?;
+                Bundle::read(&bytes)
+            }
+        }
+    }
+}
+
 /// The branch a compact history names, read without the rest of it.
 #[derive(Deserialize)]
 struct PackBranch {
@@ -719,7 +840,7 @@ impl KeyKind {
 /// What the derived file of a unit is built from, and how.
 enum Sources {
     /// Compact histories, the first the one whose commits the base branch comes from.
-    Packs(Vec<(String, Bundle)>),
+    Packs(Vec<(String, Framed)>),
     /// A 20-commit file, or one run, and the commits listed.
     Limited {
         key: String,
@@ -1008,9 +1129,9 @@ impl Reader<'_> {
     }
 
     /// What compact history entry `key` covers, from beside it, else worked out from it.
-    fn summary(&self, key: &str, bundle: &mut Bundle) -> Result<Summary, HistoryError> {
+    fn summary(&self, key: &str, framed: &mut Framed) -> Result<Summary, HistoryError> {
         let summary_key = self.key(KeyKind::Summary, key);
-        let pack_sha256 = bundle.file(PACK_FILE).map(fingerprint);
+        let pack_sha256 = framed.fingerprint(PACK_FILE);
         if let Some(summary) = self
             .cache()
             .get(&summary_key)?
@@ -1023,7 +1144,11 @@ impl Reader<'_> {
         {
             return Ok(summary);
         }
-        *bundle = self.whole(key, std::mem::take(bundle))?;
+        let held = std::mem::replace(framed, Framed::Held(Bundle::default()));
+        let bundle = match held.bundle() {
+            Some(bundle) => self.whole(key, bundle)?,
+            None => self.whole(key, self.entry(key)?)?,
+        };
         let pack_sha256 = bundle.file(PACK_FILE).map(fingerprint);
         let summary = bundle
             .file(PACK_FILE)
@@ -1057,6 +1182,7 @@ impl Reader<'_> {
             seal: pack_sha256.as_deref().map(|pack| summary.sealed(pack)),
             ..summary
         };
+        *framed = Framed::Held(bundle);
         self.put_json(&summary_key, &summary)?;
         Ok(summary)
     }
@@ -1064,12 +1190,12 @@ impl Reader<'_> {
     /// The compact histories a history needs, each fetched once: the newest, and each other
     /// saved since its oldest run whose result it lacks, as where two base pushes overlapped.
     /// The first is the one whose commits the base branch comes from.
-    fn packs(&self, listing: &StoredListing) -> Result<Vec<(String, Bundle)>, HistoryError> {
+    fn packs(&self, listing: &StoredListing) -> Result<Vec<(String, Framed)>, HistoryError> {
         let entries = base_entries(listing, &self.unit.base_ref)
             .filter(|entry| !entry.expired || self.holds(&entry.key));
         let mut covered: HashSet<String> = HashSet::new();
         let mut since = None;
-        let mut chosen: Vec<(String, Bundle, Summary)> = Vec::new();
+        let mut chosen: Vec<(String, Framed, Summary)> = Vec::new();
         for entry in entries {
             if !chosen.is_empty()
                 && (covered.contains(&entry.head_sha)
@@ -1077,7 +1203,7 @@ impl Reader<'_> {
             {
                 continue;
             }
-            let mut bundle = self.entry(&entry.key)?;
+            let mut bundle = self.entry_framed(&entry.key)?;
             let summary = self.summary(&entry.key, &mut bundle)?;
             // A host lists an entry under a branch, but one whose compact history names
             // another is not this unit's: it neither covers runs nor sets how far back to
@@ -1126,11 +1252,24 @@ impl Reader<'_> {
 
     fn holds(&self, key: &str) -> bool {
         self.cache()
-            .get(&self.key(KeyKind::Entry, key))
+            .open(&self.key(KeyKind::Entry, key))
             .ok()
             .flatten()
-            .and_then(|bytes| Bundle::read(&bytes))
+            .and_then(Framed::read)
             .is_some()
+    }
+
+    /// Entry `key` as the cache holds it, by its frame, else downloaded once as
+    /// [`Reader::entry`] downloads it.
+    fn entry_framed(&self, key: &str) -> Result<Framed, HistoryError> {
+        if let Some(framed) = self
+            .cache()
+            .open(&self.key(KeyKind::Entry, key))?
+            .and_then(Framed::read)
+        {
+            return Ok(framed);
+        }
+        Ok(Framed::Held(self.entry(key)?))
     }
 
     /// The newest results entry of a base run, which holds the 20-commit file or the run.
@@ -1334,8 +1473,8 @@ impl Reader<'_> {
         }
     }
 
-    /// What is held now, from the derived file when it is current, else rebuilt and stored.
-    fn held_now(&self) -> Result<Held, HistoryError> {
+    /// What the derived file is built from, the names it states of them, and its key.
+    fn derived_sources(&self) -> Result<(Sources, Vec<String>, String), HistoryError> {
         let sources = self.sources()?;
         let built_from: Vec<String> = match &sources {
             Sources::Packs(packs) => packs
@@ -1352,33 +1491,95 @@ impl Reader<'_> {
                 .collect(),
             Sources::Nothing => Vec::new(),
         };
-        let derived_key = self.key(KeyKind::Derived, &self.unit.base_ref);
-        if let Some(held) = self
+        Ok((
+            sources,
+            built_from,
+            self.key(KeyKind::Derived, &self.unit.base_ref),
+        ))
+    }
+
+    /// What is held now, from the derived file when it is current, its budgets read one at
+    /// a time as a question works them out; a file of the layout before is read whole and
+    /// written again in this one, and one that is not current is rebuilt and stored.
+    fn held_opened(&self) -> Result<Held, HistoryError> {
+        let (sources, built_from, derived_key) = self.derived_sources()?;
+        match self
             .cache()
-            .get(&derived_key)?
-            .and_then(|bytes| Held::from_file(&bytes, &self.unit.base_ref, &built_from))
+            .open(&derived_key)?
+            .and_then(|value| Held::open(value, &self.unit.base_ref, &built_from))
         {
-            return Ok(held);
+            Some(Opened::Lazily(held)) => Ok(held),
+            Some(Opened::Migrated(held)) => {
+                self.cache().put(&derived_key, &held.to_file(&built_from))?;
+                Ok(held)
+            }
+            None => self.rebuild(sources, &built_from, &derived_key),
         }
+    }
+
+    /// What is held now, as [`Reader::held_opened`] gives it but read whole.
+    fn held_now(&self) -> Result<Held, HistoryError> {
+        let (sources, built_from, derived_key) = self.derived_sources()?;
+        let opened = self
+            .cache()
+            .open(&derived_key)?
+            .and_then(|value| Held::open(value, &self.unit.base_ref, &built_from));
+        match opened {
+            Some(Opened::Lazily(held)) => match held.whole() {
+                Some(held) => Ok(held),
+                None => self.rebuild(sources, &built_from, &derived_key),
+            },
+            Some(Opened::Migrated(held)) => {
+                self.cache().put(&derived_key, &held.to_file(&built_from))?;
+                Ok(held)
+            }
+            None => self.rebuild(sources, &built_from, &derived_key),
+        }
+    }
+
+    /// What is held, rebuilt from the entries held whatever the derived file holds, and
+    /// stored.
+    fn held_rebuilt(&self) -> Result<Held, HistoryError> {
+        let (sources, built_from, derived_key) = self.derived_sources()?;
+        self.rebuild(sources, &built_from, &derived_key)
+    }
+
+    /// What `sources` hold, built and stored as the derived file under `derived_key`.
+    fn rebuild(
+        &self,
+        sources: Sources,
+        built_from: &[String],
+        derived_key: &str,
+    ) -> Result<Held, HistoryError> {
         // Rebuilt from the entries' contents, so each is checked whole first.
         let sources = match sources {
             Sources::Packs(packs) => Sources::Packs(
                 packs
                     .into_iter()
-                    .map(|(key, bundle)| Ok((key.clone(), self.whole(&key, bundle)?)))
+                    .map(|(key, framed)| {
+                        let bundle = match framed.bundle() {
+                            Some(bundle) => bundle,
+                            None => self.entry(&key)?,
+                        };
+                        Ok((key.clone(), Framed::Held(self.whole(&key, bundle)?)))
+                    })
                     .collect::<Result<_, HistoryError>>()?,
             ),
             other => other,
         };
         let held = self.build(sources);
-        self.cache().put(&derived_key, &held.to_file(&built_from))?;
+        self.cache().put(derived_key, &held.to_file(built_from))?;
         Ok(held)
     }
 
     fn build(&self, sources: Sources) -> Held {
         let mut saved = SavedRuns::new();
         let (repository, base_ref, commits) = match sources {
-            Sources::Packs(mut packs) => {
+            Sources::Packs(packs) => {
+                let mut packs: Vec<(String, Bundle)> = packs
+                    .into_iter()
+                    .filter_map(|(key, framed)| Some((key, framed.bundle()?)))
+                    .collect();
                 // A host lists an entry under a branch, but only a compact history that
                 // itself names this unit's branch is read as it: one naming another is left
                 // out, its branch, commits and runs alike.

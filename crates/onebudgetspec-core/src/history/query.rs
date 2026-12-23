@@ -39,12 +39,13 @@ use super::documents::{
     IndexRemoved, IndexRow, ListedUnit, Shift, ShiftsUnit, TreeChild, TreeKind,
 };
 use super::rows::{budget_row, position_of};
+use super::store::{held_opened, held_rebuilt};
 use super::{
     AnalysisSettings, Baseline, BudgetHistory, BudgetRow, BudgetState, ChangeKind, ChangeQuery,
     Commit, Dropped, EarlierLeftOut, Found, Held, History, HistoryChange, HistoryError,
     HistorySetup, Measurements, Reach, RegressionState, Rejected, Store, Stretch, Suspects, Totals,
-    Unit, Window, between, held, held_branch_head, held_change_result, overview, refresh,
-    refreshed_at, totals,
+    Unit, Window, between, held_branch_head, held_change_result, overview, refresh, refreshed_at,
+    totals,
 };
 use crate::Direction;
 use crate::config::{self, Analysis, ConfigError, Sources};
@@ -136,17 +137,40 @@ impl<'a> Reader<'a> {
             .ok_or_else(|| QueryError::Invalid(format!("no repository {named}")))
     }
 
+    /// `work` of what the cache holds of `unit`, its budgets read from its derived file one
+    /// at a time as `work` works them out; where what was read did not hold together, the
+    /// derived file is rebuilt and `work` done again over it.
+    fn with_held<T>(
+        &self,
+        unit: &Unit,
+        work: impl Fn(&Held) -> Result<T, QueryError>,
+    ) -> Result<T, QueryError> {
+        let held = held_opened(self.store, unit)?;
+        let done = work(&held);
+        if !held.is_damaged() {
+            release(held);
+            return done;
+        }
+        // Let go of the file read before it is written again.
+        drop((done, held));
+        let held = held_rebuilt(self.store, unit)?;
+        let done = work(&held);
+        release(held);
+        done
+    }
+
     /// What the cache holds of `unit`, judged by its own settings.
     fn load(&self, unit: &Unit) -> Result<Loaded, QueryError> {
-        let held = held(self.store, unit)?;
-        let analysis = self.analysis_of(&held)?;
-        let history = held.analyse(None, &analysis.values());
-        Ok(Loaded {
-            refreshed_at: refreshed_at(self.store, unit)?,
-            unit: unit.clone(),
-            held,
-            analysis,
-            history,
+        self.with_held(unit, |held| {
+            let analysis = self.analysis_of(held)?;
+            let history = held.analyse(None, &analysis.values());
+            Ok(Loaded {
+                refreshed_at: refreshed_at(self.store, unit)?,
+                unit: unit.clone(),
+                held: held.clone(),
+                analysis,
+                history,
+            })
         })
     }
 
@@ -164,17 +188,18 @@ impl<'a> Reader<'a> {
         window: &Window,
         each: impl Fn(BudgetRow) -> Option<R> + Sync,
     ) -> Result<(Summary, Vec<R>), QueryError> {
-        let held = held(self.store, unit)?;
-        let analysis = self.analysis_of(&held)?;
-        let rows = held.each_row(
-            &analysis.values(),
-            &unit.repository,
-            window,
-            |_, _| true,
-            each,
-        );
-        let summary = Summary::new(unit, &held, analysis, refreshed_at(self.store, unit)?);
-        Ok((summary, rows))
+        self.with_held(unit, |held| {
+            let analysis = self.analysis_of(held)?;
+            let rows = held.each_row(
+                &analysis.values(),
+                &unit.repository,
+                window,
+                |_, _| true,
+                &each,
+            );
+            let summary = Summary::new(unit, held, analysis, refreshed_at(self.store, unit)?);
+            Ok((summary, rows))
+        })
     }
 
     /// The shifts of `unit` that began inside `window`, unranked, and its settings; each
@@ -185,27 +210,28 @@ impl<'a> Reader<'a> {
         unit: &Unit,
         window: Option<&Window>,
     ) -> Result<(ShiftsUnit, Vec<Shift>), QueryError> {
-        let held = held(self.store, unit)?;
-        let analysis = self.analysis_of(&held)?;
-        // Read as `load` reads it, so that a repository whose cache cannot say when it was
-        // refreshed is refused here as there.
-        refreshed_at(self.store, unit)?;
-        let shifts = window.map_or_else(Vec::new, |window| {
-            held.analyse_each(
-                None,
-                None,
-                &analysis.values(),
-                false,
-                |_, _, _| true,
-                |budget| budget_shifts(&unit.repository, &budget, window),
-            )
-            .concat()
-        });
-        let listed = ShiftsUnit {
-            unit: unit.repository.clone(),
-            analysis,
-        };
-        Ok((listed, shifts))
+        self.with_held(unit, |held| {
+            let analysis = self.analysis_of(held)?;
+            // Read as `load` reads it, so that a repository whose cache cannot say when it
+            // was refreshed is refused here as there.
+            refreshed_at(self.store, unit)?;
+            let shifts = window.map_or_else(Vec::new, |window| {
+                held.analyse_each(
+                    None,
+                    None,
+                    &analysis.values(),
+                    false,
+                    |_, _, _| true,
+                    |budget| budget_shifts(&unit.repository, &budget, window),
+                )
+                .concat()
+            });
+            let listed = ShiftsUnit {
+                unit: unit.repository.clone(),
+                analysis,
+            };
+            Ok((listed, shifts))
+        })
     }
 
     /// The settings `held`'s repository is judged by: its newest saved run's.
@@ -934,8 +960,17 @@ struct Counted {
 pub fn tree(reader: &Reader<'_>, query: &TreeQuery) -> Result<HistoryTree, QueryError> {
     let unit = reader.unit(&query.unit)?;
     reader.refreshed(std::slice::from_ref(&unit), query.refresh)?;
-    let held = held(reader.store, &unit)?;
-    let analysis = reader.analysis_of(&held)?;
+    reader.with_held(&unit, |held| tree_of(reader, query, &unit, held))
+}
+
+/// [`tree`] of what the cache holds of `unit`.
+fn tree_of(
+    reader: &Reader<'_>,
+    query: &TreeQuery,
+    unit: &Unit,
+    held: &Held,
+) -> Result<HistoryTree, QueryError> {
+    let analysis = reader.analysis_of(held)?;
     let window = window_of(query.since, query.until)?;
     let path = query.filter.path().to_owned();
     // Only the budgets under the level are worked out, each kept as its state and the child
@@ -967,7 +1002,6 @@ pub fn tree(reader: &Reader<'_>, query: &TreeQuery) -> Result<HistoryTree, Query
             })
         },
     );
-    release(held);
     let mut all = Totals::default();
     let mut children: BTreeMap<String, (TreeKind, Totals)> = BTreeMap::new();
     for counted in kept {
@@ -1047,8 +1081,17 @@ fn find<'h>(
 pub fn budget(reader: &Reader<'_>, query: &BudgetQuery) -> Result<HistoryBudget, QueryError> {
     let unit = reader.unit(&query.unit)?;
     reader.refreshed(std::slice::from_ref(&unit), query.refresh)?;
-    let held = held(reader.store, &unit)?;
-    let analysis = reader.analysis_of(&held)?;
+    reader.with_held(&unit, |held| budget_of(reader, query, &unit, held))
+}
+
+/// [`budget`] of what the cache holds of `unit`.
+fn budget_of(
+    reader: &Reader<'_>,
+    query: &BudgetQuery,
+    unit: &Unit,
+    held: &Held,
+) -> Result<HistoryBudget, QueryError> {
+    let analysis = reader.analysis_of(held)?;
     let window = window_of(query.since, query.until)?;
     let settings = analysis.values();
     let file = query.file.as_deref();
@@ -1064,7 +1107,7 @@ pub fn budget(reader: &Reader<'_>, query: &BudgetQuery) -> Result<HistoryBudget,
     let found = find(&named, &unit.repository, &query.id, file)?;
     let document = budget_document(
         &Described {
-            held: &held,
+            held,
             analysis: &analysis,
             settings: &settings,
             unit: &unit.repository,
@@ -1072,7 +1115,6 @@ pub fn budget(reader: &Reader<'_>, query: &BudgetQuery) -> Result<HistoryBudget,
         found,
         &window,
     );
-    release(held);
     Ok(document)
 }
 
@@ -1457,8 +1499,9 @@ pub fn change(reader: &Reader<'_>, query: &ChangeRowsQuery) -> Result<HistoryCha
     let unit = reader.unit(&query.unit)?;
     unaskable(&unit, &query.change)?;
     reader.refreshed(std::slice::from_ref(&unit), query.refresh)?;
-    let held = held(reader.store, &unit)?;
-    let mut document = judged_change(reader, &unit, &held, &query.change)?;
+    let mut document = reader.with_held(&unit, |held| {
+        judged_change(reader, &unit, held, &query.change)
+    })?;
     document.rows.retain(|row| {
         searched(query.search.as_deref(), row)
             && (query.states.is_empty() || query.states.contains(&row.state))
@@ -1744,11 +1787,10 @@ fn exported_changes(
 ) -> Result<Vec<(ExportedChange, HistoryChange)>, QueryError> {
     let mut changes_written = Vec::new();
     for (unit, change) in asked {
-        let held = match loaded.iter().find(|loaded| loaded.unit == *unit) {
-            Some(loaded) => loaded.held.clone(),
-            None => held(reader.store, unit)?,
+        let document = match loaded.iter().find(|loaded| loaded.unit == *unit) {
+            Some(loaded) => judged_change(reader, unit, &loaded.held, change)?,
+            None => reader.with_held(unit, |held| judged_change(reader, unit, held, change))?,
         };
-        let document = judged_change(reader, unit, &held, change)?;
         let key = change_key(&unit.repository, &change.reference, change.head.as_deref());
         changes_written.push((
             ExportedChange {
@@ -1830,7 +1872,8 @@ pub fn unit_configuration(
     unit: &str,
 ) -> Result<config::Configuration, QueryError> {
     let unit = reader.unit(unit)?;
-    let held = held(reader.store, &unit)?;
+    // Its newest run is read from the head of its derived file, which is checked whole.
+    let held = held_opened(reader.store, &unit)?;
     let newest = held.newest.as_ref();
     let name = newest.map_or_else(String::new, |run| format!("run {}", run.run_id));
     Ok(config::resolve_for_unit(
