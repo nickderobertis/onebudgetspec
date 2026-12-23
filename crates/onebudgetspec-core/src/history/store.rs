@@ -1390,7 +1390,7 @@ impl Reader<'_> {
     /// The updates after `checkpoint` (from no checkpoint, every base push's) to fold over
     /// `commits`, or why the history cannot be given whole: a listing of `results` neither
     /// whole nor holding an update for every base commit after the checkpoint, or more updates
-    /// than the fold limit. Reads nothing.
+    /// than the fold limit. Asks the provider nothing.
     fn following<'l>(
         &self,
         checkpoint: Option<&Summary>,
@@ -2131,6 +2131,8 @@ impl Reader<'_> {
                 }
                 base.unwrap_or_else(|| self.nothing())
             }
+            // `rebuild` folds a `Folded` into a `FoldedPack` before building, and an
+            // unavailable history is never built.
             Sources::Folded { .. } | Sources::Unavailable(_) | Sources::Nothing => self.nothing(),
         };
         Held::from_runs(Base::new(repository, base_ref, commits), &saved)
