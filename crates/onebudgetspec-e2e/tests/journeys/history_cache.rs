@@ -2448,6 +2448,61 @@ fn an_update_file_that_does_not_read_or_is_of_another_version_folds_its_push_s_r
 }
 
 #[test]
+fn an_update_naming_another_repository_or_branch_than_its_push_s_run_folds_that_run_alone() {
+    let history = generated(138, 16);
+    let host = Host::new();
+    save_history(&host, &history, 8);
+    for at in 9..=10 {
+        save_push(&host, &history, at, &[]);
+    }
+    // Push 12 fills 11 in under another repository's name, push 14 fills 13 in under another
+    // branch's: neither filled run is folded, so 11 and 13 are gaps, and 12 and 14 are not.
+    let run = |at: usize| serde_json::to_vec(history.run_at(at).expect("measured")).expect("a run");
+    for (at, repository, base_ref) in [
+        (
+            12,
+            "example.test/other/widgets",
+            history.base.base_ref.as_str(),
+        ),
+        (14, REPOSITORY, "release"),
+    ] {
+        let foreign = history::HistoryUpdate::new(
+            repository,
+            base_ref,
+            history.commit(at).sha.clone(),
+            vec![history.run_at(at - 1).expect("measured").clone()],
+        );
+        save_files(
+            &host,
+            &history,
+            at,
+            &[
+                (RUN_FILE, run(at)),
+                (
+                    history::UPDATE_FILE,
+                    serde_json::to_vec(&foreign).expect("JSON"),
+                ),
+            ],
+        );
+    }
+    branch_through(&host, &history, 14);
+    let setup = Setup::new(&host, CacheKind::Host, "");
+    refresh(&setup, &["--unit", REPOSITORY]).expect_status(0);
+    let held = history::held(&setup.store(&host), &unit()).expect("held");
+    assert_eq!(
+        held.analyse(None, &AnalysisSettings::default()),
+        expected_lacking(&history, 14, &[11, 13])
+    );
+    let folded = |at: usize| {
+        held.commits()
+            .iter()
+            .any(|commit| commit.sha == history.commit(at).sha)
+    };
+    assert!(folded(12) && folded(14), "each push's own run is folded");
+    assert!(!folded(11) && !folded(13), "no foreign update's run is");
+}
+
+#[test]
 fn a_push_whose_own_run_is_not_a_run_of_its_commit_is_left_out_of_the_fold() {
     let history = generated(139, 16);
     let host = Host::new();

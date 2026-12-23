@@ -498,11 +498,45 @@ struct StoredListing {
     /// Whether the provider's last answer was whole. One an earlier release stored, which
     /// says nothing of it, is read as whole, as that release read it.
     #[serde(default = "whole_by_default")]
-    complete: bool,
+    complete: Reach,
 }
 
-const fn whole_by_default() -> bool {
-    true
+const fn whole_by_default() -> Reach {
+    Reach::Whole
+}
+
+/// How far the provider's last listing answer reached, stored as the `complete` flag it
+/// answered with.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "bool", into = "bool")]
+enum Reach {
+    /// Every entry it holds.
+    Whole,
+    /// It stopped before its last entry; also what a listing never answered holds.
+    #[default]
+    CutShort,
+}
+
+impl Reach {
+    const fn is_whole(self) -> bool {
+        matches!(self, Self::Whole)
+    }
+}
+
+impl From<bool> for Reach {
+    fn from(complete: bool) -> Self {
+        if complete {
+            Self::Whole
+        } else {
+            Self::CutShort
+        }
+    }
+}
+
+impl From<Reach> for bool {
+    fn from(reach: Reach) -> Self {
+        reach.is_whole()
+    }
 }
 
 /// A branch's commits as stored, newest first, when they were listed, and the newest commit
@@ -683,9 +717,19 @@ impl Pending {
 struct Bundle {
     files: Vec<(String, Vec<u8>)>,
     digests: Vec<[u8; 32]>,
-    /// Whether it was stored under [`EARLIER_BUNDLE_MAGIC`], by a release that kept no
-    /// [`UPDATE_FILE`]: what it holds is whole, but a results entry may lack that file.
-    earlier: bool,
+    /// Which magic it was stored under.
+    generation: Generation,
+}
+
+/// Which release's form a stored entry is in.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum Generation {
+    /// Stored under [`BUNDLE_MAGIC`], keeping every file the entry saved.
+    #[default]
+    Current,
+    /// Stored under [`EARLIER_BUNDLE_MAGIC`], by a release that kept no [`UPDATE_FILE`]: what
+    /// it holds is whole, but a results entry may lack that file.
+    Earlier,
 }
 
 /// The files of an entry this library reads; a stored entry holding any other is damaged.
@@ -699,15 +743,15 @@ const BUNDLE_MAGIC: &[u8] = b"onebudgetspec-entry-3\n";
 /// is, but fetched again once before it is folded as an update ([`Reader::update_entry`]).
 const EARLIER_BUNDLE_MAGIC: &[u8] = b"onebudgetspec-entry-2\n";
 
-/// What `bytes` hold after either magic, and whether it was the earlier one.
-fn after_magic(bytes: &[u8]) -> Option<(&[u8], bool)> {
+/// What `bytes` hold after either magic, and which one it was.
+fn after_magic(bytes: &[u8]) -> Option<(&[u8], Generation)> {
     bytes
         .strip_prefix(BUNDLE_MAGIC)
-        .map(|rest| (rest, false))
+        .map(|rest| (rest, Generation::Current))
         .or_else(|| {
             bytes
                 .strip_prefix(EARLIER_BUNDLE_MAGIC)
-                .map(|rest| (rest, true))
+                .map(|rest| (rest, Generation::Earlier))
         })
 }
 
@@ -759,7 +803,7 @@ impl Bundle {
         fn length(rest: &mut &[u8]) -> Option<usize> {
             usize::try_from(u64::from_le_bytes(take(rest, 8)?.try_into().ok()?)).ok()
         }
-        let (mut rest, earlier) = after_magic(bytes)?;
+        let (mut rest, generation) = after_magic(bytes)?;
         let mut files = Vec::new();
         let mut digests = Vec::new();
         while !rest.is_empty() {
@@ -775,7 +819,7 @@ impl Bundle {
         (known && distinct_names(files.iter().map(|(name, _)| name.as_str()))).then_some(Self {
             files,
             digests,
-            earlier,
+            generation,
         })
     }
 }
@@ -1067,7 +1111,7 @@ impl Reader<'_> {
                 } else if let Some(entry) = self.newest_base_run(&results) {
                     // From a listing cut short nothing is downloaded, not even to tell a
                     // 20-commit file: it is unavailable until one is whole.
-                    if !results.complete && !self.holds(&entry.key) {
+                    if !results.complete.is_whole() && !self.holds(&entry.key) {
                         return Ok(());
                     }
                     let bundle = self.whole(&entry.key, self.entry(&entry.key)?)?;
@@ -1224,7 +1268,7 @@ impl Reader<'_> {
                     }),
                     through: entries.first().map(|entry| entry.key.clone()),
                     entries,
-                    complete: true,
+                    complete: Reach::Whole,
                 }
             } else {
                 StoredListing {
@@ -1232,7 +1276,7 @@ impl Reader<'_> {
                     revision: None,
                     through: held.through,
                     entries,
-                    complete: false,
+                    complete: Reach::CutShort,
                 }
             };
             let bytes = serde_json::to_vec(&listing)
@@ -1469,7 +1513,7 @@ impl Reader<'_> {
                 .iter()
                 .all(|commit| held.contains(commit.sha.as_str()))
         };
-        if !results.complete && !every_commit_held {
+        if !results.complete.is_whole() && !every_commit_held {
             return Following::Unavailable(Unavailable::ListingIncomplete(ListingIncomplete::new(
                 named,
             )));
@@ -1494,7 +1538,7 @@ impl Reader<'_> {
         started: DateTime<Utc>,
     ) -> Result<(), HistoryError> {
         let uncovered = self.uncovered(checkpoint, results);
-        if uncovered.is_empty() && results.complete {
+        if uncovered.is_empty() && results.complete.is_whole() {
             return Ok(());
         }
         // A commit a listing was made for and did not hold is no longer of the branch, and
@@ -1538,17 +1582,18 @@ impl Reader<'_> {
     /// in are not lost.
     fn update_entry(&self, key: &str) -> Result<Bundle, HistoryError> {
         let bundle = self.whole(key, self.entry(key)?)?;
-        if !bundle.earlier {
+        if bundle.generation == Generation::Current {
             return Ok(bundle);
         }
         self.entry_where(key, |bundle| {
-            bundle.filter(|bundle| !bundle.earlier && bundle.whole())
+            bundle.filter(|bundle| bundle.generation == Generation::Current && bundle.whole())
         })
     }
 
     /// The push entry `key`, at `head_sha`, saved, as [`fold`] folds it: its own run and the
     /// runs its [`UPDATE_FILE`] names, none where that file is absent or not this push's
-    /// update. `None` where its own run is not a valid run of `head_sha`, which no history
+    /// update: of another version or head, or naming another repository or base branch than
+    /// its own run does. `None` where its own run is not a valid run of `head_sha`, which no history
     /// holds.
     fn update_of(&self, key: &str, head_sha: &str, bundle: &Bundle) -> Option<Update> {
         // Checked as a change's run is, then read again with every figure exact, as the
@@ -1559,7 +1604,10 @@ impl Reader<'_> {
             .file(UPDATE_FILE)
             .and_then(|bytes| read_exactly::<HistoryUpdate>(bytes).ok())
             .filter(|update| {
-                update.schema_version == UPDATE_SCHEMA_VERSION && update.head_sha == head_sha
+                update.schema_version == UPDATE_SCHEMA_VERSION
+                    && update.head_sha == head_sha
+                    && update.repository == run.run.repository
+                    && update.base_ref == run.run.base_ref
             })
             .map(|update| update.filled)
             .unwrap_or_default();
@@ -1891,7 +1939,7 @@ impl Reader<'_> {
                 };
                 let Some(entry) = self.newest_base_run(&results) else {
                     // A whole listing with no base push is a history begun and empty.
-                    return Ok(if results.complete {
+                    return Ok(if results.complete.is_whole() {
                         Sources::Nothing
                     } else {
                         Sources::Unavailable(Unavailable::ListingIncomplete(
@@ -1899,7 +1947,7 @@ impl Reader<'_> {
                         ))
                     });
                 };
-                if !results.complete && !self.holds(&entry.key) {
+                if !results.complete.is_whole() && !self.holds(&entry.key) {
                     return Ok(Sources::Unavailable(Unavailable::ListingIncomplete(
                         ListingIncomplete::new(None),
                     )));
