@@ -44,6 +44,23 @@ use crate::history::{
 use crate::measured::{BudgetExtras, Extras, Link, MeasuredRun};
 use crate::{CheckReport, CheckResult, Direction, Host, ListedBudget, Measure, Verdict, judge};
 
+/// What [`when_analysis_begins`] was given.
+static ANALYSIS_BEGINS: std::sync::OnceLock<fn()> = std::sync::OnceLock::new();
+
+/// Call `hook` each time a history's budgets begin to be worked out one by one, once what
+/// the analysis reads and what it says of the history as a whole are held: so that a test
+/// can tell what analysing them holds from what reading the history held before. The first
+/// hook given stays.
+pub fn when_analysis_begins(hook: fn()) {
+    let _ = ANALYSIS_BEGINS.set(hook);
+}
+
+pub(crate) fn analysis_begins() {
+    if let Some(hook) = ANALYSIS_BEGINS.get() {
+        hook();
+    }
+}
+
 /// `SplitMix64`: small, seeded, and the same on every machine.
 #[derive(Debug, Clone)]
 pub struct Random(pub u64);
