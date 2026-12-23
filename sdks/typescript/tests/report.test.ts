@@ -1,5 +1,6 @@
 // `report` writes a `reported` budget's result, and `onebudgetspec check` reads it.
 import { afterAll, afterEach, beforeEach, expect, test } from "bun:test";
+import { spawnSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { check, report } from "../src/index.ts";
@@ -104,6 +105,25 @@ test("under the binary, what report wrote is the result's actual and detail", as
     verdict: "within",
   });
   expect(byId.bare).toMatchObject({ actual: 1600, detail: null, verdict: "over" });
+});
+
+// A measurement imports the SDK for `report` alone, and the check keeps what it prints to
+// stderr as its output. Compiling the SDK's report validators on import printed ajv's
+// warnings there, and cost every such measurement half a second before it measured.
+test("a measurement importing the SDK for report alone prints nothing and writes its result", () => {
+  const dir = scratch();
+  const sdk = JSON.stringify(join(ROOT, "sdks", "typescript", "src", "index.ts"));
+  writeFileSync(join(dir, "measure.ts"), `import { report } from ${sdk};\nreport(7, "alone");\n`);
+  const result = join(dir, "result.json");
+  const ran = spawnSync(process.execPath, ["measure.ts"], {
+    cwd: dir,
+    env: { ...process.env, [RESULT_ENV]: result },
+    encoding: "utf8",
+  });
+  expect(ran.status).toBe(0);
+  expect(ran.stderr).toBe("");
+  expect(ran.stdout).toBe("");
+  expect(readFileSync(result, "utf8")).toBe('{"value":7,"detail":"alone"}');
 });
 
 /** The samples a measurement took: mean and median 12, all within a max limit of 15. */
