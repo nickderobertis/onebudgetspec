@@ -59,7 +59,7 @@ pub struct HistoryError {
 }
 
 impl HistoryError {
-    fn new(reason: impl Into<String>) -> Self {
+    pub(super) fn new(reason: impl Into<String>) -> Self {
         Self {
             reason: reason.into(),
         }

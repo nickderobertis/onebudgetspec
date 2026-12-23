@@ -159,6 +159,25 @@ impl<'a> Reader<'a> {
         done
     }
 
+    /// `work` of what the cache holds of `unit`, as [`Reader::with_held`] does it but once:
+    /// `None` where what was read did not hold together, the derived file then rebuilt for
+    /// the next question to read, so that whatever `work` shares is begun again whole.
+    fn with_held_once<T>(
+        &self,
+        unit: &Unit,
+        work: impl Fn(&Held) -> Result<T, QueryError>,
+    ) -> Result<Option<T>, QueryError> {
+        let held = held_opened(self.store, unit)?;
+        let done = work(&held);
+        if !held.is_damaged() {
+            release(held);
+            return done.map(Some);
+        }
+        drop((done, held));
+        release(held_rebuilt(self.store, unit)?);
+        Ok(None)
+    }
+
     /// What the cache holds of `unit`, judged by its own settings.
     fn load(&self, unit: &Unit) -> Result<Loaded, QueryError> {
         self.with_held(unit, |held| {
@@ -181,14 +200,16 @@ impl<'a> Reader<'a> {
     /// `each` of the row of every budget of `unit` over `window`, by file then id, and what
     /// a list says of it beside them. Each budget's history is dropped once its row is
     /// worked out, and what the cache held once every row is, so a large repository is never
-    /// held whole beside the others.
+    /// held whole beside the others. `None` where its derived file did not hold together:
+    /// `each` has then been given rows of it that no answer may count, and the file is
+    /// rebuilt for the question to be asked again.
     fn load_rows<R: Send>(
         &self,
         unit: &Unit,
         window: &Window,
         each: impl Fn(BudgetRow) -> Option<R> + Sync,
-    ) -> Result<(Summary, Vec<R>), QueryError> {
-        self.with_held(unit, |held| {
+    ) -> Result<Option<(Summary, Vec<R>)>, QueryError> {
+        self.with_held_once(unit, |held| {
             let analysis = self.analysis_of(held)?;
             let rows = held.each_row(
                 &analysis.values(),
@@ -836,6 +857,10 @@ fn page_of<T>(
     Ok((rows, next))
 }
 
+/// The most times a list is worked out, each after a damaged derived file was rebuilt: a
+/// file just rebuilt holds together unless the cache does not keep what it is given.
+const LIST_PASSES: usize = 3;
+
 /// The first rows in a question's order of those offered, as many as its page ends at, and
 /// how many were offered: never more than twice those rows at once, whatever is offered.
 struct Leading {
@@ -894,22 +919,37 @@ pub fn list(reader: &Reader<'_>, query: &ListQuery) -> Result<HistoryList, Query
     let units = reader.units(&query.units)?;
     reader.refreshed(&units, query.refresh)?;
     let window = window_of(query.since, query.until)?;
-    let leading = Mutex::new(Leading::new(query.sort, query.limit, query.cursor));
-    let loaded = each_unit(&units, |unit| {
-        reader.load_rows(unit, &window, |row| {
-            if !query.filter.keeps(&row) {
-                return None;
-            }
-            let counted = (row.state, row.over_limit);
-            if query.states.is_empty() || query.states.contains(&row.state) {
-                leading
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .offer(row);
-            }
-            Some(counted)
-        })
-    })?;
+    // Every repository's rows are offered to one page, so a repository whose derived file
+    // proves damaged once some of its rows are offered begins the page again, over the file
+    // rebuilt, rather than offering its rows twice.
+    let mut passes = 0;
+    let (leading, loaded) = loop {
+        let leading = Mutex::new(Leading::new(query.sort, query.limit, query.cursor));
+        let loaded = each_unit(&units, |unit| {
+            reader.load_rows(unit, &window, |row| {
+                if !query.filter.keeps(&row) {
+                    return None;
+                }
+                let counted = (row.state, row.over_limit);
+                if query.states.is_empty() || query.states.contains(&row.state) {
+                    leading
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .offer(row);
+                }
+                Some(counted)
+            })
+        })?;
+        if let Some(loaded) = loaded.into_iter().collect::<Option<Vec<_>>>() {
+            break (leading, loaded);
+        }
+        passes += 1;
+        if passes == LIST_PASSES {
+            return Err(QueryError::History(HistoryError::new(
+                "a repository's derived history did not hold together, even rebuilt",
+            )));
+        }
+    };
     let mut all = Totals::default();
     let mut listed = Vec::new();
     let mut summaries = Vec::new();

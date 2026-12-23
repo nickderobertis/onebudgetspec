@@ -2701,3 +2701,129 @@ fn a_derived_file_whose_bytes_do_not_hold_together_is_rebuilt() {
         case.rebuilt(what);
     }
 }
+
+/// A provider in process serving each repository its own compact history entry.
+struct ServingEach(HashMap<String, Serving>);
+
+impl ServingEach {
+    fn of(&self, repository: &str) -> Result<&Serving, ProviderError> {
+        self.0
+            .get(repository)
+            .ok_or_else(|| ProviderError::new(format!("no repository {repository}")))
+    }
+}
+
+impl Provider for ServingEach {
+    fn workspace(&self, _: &Path) -> Result<Workspace, ProviderError> {
+        Err(ProviderError::new("no checkout"))
+    }
+
+    fn entries(&self, query: &EntriesQuery) -> Result<Listing, ProviderError> {
+        self.of(&query.repository)?.entries(query)
+    }
+
+    fn entry(
+        &self,
+        repository: &str,
+        key: &str,
+        output: &Path,
+    ) -> Result<Downloaded, ProviderError> {
+        self.of(repository)?.entry(repository, key, output)
+    }
+
+    fn commits(&self, query: &CommitsQuery) -> Result<CommitListing, ProviderError> {
+        self.of(&query.repository)?.commits(query)
+    }
+}
+
+/// A list across repositories whose derived file proves damaged only once some of its rows
+/// were offered to the page gives what it gives over files that hold together: no row twice,
+/// none of another repository's left out, the same totals and cursor, the file rebuilt.
+#[test]
+fn a_list_across_repositories_over_a_record_found_damaged_answers_as_over_whole_files() {
+    use onebudgetspec_core::history::{ListQuery, Reader};
+    let generate = |repository: &str, seed: u64, budgets: usize| {
+        let mut scenario = Scenario::new(seed, 8);
+        scenario.repository = repository.into();
+        scenario.budgets = (0..budgets)
+            .map(|index| {
+                let mut budget =
+                    BudgetScenario::new(format!("budget-{index:02}"), 10.0 + index as f64, 1.0);
+                if index % 3 == 0 {
+                    budget.events.push(Event::Shift { at: 4, by: 5.0 });
+                }
+                budget
+            })
+            .collect();
+        scenario.generate()
+    };
+    let (alpha, beta) = ("owner/alpha", "owner/beta");
+    let histories = [generate(alpha, 41, 30), generate(beta, 43, 12)];
+    let since = histories
+        .iter()
+        .flat_map(|history| &history.base.commits)
+        .map(|commit| commit.committed_at)
+        .min()
+        .unwrap()
+        - chrono::Duration::days(1);
+    let memory = Memory::default();
+    let store = Store::new(
+        ServingEach(
+            histories
+                .iter()
+                .map(|history| (history.base.repository.clone(), Serving::newest(history)))
+                .collect(),
+        ),
+        memory.clone(),
+    );
+    let sources = Sources::new(env!("CARGO_MANIFEST_DIR"));
+    let setup = HistorySetup::default();
+    let reader = Reader::new(&store, &sources, &setup);
+    let query = |limit: u32| {
+        let mut query = ListQuery::new();
+        query.units = vec![alpha.into(), beta.into()];
+        query.since = Some(since);
+        query.until = Some(Utc::now());
+        query.limit = std::num::NonZeroU32::new(limit);
+        query
+    };
+    let answer = |limit: u32| {
+        let list = history::list(&reader, &query(limit)).unwrap();
+        (list.rows, list.totals, list.next_cursor)
+    };
+    let whole = [answer(1_000), answer(10)];
+    assert_eq!(whole[0].0.len(), 42, "every budget's row");
+    let alpha_key = "v1/derived/owner/alpha/main";
+    let written = memory.value(alpha_key).expect("alpha's derived file");
+
+    // The JSON of the last record, its budget's declarations, made unreadable: every other
+    // budget of alpha is worked out, and its row offered, before it is found.
+    let damaged = |bytes: &[u8]| {
+        let mut bytes = bytes.to_vec();
+        let needle = b"{\"versions\"";
+        let at = bytes
+            .windows(needle.len())
+            .rposition(|window| window == needle)
+            .expect("a record's declarations");
+        bytes[at] = b'#';
+        bytes
+    };
+    for (limit, whole) in [1_000, 10].into_iter().zip(&whole) {
+        memory
+            .0
+            .lock()
+            .unwrap()
+            .insert(alpha_key.into(), damaged(&written));
+        let answered = answer(limit);
+        let mut keys: Vec<_> = answered
+            .0
+            .iter()
+            .map(|row| (&row.unit, &row.file, &row.id))
+            .collect();
+        keys.sort();
+        keys.dedup();
+        assert_eq!(keys.len(), answered.0.len(), "no row twice, {limit} a page");
+        assert_eq!(&answered, whole, "{limit} a page");
+        assert_eq!(memory.value(alpha_key), Some(written.clone()), "rebuilt");
+    }
+}
