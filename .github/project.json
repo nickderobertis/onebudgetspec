@@ -47,7 +47,7 @@
       "options": {
         "command": "bash -c \"node --test .github/tests/*.test.mjs\""
       },
-      "dependsOn": ["bootstrap"],
+      "dependsOn": ["bootstrap", "onebudgetspec:build"],
       "cache": false,
       "outputs": ["{projectRoot}/.telemetry/macos-policy.json"]
     },

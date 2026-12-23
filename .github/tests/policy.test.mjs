@@ -5,6 +5,7 @@ import { dirname, resolve } from "node:path";
 import { test } from "node:test";
 import { auditWiring, LIST, loadModel, planCollection } from "../budget-wiring.mjs";
 import { evaluate, root, workflows } from "../workflow-graph.mjs";
+import { isRecord } from "../workflow-input.mjs";
 
 import { event, history, runClassifier } from "./fixtures.mjs";
 
@@ -473,14 +474,13 @@ test("every budget's saved report reaches budget-results from its one system, on
   const ci = model.workflows[".github/workflows/ci.yml"];
   // A pull request whose Mac proof runs, and one whose proof is skipped: the collector runs in
   // both, after every job that measured, and also when those jobs failed.
-  for (const [
-    macosRequired,
-    failed,
-  ] of /** @type {[boolean, import("../contracts.js").Needs][]} */ ([
+  /** @type {[boolean, import("../contracts.js").Needs][]} */
+  const plans = [
     [true, {}],
     [false, {}],
     [true, { gate: { result: "failure" }, "mac-proof": { result: "failure" } }],
-  ])) {
+  ];
+  for (const [macosRequired, failed] of plans) {
     const plan = planCollection(ci, "budget-results", { macosRequired }, failed);
     assert.equal(plan.collected, true);
     assert.equal(plan.ran.includes("mac-proof"), macosRequired);
@@ -511,40 +511,42 @@ test("every budget's saved report reaches budget-results from its one system, on
     return step;
   };
   /** @param {ReturnType<typeof loadModel>} m */
-  const entry = (m, file = ".github/budgets.yaml", id = "onebudgetspec-macos-jobs-per-run") =>
-    /** @type {Record<string, any>} */ (m.list.measured)[file][id];
-  /** @param {ReturnType<typeof loadModel>} m @param {string} project @param {string} target */
-  const options = (m, project, target) =>
-    /** @type {{ command: string }} */ (m.projects[project].targets[target].options);
+  const entry = (m) => {
+    const files = m.list.measured;
+    const budgets = isRecord(files) ? files[".github/budgets.yaml"] : null;
+    const found = isRecord(budgets) ? budgets["onebudgetspec-macos-jobs-per-run"] : null;
+    assert.ok(isRecord(found));
+    return found;
+  };
 
-  // A budgets file, or a budget, the list does not hold.
   refuses((m) => {
-    m.budgetsFiles["tools/budgets.yaml"] = { schema_version: 1, budgets: [{ id: "planted" }] };
+    m.budgetsFiles["tools/budgets.yaml"] = ["planted"];
   }, /tools\/budgets.yaml is missing/);
   refuses((m) => {
-    /** @type {any} */ (m.budgetsFiles[".github/budgets.yaml"]).budgets.push({ id: "planted" });
+    m.budgetsFiles[".github/budgets.yaml"].push("planted");
   }, /budget planted is missing/);
   refuses((m) => {
     m.list.not_measured = { "conformance/": "" };
   }, /gives no reason/);
-  // A command that no longer saves its report, and a cached target that would not restore it.
+  // A check that drops --save-results leaves its job nothing to upload, and a cached target
+  // replays only the files its outputs name.
   refuses((m) => {
-    const o = options(m, "github-workflows", "budgets");
-    o.command = o.command.replace(/ --save-results \S+/, "");
+    const target = m.projects["github-workflows"].budgets;
+    target.commands = target.commands.map((c) => c.replace(/ --save-results \S+/, ""));
   }, /github-workflows:budgets does not save its report/);
   refuses((m) => {
     m.justfile = m.justfile.replace(" --save-results budget-reports/root.json", "");
   }, /justfile: .* does not save its report/);
   refuses((m) => {
-    const target = m.projects["onebudgetspec-e2e"].targets.budgets;
+    const target = m.projects["onebudgetspec-e2e"].budgets;
     target.cache = true;
-    delete target.outputs;
+    target.outputs = [];
   }, /onebudgetspec-e2e:budgets is cached but its outputs do not name/);
   refuses((m) => {
     m.list.measured = structuredClone(m.list.measured);
     entry(m).report = "budget-reports/elsewhere.json";
   }, /saves budget-reports\/github-workflows.json, not/);
-  // An upload missing, or skipped after a failure.
+  // A failed check's figures are collected too, so the upload must also run after a failure.
   for (const job of ["gate", "mac-proof"]) {
     refuses(
       (m) => {
@@ -595,7 +597,8 @@ test("every budget's saved report reaches budget-results from its one system, on
     jobs(m)["budget-results"].if = "github.event_name == 'pull_request'";
   }, /budget-results is skipped on a pull request/);
   refuses((m) => {
-    jobs(m).check.needs = [.../** @type {string[]} */ (jobs(m).check.needs), "budget-results"];
+    const check = jobs(m).check;
+    check.needs = [...(Array.isArray(check.needs) ? check.needs : []), "budget-results"];
   }, /ci.yml: check waits for budget-results/);
   // Collect-only, those three permissions alone, reading every listed upload.
   for (const workflow of [".github/workflows/ci.yml", ".github/workflows/budget-history.yml"]) {

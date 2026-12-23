@@ -227,6 +227,9 @@ jobs:
   # request's budget comment and saved results. It runs no budget command and fails on no
   # budget, so no required check waits for it. A push to main collects in budget-history.yml,
   # where no later push cancels its run.
+  # What the action makes of the uploads is proved by its own journeys at the pinned release;
+  # a run here would need a live pull request and the host's artifact service per test, so
+  # .github/tests/policy.test.mjs holds this wiring structurally instead.
   budget-results:
     needs: [gate, mac-proof]
     if: ${{ always() && github.event_name == 'pull_request' }}

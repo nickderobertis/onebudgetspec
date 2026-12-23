@@ -16,7 +16,10 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  # Collect-only and not a required check, as in ci.yml's job of the same name.
+  # Collect-only and not a required check, as in ci.yml's job of the same name. Reading the
+  # merged pull request's figures and saving the history is the action's, proved by its own
+  # journeys at the pinned release; a run here would need a real merge to main per test, so
+  # .github/tests/policy.test.mjs holds this wiring structurally instead.
   budget-results:
     runs-on: ubuntu-latest
     permissions:
