@@ -519,7 +519,6 @@ fn many(repository: &str, budgets: usize, elsewhere: usize, commits: usize) -> G
     scenario.generate()
 }
 
-/// `run` no longer declaring budget `id`.
 fn drop_budget(run: &mut MeasuredRun, id: &str) {
     run.run.catalog.retain(|budget| budget.id != id);
     run.run.results.results.retain(|result| result.id != id);
@@ -643,7 +642,6 @@ fn keys(held: &Held, keep: impl Fn(&HeldBudget) -> bool) -> Vec<(String, String)
     keys
 }
 
-/// The budgets `run` declares, by file and id, sorted.
 fn declared(run: &MeasuredRun) -> Vec<(String, String)> {
     let mut keys: Vec<_> = run
         .run
@@ -655,7 +653,6 @@ fn declared(run: &MeasuredRun) -> Vec<(String, String)> {
     keys
 }
 
-/// Each of `left` and of `right` once, sorted.
 fn union(left: &[(String, String)], right: &[(String, String)]) -> Vec<(String, String)> {
     let all: BTreeSet<(String, String)> = left.iter().chain(right).cloned().collect();
     all.into_iter().collect()

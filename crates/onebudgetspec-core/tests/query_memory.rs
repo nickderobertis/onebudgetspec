@@ -156,7 +156,6 @@ fn budget(index: usize) -> BudgetScenario {
     budget
 }
 
-/// A history of `budgets` budgets over [`COMMITS`] commits.
 fn history_of(budgets: usize) -> Generated {
     let mut scenario = Scenario::new(17, COMMITS);
     scenario.repository = format!("example.test/memory/budgets-{budgets}");
@@ -177,14 +176,14 @@ fn pull_request(generated: &Generated) -> MeasuredRun {
 /// dropped.
 type Question<'a> = Box<dyn Fn() -> Box<dyn std::any::Any> + 'a>;
 
-/// What one question held while it analysed, past its answer, and its answer.
+/// The answer is taken out of `analysing` because an answer may grow with the budgets
+/// asked about, while what analysing holds past it must not.
 struct Asked {
     name: &'static str,
     analysing: usize,
     answer: usize,
 }
 
-/// Each question's heap over a history of `budgets` budgets.
 fn ask(budgets: usize) -> Vec<Asked> {
     let generated = history_of(budgets);
     let pull = pull_request(&generated);
