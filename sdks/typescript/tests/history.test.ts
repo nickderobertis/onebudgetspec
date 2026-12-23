@@ -32,6 +32,7 @@ import {
   historyRefresh,
   historyShifts,
   historyTree,
+  HistoryUnavailableError,
   OnebudgetspecError,
 } from "../src/index.ts";
 import {
@@ -582,6 +583,68 @@ test("a budget the history does not hold rejects with the binary's message and s
   expect(error.exitCode).toBe(2);
   expect(error.message).toBe(cli.stderr.trim());
   expect(error.message).toContain("no-such-budget");
+});
+
+/** Add `pushes` base pushes of widgets after its compact history; its newest commit. */
+function pastItsCheckpoint(host: string, pushes: number): string {
+  const widgets = join(host, "widgets");
+  const commits: Record<string, unknown>[] = JSON.parse(
+    readFileSync(join(widgets, "commits.json"), "utf8"),
+  );
+  const checkpoint = String(commits[0]?.sha ?? "");
+  const results = join(widgets, "artifacts", "budget-results.json");
+  const listed: unknown[] = JSON.parse(readFileSync(results, "utf8"));
+  for (let at = 0; at < pushes; at += 1) {
+    const sha = (at + 1).toString(16).padStart(40, "0");
+    commits.unshift({
+      sha,
+      summary: `push ${at}`,
+      author: "A Person",
+      committed_at: `2026-01-03T2${at}:00:00Z`,
+      parents: [String(commits[0]?.sha ?? "")],
+    });
+    listed.unshift({
+      key: `base-push-${at}`,
+      ref: "main",
+      head_sha: sha,
+      created_at: `2026-01-03T2${at}:30:00Z`,
+      expired: false,
+    });
+  }
+  writeFileSync(join(widgets, "commits.json"), JSON.stringify(commits));
+  writeFileSync(results, JSON.stringify(listed));
+  return checkpoint;
+}
+
+test("a budget of a history past its fold limit rejects with a typed unavailable error", async () => {
+  const { options, host } = fixtureReader();
+  const checkpoint = pastItsCheckpoint(host, 3);
+  const set = { "checkpoints.every": 1, "checkpoints.fold_limit": 2 };
+  const error = await rejection(
+    historyBudget("build-seconds", { ...options, unit: WIDGETS, set }),
+    HistoryUnavailableError,
+  );
+  expect(error).toBeInstanceOf(OnebudgetspecError);
+  expect(error.exitCode).toBe(2);
+  expect(error.unavailable.listing_incomplete).toBeUndefined();
+  expect(error.unavailable.past_fold_limit).toEqual({
+    after_checkpoint: 3,
+    fold_limit: 2,
+    checkpoint: {
+      sha: checkpoint,
+      committed_at: error.unavailable.past_fold_limit?.checkpoint?.committed_at ?? "",
+    },
+  });
+  expect(error.message).toContain("3 base commits follow");
+  const listed = await historyList({ ...options, units: [WIDGETS], set });
+  expect(listed.rows).toEqual([]);
+  expect(listed.units[0]?.past_fold_limit).toEqual(error.unavailable.past_fold_limit);
+  // A budget no history holds is still the plain refusal.
+  const plain = await rejection(
+    historyBudget("no-such-budget", { ...options, unit: GADGETS }),
+    OnebudgetspecError,
+  );
+  expect(plain).not.toBeInstanceOf(HistoryUnavailableError);
 });
 
 test("a budget id or reference that looks like a flag reaches the binary as the operand it is", async () => {

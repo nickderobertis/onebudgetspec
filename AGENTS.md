@@ -76,7 +76,8 @@ Three, side by side; the Python and TypeScript SDKs run the binary and parse its
 never reimplement or link the engine. Their models are generated from `onebudgetspec
 schema` (`sdks/python/generate.py`, `sdks/typescript/scripts/generate.ts`): `just generate`
 regenerates them, and each generator's `--check` runs under its project's `lint`. Statuses
-0, 1 and 3 return the report; 2 raises or rejects `OnebudgetspecError` with the CLI's message.
+0, 1 and 3 return the report; 2 raises or rejects `OnebudgetspecError` with the CLI's message,
+as its `HistoryUnavailableError` where `history budget --json` printed `history-unavailable`.
 
 - **Rust** — `onebudgetspec-core` (`cargo add onebudgetspec-core`): `load`, `select`,
   `check` (and `check_with`, which captures commands' output), `check_subjects` (and

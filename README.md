@@ -870,7 +870,10 @@ from it.
 In Python and TypeScript, exit statuses `0`, `1` and `3` return the report, since the
 verdicts are in it; status `2` (an invalid invocation or budgets file) raises
 `OnebudgetspecError` (Python) or rejects with it (TypeScript), carrying the CLI's own
-message and `exit_code`/`exitCode` `2`.
+message and `exit_code`/`exitCode` `2`. A budget asked of a repository whose history is unavailable (see
+[Checkpoints](#checkpoints)) raises or rejects with `HistoryUnavailableError`, an
+`OnebudgetspecError` whose `unavailable` holds the `history-unavailable` document, its
+`past_fold_limit` or `listing_incomplete` saying why.
 
 ```python
 from onebudgetspec_sdk import check

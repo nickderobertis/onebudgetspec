@@ -20,6 +20,7 @@ from ._client import (
     BINARY_ENV,
     CLI_DISTRIBUTION,
     ExportChange,
+    HistoryUnavailableError,
     OnebudgetspecError,
     Sort,
     StrPath,
@@ -63,6 +64,12 @@ from ._generated.history_index import HistoryIndex
 from ._generated.history_list import BudgetRow, BudgetState, HistoryList, Totals
 from ._generated.history_shifts import HistoryShifts, Shift
 from ._generated.history_tree import HistoryTree, TreeChild
+from ._generated.history_unavailable import (
+    CheckpointCommit,
+    HistoryUnavailable,
+    ListingIncomplete,
+    PastFoldLimit,
+)
 from ._generated.list_report import ListedBudget, ListReport, Measure
 from ._generated.publish_request import HistoricalFlag, PublishRequest
 from ._generated.report_history import HistoryEntry, ReportHistory
@@ -82,6 +89,11 @@ __all__ = [
     "HistoryList",
     "HistoryShifts",
     "HistoryTree",
+    "HistoryUnavailable",
+    "HistoryUnavailableError",
+    "CheckpointCommit",
+    "ListingIncomplete",
+    "PastFoldLimit",
     "Shift",
     "Sort",
     "Totals",

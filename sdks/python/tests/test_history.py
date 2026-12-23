@@ -26,6 +26,7 @@ from onebudgetspec_sdk import (
     HistoryBudget,
     HistoryIndex,
     HistoryList,
+    HistoryUnavailableError,
     OnebudgetspecError,
     Sort,
     config_show,
@@ -670,3 +671,65 @@ def test_a_python_report_is_read_back_from_a_folder_history_as_it_was_reported(
     assert point.measured_at == datetime(2026, 3, 4, 5, 6, 7, 250000, tzinfo=UTC)
     assert point.link is not None
     assert (point.link.url, point.link.label) == (link["url"], link["label"])
+
+
+def _past_its_checkpoint(reader: Reader, pushes: int) -> str:
+    """Add ``pushes`` base pushes of widgets after its compact history; its newest commit."""
+    widgets = reader.host / "widgets"
+    commits = json.loads((widgets / "commits.json").read_text())
+    checkpoint = commits[0]["sha"]
+    results = widgets / "artifacts" / "budget-results.json"
+    listed = json.loads(results.read_text())
+    for at in range(pushes):
+        sha = f"{at + 1:040x}"
+        commits.insert(
+            0,
+            {
+                "sha": sha,
+                "summary": f"push {at}",
+                "author": "A Person",
+                "committed_at": f"2026-01-03T2{at}:00:00Z",
+                "url": None,
+                "parents": [commits[0]["sha"]],
+            },
+        )
+        listed.insert(
+            0,
+            {
+                "key": f"base-push-{at}",
+                "ref": "main",
+                "head_sha": sha,
+                "created_at": f"2026-01-03T2{at}:30:00Z",
+                "expired": False,
+            },
+        )
+    (widgets / "commits.json").write_text(json.dumps(commits))
+    results.write_text(json.dumps(listed))
+    return checkpoint
+
+
+def test_a_budget_of_a_history_past_its_fold_limit_raises_a_typed_unavailable_error(
+    fixture: Reader, built_binary: Path
+) -> None:
+    """More base pushes after the checkpoint than are folded: typed, with the binary's facts."""
+    checkpoint = _past_its_checkpoint(fixture, 3)
+    folding = {"checkpoints.every": 1, "checkpoints.fold_limit": 2}
+    with pytest.raises(HistoryUnavailableError) as refused:
+        history_budget(
+            "build-seconds", fixture.path, unit=WIDGETS, set=folding, binary=built_binary
+        )
+    assert refused.value.exit_code == 2
+    assert isinstance(refused.value, OnebudgetspecError)
+    past = refused.value.unavailable.past_fold_limit
+    assert past is not None and refused.value.unavailable.listing_incomplete is None
+    assert (past.after_checkpoint, past.fold_limit) == (3, 2)
+    assert past.checkpoint is not None and past.checkpoint.sha == checkpoint
+    assert "3 base commits follow" in str(refused.value)
+    listed = history_list(fixture.path, units=[WIDGETS], set=folding, binary=built_binary)
+    assert listed.rows == []
+    shown = listed.units[0].past_fold_limit
+    assert shown is not None and shown.model_dump() == past.model_dump()
+    # A budget no history holds is still the plain refusal.
+    with pytest.raises(OnebudgetspecError) as plain:
+        history_budget("no-such-budget", fixture.path, unit=GADGETS, binary=built_binary)
+    assert not isinstance(plain.value, HistoryUnavailableError)

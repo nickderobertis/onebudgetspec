@@ -30,6 +30,7 @@ from ._generated.history_index import HistoryIndex
 from ._generated.history_list import BudgetState, HistoryList
 from ._generated.history_shifts import HistoryShifts
 from ._generated.history_tree import HistoryTree
+from ._generated.history_unavailable import HistoryUnavailable
 from ._generated.list_report import ListReport
 from ._generated.schemas import REPORT_SCHEMAS
 from ._generated.subjects import Subjects
@@ -69,6 +70,29 @@ class OnebudgetspecError(RuntimeError):
         """Keep the message and the exit status, ``None`` when nothing ran."""
         super().__init__(message)
         self.exit_code = exit_code
+
+
+class HistoryUnavailableError(OnebudgetspecError):
+    """A repository's history is unavailable, so ``history_budget`` has no budget to tell.
+
+    Raised with exit status ``2`` where the binary printed its ``history-unavailable``
+    document: ``unavailable`` holds it, its ``past_fold_limit`` set where more base pushes
+    follow the newest checkpoint than a reader folds, its ``listing_incomplete`` where the
+    host's listing of base pushes stopped short. ``str(error)`` is the binary's message.
+    """
+
+    def __init__(self, message: str, *, unavailable: HistoryUnavailable) -> None:
+        """Keep the message and the document, under exit status 2."""
+        super().__init__(message, exit_code=2)
+        self.unavailable = unavailable
+
+
+def _unavailable(stdout: bytes) -> HistoryUnavailable | None:
+    """The ``history-unavailable`` document ``stdout`` holds, when it holds one."""
+    try:
+        return HistoryUnavailable.model_validate_json(stdout)
+    except ValidationError:
+        return None
 
 
 def _bundled() -> Path | None:
@@ -210,6 +234,8 @@ def _run(
     if not message:
         ended = f"was terminated by signal {-status}" if status < 0 else f"exited {status}"
         message = f"onebudgetspec: {program} {ended} with no message"
+    if status == 2 and (unavailable := _unavailable(completed.stdout)) is not None:
+        raise HistoryUnavailableError(message, unavailable=unavailable)
     raise OnebudgetspecError(message, exit_code=status)
 
 
@@ -695,6 +721,8 @@ def history_budget(
 
     Raises:
         ValueError: as for :func:`history_list`.
+        HistoryUnavailableError: the repository's history is unavailable, past its fold
+            limit or while its listing of base pushes is incomplete; exit status 2.
         OnebudgetspecError: as for :func:`history_list`; an id the repository's history
             never held is exit status 2.
     """

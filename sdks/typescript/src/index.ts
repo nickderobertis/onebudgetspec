@@ -22,6 +22,7 @@ export {
   configShow,
   type FileOptions,
   type HistoryBudgetOptions,
+  HistoryUnavailableError,
   type HistoryChangeOptions,
   type HistoryExportChange,
   type HistoryExportOptions,
@@ -73,6 +74,12 @@ export type { ExportedChange, HistoryIndex, IndexRow } from "./generated/history
 export type { BudgetRow, HistoryList, ListedUnit } from "./generated/history-list.ts";
 export type { HistoryShifts, Shift } from "./generated/history-shifts.ts";
 export type { HistoryTree, TreeChild } from "./generated/history-tree.ts";
+export type {
+  CheckpointCommit,
+  HistoryUnavailable,
+  ListingIncomplete,
+  PastFoldLimit,
+} from "./generated/history-unavailable.ts";
 export type { ListedBudget, ListReport } from "./generated/list-report.ts";
 export { SCHEMA_BUNDLE_VERSION } from "./generated/schemas.ts";
 export { type ReportOptions, report } from "./report.ts";

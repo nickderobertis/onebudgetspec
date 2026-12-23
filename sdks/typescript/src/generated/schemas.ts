@@ -8765,4 +8765,83 @@ export const reportSchemas = {
     title: "history-index",
     type: "object",
   },
+  "history-unavailable": {
+    $defs: {
+      CheckpointCommit: {
+        additionalProperties: false,
+        description:
+          "A checkpoint as a history document names it: its newest commit's hash and time.",
+        properties: {
+          committed_at: {
+            description: "When that commit was committed.",
+            format: "date-time",
+            type: "string",
+          },
+          sha: { description: "The checkpoint's newest commit.", type: "string" },
+        },
+        required: ["sha", "committed_at"],
+        type: "object",
+      },
+      ListingIncomplete: {
+        additionalProperties: false,
+        description:
+          "Why a unit's history is unavailable: the provider's listing of its base pushes stopped\nbefore it reached every one after the checkpoint, so updates may be missing. None is\nfolded until a listing is complete.",
+        properties: {
+          checkpoint: {
+            anyOf: [{ $ref: "#/$defs/CheckpointCommit" }, { type: "null" }],
+            description:
+              "The newest checkpoint's newest commit, by its hash and time; `null` with none.",
+          },
+        },
+        type: "object",
+      },
+      PastFoldLimit: {
+        additionalProperties: false,
+        description:
+          "Why a unit's history is unavailable: more updates follow its newest checkpoint than its\nreader's `checkpoints.fold_limit` folds. None is folded and it holds no rows until the next\nbase push writes a checkpoint.",
+        properties: {
+          after_checkpoint: {
+            description:
+              "The updates after the newest checkpoint; with no checkpoint, every update listed.",
+            format: "uint",
+            minimum: 0,
+            type: "integer",
+          },
+          checkpoint: {
+            anyOf: [{ $ref: "#/$defs/CheckpointCommit" }, { type: "null" }],
+            description:
+              "The newest checkpoint's newest commit, by its hash and time; `null` with none.",
+          },
+          fold_limit: {
+            description: "The reader's `checkpoints.fold_limit`.",
+            format: "uint",
+            minimum: 0,
+            type: "integer",
+          },
+        },
+        required: ["after_checkpoint", "fold_limit"],
+        type: "object",
+      },
+    },
+    $schema: "https://json-schema.org/draft/2020-12/schema",
+    additionalProperties: false,
+    description:
+      "The `history-unavailable` document a question about one budget answers with, and exits 2,\nwhere its repository's history is unavailable: why, by the same marker the other documents\ncarry.",
+    properties: {
+      listing_incomplete: {
+        anyOf: [{ $ref: "#/$defs/ListingIncomplete" }, { type: "null" }],
+        description: "Set where the listing of its base pushes stopped short.",
+      },
+      past_fold_limit: {
+        anyOf: [{ $ref: "#/$defs/PastFoldLimit" }, { type: "null" }],
+        description: "Set where more base pushes follow its newest checkpoint than a reader folds.",
+      },
+      reason: { description: "Why, in one line.", type: "string" },
+      schema_version: { const: 1, description: "Always `1`.", type: "integer" },
+      unit: { description: "The repository.", type: "string" },
+    },
+    required: ["schema_version", "unit", "reason"],
+    title: "history-unavailable",
+    type: "object",
+  },
 };

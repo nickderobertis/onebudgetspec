@@ -18,6 +18,7 @@ import type { HistoryIndex } from "./generated/history-index.ts";
 import type { BudgetRow, HistoryList } from "./generated/history-list.ts";
 import type { HistoryShifts } from "./generated/history-shifts.ts";
 import type { HistoryTree } from "./generated/history-tree.ts";
+import type { HistoryUnavailable } from "./generated/history-unavailable.ts";
 import type { ListReport } from "./generated/list-report.ts";
 import { BUNDLE_ROOTS, reportSchemas } from "./generated/schemas.ts";
 import type { Subjects } from "./generated/subjects.ts";
@@ -121,6 +122,34 @@ export class OnebudgetspecError extends Error {
     this.name = "OnebudgetspecError";
     this.exitCode = exitCode;
   }
+}
+
+/** A repository's history is unavailable, so `historyBudget` has no budget to tell: rejected
+ * with exit status `2` where the binary printed its `history-unavailable` document, which
+ * `unavailable` holds, its `past_fold_limit` set where more base pushes follow the newest
+ * checkpoint than a reader folds, its `listing_incomplete` where the host's listing of base
+ * pushes stopped short. Its message is the binary's. */
+export class HistoryUnavailableError extends OnebudgetspecError {
+  /** Why, as the binary's document states it. */
+  readonly unavailable: HistoryUnavailable;
+
+  constructor(message: string, unavailable: HistoryUnavailable) {
+    super(message, 2);
+    this.name = "HistoryUnavailableError";
+    this.unavailable = unavailable;
+  }
+}
+
+/** The `history-unavailable` document `stdout` holds, when it holds one. */
+function unavailableIn(stdout: string): HistoryUnavailable | undefined {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(stdout);
+  } catch {
+    return undefined;
+  }
+  const validate = historyUnavailableReport();
+  return validate(parsed) ? parsed : undefined;
 }
 
 /** The argv prefix that runs the binary: the program and any arguments before the call's. */
@@ -316,7 +345,13 @@ function run(
       const message =
         Buffer.concat(stderr).toString("utf8").trim() ||
         `onebudgetspec: ${program} ${ended} with no message`;
-      reject(new OnebudgetspecError(message, status));
+      const unavailable =
+        status === 2 ? unavailableIn(Buffer.concat(stdout).toString("utf8")) : undefined;
+      reject(
+        unavailable === undefined
+          ? new OnebudgetspecError(message, status)
+          : new HistoryUnavailableError(message, unavailable),
+      );
     });
   });
 }
@@ -456,6 +491,7 @@ const historyBudgetReport = compiledOnUse<HistoryBudget>("history-budget");
 const historyShiftsReport = compiledOnUse<HistoryShifts>("history-shifts");
 const historyChangeReport = compiledOnUse<HistoryChange>("history-change");
 const historyIndexReport = compiledOnUse<HistoryIndex>("history-index");
+const historyUnavailableReport = compiledOnUse<HistoryUnavailable>("history-unavailable");
 
 /** `stdout` as the report `validator` accepts, or the reason it is not one. */
 function report<T>(validator: ValidateFunction<T>, root: string, stdout: string): T {
