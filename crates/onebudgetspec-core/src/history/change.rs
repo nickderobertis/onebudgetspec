@@ -48,7 +48,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::regressions::{Level, changed};
-use super::rows::{rank, row, totals};
+use super::rows::{budget_row, rank, totals};
 use super::{
     Base, BudgetHistory, BudgetRow, BudgetState, Change, Commit, Current, History, LimitChange,
     MeasuredAs, NOT_COMPARABLE, Reading, Regression, RegressionState, Remeasured, SavedRuns,
@@ -283,14 +283,18 @@ pub(crate) fn judge_change(
 /// position or whole.
 pub(crate) trait BaseHistoryOf {
     fn base(&self) -> &Base;
-    /// The history as it stood before base position `landed` (or whole, for `None`), with
-    /// `current` judged against it.
-    fn analysed(
+    /// `each` of the history, as it stood before base position `landed` (or whole, for
+    /// `None`) with `current` judged against it, of every budget `keep` passes, by file then
+    /// id. `keep` is given a budget's file, its id, and whether the history's newest run
+    /// declares it, which every budget it counts as declared is.
+    fn each_budget<R: Send>(
         &self,
         landed: Option<usize>,
         current: Option<&MeasuredRun>,
         settings: &super::AnalysisSettings,
-    ) -> History;
+        keep: impl Fn(&str, &str, bool) -> bool,
+        each: impl Fn(&BudgetHistory) -> R + Sync,
+    ) -> Vec<R>;
 }
 
 struct Runs<'a> {
@@ -298,11 +302,7 @@ struct Runs<'a> {
     saved: &'a SavedRuns,
 }
 
-impl BaseHistoryOf for Runs<'_> {
-    fn base(&self) -> &Base {
-        self.base
-    }
-
+impl Runs<'_> {
     fn analysed(
         &self,
         landed: Option<usize>,
@@ -323,19 +323,55 @@ impl BaseHistoryOf for Runs<'_> {
     }
 }
 
+impl BaseHistoryOf for Runs<'_> {
+    fn base(&self) -> &Base {
+        self.base
+    }
+
+    /// Every budget's history is worked out at once, as [`analyse`] works it out, and those
+    /// `keep` passes are each handed to `each`.
+    fn each_budget<R: Send>(
+        &self,
+        landed: Option<usize>,
+        current: Option<&MeasuredRun>,
+        settings: &super::AnalysisSettings,
+        keep: impl Fn(&str, &str, bool) -> bool,
+        each: impl Fn(&BudgetHistory) -> R + Sync,
+    ) -> Vec<R> {
+        self.analysed(landed, current, settings)
+            .budgets
+            .iter()
+            .filter(|budget| keep(&budget.file, &budget.id, budget.declared()))
+            .map(each)
+            .collect()
+    }
+}
+
 impl BaseHistoryOf for super::Held {
     fn base(&self) -> &Base {
         &self.base
     }
 
-    fn analysed(
+    /// Only the budgets `keep` passes are worked out, one at a time.
+    fn each_budget<R: Send>(
         &self,
         landed: Option<usize>,
         current: Option<&MeasuredRun>,
         settings: &super::AnalysisSettings,
-    ) -> History {
-        self.analyse_before(landed, current, settings)
+        keep: impl Fn(&str, &str, bool) -> bool,
+        each: impl Fn(&BudgetHistory) -> R + Sync,
+    ) -> Vec<R> {
+        self.analyse_each(landed, current, settings, false, keep, |budget| {
+            each(&budget)
+        })
     }
+}
+
+/// What the base as it stood before a change landed gives of one budget: the row of one
+/// its result declares, or of one only the base declares, what the change removes.
+enum BeforeOf {
+    Declared(usize, Box<Judged>),
+    Removed(Option<Box<RemovedBudget>>),
 }
 
 /// [`judge_change`] over any [`BaseHistoryOf`], such as what a cache holds.
@@ -392,12 +428,13 @@ pub(crate) fn judge_change_over(
     if let Err(reason) = comparison::validate_run(&current.run) {
         return unavailable(document, format!("its result is not valid: {reason}"));
     }
-    // The base as it stood before the change landed, so its reading never moves later.
+    // The base as it stood before the change landed, so its reading never moves later. Only
+    // the budgets the result declares and those the base's newest run declares that it does
+    // not are worked out, each in turn.
     let settings = analysis.values();
-    let before = history.analysed(landed, Some(current), &settings);
     let closer = closer(current, document.commit.as_ref());
     let reading = BeforeLanding {
-        history: &before,
+        settings: &settings,
         current,
         unit,
         closer: &closer,
@@ -407,16 +444,10 @@ pub(crate) fn judge_change_over(
             span: None,
         }),
     };
-    let mut judged: Vec<Judged> = current
-        .run
-        .catalog
-        .iter()
-        .map(|budget| reading.judge(budget))
-        .collect();
-    document.removed = removed(&before, current);
+    let (mut judged, removed) = judge_before(history, landed, &reading);
+    document.removed = removed;
     if let (Some(position), Some(commit)) = (landed, &document.commit) {
-        let after = history.analysed(None, None, &settings);
-        follow_landed(base, &after, &settings, (position, commit), &mut judged);
+        follow_landed(history, &settings, (position, commit), &mut judged);
     }
     document.state = if judged.iter().any(|judged| judged.row.current.is_some()) {
         ChangeState::Measured
@@ -430,30 +461,89 @@ pub(crate) fn judge_change_over(
     Judgement { document, judged }
 }
 
+/// How each budget the change's result declares was judged over the base as it stood
+/// before base position `landed`, in the order it declares them, and what the change removes:
+/// only those budgets and the ones the base's newest run declares are worked out, each in
+/// turn.
+fn judge_before(
+    history: &impl BaseHistoryOf,
+    landed: Option<usize>,
+    reading: &BeforeLanding<'_>,
+) -> (Vec<Judged>, Vec<RemovedBudget>) {
+    let catalog = &reading.current.run.catalog;
+    let declared: HashMap<(&str, &str), usize> = catalog
+        .iter()
+        .enumerate()
+        .map(|(index, budget)| ((budget.file.as_str(), budget.id.as_str()), index))
+        .collect();
+    let mut rows: Vec<Option<Judged>> = vec![None; catalog.len()];
+    let mut removed = Vec::new();
+    for before in history.each_budget(
+        landed,
+        Some(reading.current),
+        reading.settings,
+        |file, id, newest| newest || declared.contains_key(&(file, id)),
+        |budget| match declared.get(&(budget.file.as_str(), budget.id.as_str())) {
+            Some(index) => BeforeOf::Declared(
+                *index,
+                Box::new(reading.judge(&catalog[*index], Some(budget))),
+            ),
+            None => BeforeOf::Removed(removed_by_change(budget).map(Box::new)),
+        },
+    ) {
+        match before {
+            BeforeOf::Declared(index, judged) => rows[index] = Some(*judged),
+            BeforeOf::Removed(gone) => removed.extend(gone.map(|gone| *gone)),
+        }
+    }
+    let judged = rows
+        .into_iter()
+        .zip(catalog)
+        .map(|(judged, budget)| judged.unwrap_or_else(|| reading.judge(budget, None)))
+        .collect();
+    (judged, removed)
+}
+
 /// Follow each of `judged`, a change that landed as `landed`, its base position and
-/// commit, over the whole base's history.
+/// commit, over the whole base's history, working out only the budgets of its rows.
 fn follow_landed(
-    base: &Base,
-    after: &History,
+    history: &impl BaseHistoryOf,
     settings: &super::AnalysisSettings,
     (position, commit): (usize, &Commit),
     judged: &mut [Judged],
 ) {
-    let positions: HashMap<&str, usize> = base
+    let positions: HashMap<&str, usize> = history
+        .base()
         .commits
         .iter()
         .enumerate()
         .map(|(at, commit)| (commit.sha.as_str(), at))
         .collect();
     let following = Following {
-        history: after,
         positions: &positions,
         landed: position,
         commit,
         min_after: settings.min_measurements_after,
     };
-    for judged in judged {
-        following.follow(&mut judged.row);
+    let rows: HashMap<(&str, &str), usize> = judged
+        .iter()
+        .enumerate()
+        .map(|(index, judged)| ((judged.row.file.as_str(), judged.row.id.as_str()), index))
+        .collect();
+    let followed = history.each_budget(
+        None,
+        None,
+        settings,
+        |file, id, _| rows.contains_key(&(file, id)),
+        |budget| {
+            let index = *rows.get(&(budget.file.as_str(), budget.id.as_str()))?;
+            let mut row = judged[index].row.clone();
+            following.follow(&mut row, budget);
+            Some((index, row))
+        },
+    );
+    for (index, row) in followed.into_iter().flatten() {
+        judged[index].row = row;
     }
 }
 
@@ -475,37 +565,26 @@ fn closer(current: &MeasuredRun, landed: Option<&Commit>) -> Suspects {
     }
 }
 
-/// The budgets `history`'s newest base run declares with a regression open that `current`
-/// does not declare.
-fn removed(history: &History, current: &MeasuredRun) -> Vec<RemovedBudget> {
-    history
-        .budgets
-        .iter()
-        .filter(|budget| budget.declared())
-        .filter(|budget| {
-            !current
-                .run
-                .catalog
-                .iter()
-                .any(|declared| declared.file == budget.file && declared.id == budget.id)
-        })
-        .filter_map(|budget| {
-            let newest = budget.newest()?;
-            let open = open_regression(budget)?;
-            Some(RemovedBudget::new(
-                budget.file.clone(),
-                budget.id.clone(),
-                newest.budget.unit.clone(),
-                newest.budget.direction,
-                open.clone(),
-            ))
-        })
-        .collect()
+/// What a change whose result does not declare `budget` removes: the regression open on it,
+/// where the newest base run declares it with one open.
+fn removed_by_change(budget: &BudgetHistory) -> Option<RemovedBudget> {
+    if !budget.declared() {
+        return None;
+    }
+    let newest = budget.newest()?;
+    let open = open_regression(budget)?;
+    Some(RemovedBudget::new(
+        budget.file.clone(),
+        budget.id.clone(),
+        newest.budget.unit.clone(),
+        newest.budget.direction,
+        open.clone(),
+    ))
 }
 
 /// What each row of a change is read with, before it lands.
 struct BeforeLanding<'a> {
-    history: &'a History,
+    settings: &'a super::AnalysisSettings,
     current: &'a MeasuredRun,
     unit: &'a str,
     closer: &'a Suspects,
@@ -514,13 +593,12 @@ struct BeforeLanding<'a> {
 }
 
 impl BeforeLanding<'_> {
-    /// The row of `budget`, as the change's result declares it, and how it was judged.
-    fn judge(&self, budget: &ListedBudget) -> Judged {
-        let (file, id) = (budget.file.as_str(), budget.id.as_str());
-        let history = self.history.budget(file, id);
+    /// The row of `budget`, as the change's result declares it, and how it was judged, from
+    /// its `history` on the base, where the base holds it.
+    fn judge(&self, budget: &ListedBudget, history: Option<&BudgetHistory>) -> Judged {
         let window = Window::ending(super::completed(&self.current.run));
         let mut row = history
-            .and_then(|_| row(self.history, self.unit, file, id, &window))
+            .and_then(|history| budget_row(self.settings, history, self.unit, &window))
             .unwrap_or_else(|| fresh_row(self.unit, budget));
         self.declared_as(&mut row, budget);
         let mut judged = Judged {
@@ -773,7 +851,6 @@ fn worse(direction: Direction, amount: f64) -> f64 {
 
 /// What a landed change's rows are followed with: the whole base's history.
 struct Following<'a> {
-    history: &'a History,
     positions: &'a HashMap<&'a str, usize>,
     /// The landed commit's base position, newest first.
     landed: usize,
@@ -782,17 +859,15 @@ struct Following<'a> {
 }
 
 impl Following<'_> {
-    /// Follow `row`, keeping the reading taken before landing.
-    fn follow(&self, row: &mut BudgetRow) {
+    /// Follow `row` over its `budget`'s whole history on the base, keeping the reading taken
+    /// before landing.
+    fn follow(&self, row: &mut BudgetRow, budget: &BudgetHistory) {
         if matches!(
             row.state,
             BudgetState::Learning | BudgetState::Unmeasured | BudgetState::Accepted
         ) {
             return;
         }
-        let Some(budget) = self.history.budget(&row.file, &row.id) else {
-            return;
-        };
         if let Some(regression) = self.opened_here(budget) {
             row.state = match regression.state {
                 RegressionState::Open => BudgetState::Worse,

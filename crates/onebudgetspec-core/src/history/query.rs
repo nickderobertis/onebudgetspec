@@ -30,19 +30,19 @@ use chrono::{DateTime, Utc};
 use sha2::{Digest, Sha256};
 
 use super::cache::write_atomically;
-use super::change::judge_change_over;
+use super::change::{BaseHistoryOf, judge_change_over};
 use super::documents::{
     BudgetLeftOut, BudgetLimit, BudgetPoint, BudgetStep, BudgetStretch, ExportedChange,
     HistoryBudget, HistoryIndex, HistoryList, HistoryShifts, HistoryTree, IndexChange,
     IndexRemoved, IndexRow, ListedUnit, Shift, ShiftsUnit, TreeChild, TreeKind,
 };
-use super::rows::position_of;
+use super::rows::{budget_row, position_of};
 use super::{
     AnalysisSettings, Baseline, BudgetHistory, BudgetRow, BudgetState, ChangeKind, ChangeQuery,
     Commit, Dropped, EarlierLeftOut, Found, Held, History, HistoryChange, HistoryError,
     HistorySetup, Measurements, Reach, RegressionState, Rejected, Store, Stretch, Suspects, Totals,
     Unit, Window, between, held, held_branch_head, held_change_result, overview, refresh,
-    refreshed_at, row, totals,
+    refreshed_at, totals,
 };
 use crate::Direction;
 use crate::config::{self, Analysis, ConfigError, Sources};
@@ -768,6 +768,14 @@ fn release<T: Send + 'static>(value: T) {
     let _ = std::thread::Builder::new().spawn(move || drop(value));
 }
 
+/// What a tree keeps of a budget's row: the child of its level it counts in, if any, and
+/// what it counts as.
+struct Counted {
+    child: Option<(String, TreeKind)>,
+    state: BudgetState,
+    over_limit: Option<bool>,
+}
+
 /// One level of a repository's folders and budgets files: those directly under the filter's
 /// path holding a budget that passes it.
 ///
@@ -776,77 +784,85 @@ fn release<T: Send + 'static>(value: T) {
 pub fn tree(reader: &Reader<'_>, query: &TreeQuery) -> Result<HistoryTree, QueryError> {
     let unit = reader.unit(&query.unit)?;
     reader.refreshed(std::slice::from_ref(&unit), query.refresh)?;
-    let loaded = reader.load(&unit)?;
+    let held = held(reader.store, &unit)?;
+    let analysis = reader.analysis_of(&held)?;
     let window = window_of(query.since, query.until)?;
     let path = query.filter.path().to_owned();
-    let kept: Vec<BudgetRow> = overview(&loaded.history, &unit.repository, &window)
-        .rows
-        .into_iter()
-        .filter(|row| query.filter.keeps(row))
-        .collect();
-    let mut children: BTreeMap<String, (TreeKind, Vec<&BudgetRow>)> = BTreeMap::new();
-    for row in &kept {
-        let rest = if path.is_empty() {
-            row.file.as_str()
-        } else {
-            match row
-                .file
-                .strip_prefix(&path)
-                .and_then(|rest| rest.strip_prefix('/'))
-            {
-                Some(rest) => rest,
-                None => continue,
+    // Only the budgets under the level are worked out, each kept as its state and the child
+    // it counts in, if any: a budgets file asked for is a level with no children.
+    let kept: Vec<Counted> = held.each_row(
+        &analysis.values(),
+        &unit.repository,
+        &window,
+        |file, _| under(file, &path),
+        |row| {
+            if !query.filter.keeps(&row) {
+                return None;
             }
-        };
-        let (name, kind) = match rest.split_once('/') {
-            Some((folder, _)) => (folder, TreeKind::Folder),
-            None => (rest, TreeKind::File),
-        };
-        children
-            .entry(name.to_owned())
-            .or_insert_with(|| (kind, Vec::new()))
-            .1
-            .push(row);
+            let rest = if path.is_empty() {
+                Some(row.file.as_str())
+            } else {
+                row.file
+                    .strip_prefix(&path)
+                    .and_then(|rest| rest.strip_prefix('/'))
+            };
+            let child = rest.map(|rest| match rest.split_once('/') {
+                Some((folder, _)) => (folder.to_owned(), TreeKind::Folder),
+                None => (rest.to_owned(), TreeKind::File),
+            });
+            Some(Counted {
+                child,
+                state: row.state,
+                over_limit: row.over_limit,
+            })
+        },
+    );
+    release(held);
+    let mut all = Totals::default();
+    let mut children: BTreeMap<String, (TreeKind, Totals)> = BTreeMap::new();
+    for counted in kept {
+        all.count(counted.state, counted.over_limit);
+        if let Some((name, kind)) = counted.child {
+            children
+                .entry(name)
+                .or_insert_with(|| (kind, Totals::default()))
+                .1
+                .count(counted.state, counted.over_limit);
+        }
     }
     let children = children
         .into_iter()
-        .map(|(name, (kind, rows))| {
-            let owned: Vec<BudgetRow> = rows.into_iter().cloned().collect();
-            TreeChild {
-                path: if path.is_empty() {
-                    name.clone()
-                } else {
-                    format!("{path}/{name}")
-                },
-                name,
-                kind,
-                totals: totals(&owned),
-            }
+        .map(|(name, (kind, totals))| TreeChild {
+            path: if path.is_empty() {
+                name.clone()
+            } else {
+                format!("{path}/{name}")
+            },
+            name,
+            kind,
+            totals,
         })
         .collect();
-    let analysis = loaded.analysis.clone();
-    release(loaded);
     Ok(HistoryTree {
         schema_version: SCHEMA_VERSION,
         unit: unit.repository.clone(),
         path,
         window,
         analysis,
-        totals: totals(&kept),
+        totals: all,
         children,
     })
 }
 
-/// The budget `query` names in `history`: the one of its file, else the one declared of
+/// The budget `query` names among `budgets`: the one of its file, else the one declared of
 /// those with its id, else the only one.
 fn find<'h>(
-    history: &'h History,
+    budgets: &'h [BudgetHistory],
     unit: &str,
     id: &str,
     file: Option<&str>,
 ) -> Result<&'h BudgetHistory, QueryError> {
-    let matching: Vec<&BudgetHistory> = history
-        .budgets
+    let matching: Vec<&BudgetHistory> = budgets
         .iter()
         .filter(|budget| budget.id == id && file.is_none_or(|file| budget.file == file))
         .filter(|budget| !budget.stretches.is_empty())
@@ -881,30 +897,63 @@ fn find<'h>(
 pub fn budget(reader: &Reader<'_>, query: &BudgetQuery) -> Result<HistoryBudget, QueryError> {
     let unit = reader.unit(&query.unit)?;
     reader.refreshed(std::slice::from_ref(&unit), query.refresh)?;
-    let loaded = reader.load(&unit)?;
+    let held = held(reader.store, &unit)?;
+    let analysis = reader.analysis_of(&held)?;
     let window = window_of(query.since, query.until)?;
-    let found = find(
-        &loaded.history,
-        &unit.repository,
-        &query.id,
-        query.file.as_deref(),
-    )?;
-    let document = budget_document(&loaded, found, &window);
-    release(loaded);
+    let settings = analysis.values();
+    let file = query.file.as_deref();
+    // Only the budgets with the id asked for, of its file where one is named, are worked out.
+    let named = held.analyse_each(
+        None,
+        None,
+        &settings,
+        false,
+        |held_file, id, _| id == query.id && file.is_none_or(|file| file == held_file),
+        |budget| budget,
+    );
+    let found = find(&named, &unit.repository, &query.id, file)?;
+    let document = budget_document(
+        &Described {
+            held: &held,
+            analysis: &analysis,
+            settings: &settings,
+            unit: &unit.repository,
+        },
+        found,
+        &window,
+    );
+    release(held);
     Ok(document)
 }
 
-fn budget_document(loaded: &Loaded, budget: &BudgetHistory, window: &Window) -> HistoryBudget {
-    let history = &loaded.history;
-    let base = &loaded.held.base;
-    let row = row(
-        history,
-        &loaded.unit.repository,
-        &budget.file,
-        &budget.id,
-        window,
-    )
-    .unwrap_or_else(|| unreachable_row(budget));
+/// What a budget's document is written from beside its history: what its repository holds,
+/// and the settings it was judged by.
+struct Described<'a> {
+    held: &'a Held,
+    analysis: &'a Analysis,
+    settings: &'a AnalysisSettings,
+    unit: &'a str,
+}
+
+impl Loaded {
+    fn described(&self) -> Described<'_> {
+        Described {
+            held: &self.held,
+            analysis: &self.analysis,
+            settings: &self.history.settings,
+            unit: &self.unit.repository,
+        }
+    }
+}
+
+fn budget_document(
+    described: &Described<'_>,
+    budget: &BudgetHistory,
+    window: &Window,
+) -> HistoryBudget {
+    let base = &described.held.base;
+    let row = budget_row(described.settings, budget, described.unit, window)
+        .unwrap_or_else(|| unreachable_row(budget));
     let positions: HashMap<&str, usize> = base
         .commits
         .iter()
@@ -916,9 +965,9 @@ fn budget_document(loaded: &Loaded, budget: &BudgetHistory, window: &Window) -> 
     let newest = budget.stretches.len().checked_sub(1);
     for (index, stretch) in budget.stretches.iter().enumerate() {
         // Only the newest stretch's baseline places a figure: a row shows no other.
-        let settings = (Some(index) == newest).then_some(&history.settings);
+        let settings = (Some(index) == newest).then_some(described.settings);
         points.extend(points_of(
-            &loaded.held,
+            described.held,
             stretch,
             index,
             steps.len(),
@@ -939,7 +988,8 @@ fn budget_document(loaded: &Loaded, budget: &BudgetHistory, window: &Window) -> 
             stretch: index,
         }));
     }
-    let left_out = history
+    let left_out = described
+        .held
         .dropped
         .filter(|dropped| !dropped.is_empty())
         .map(|dropped| {
@@ -958,7 +1008,7 @@ fn budget_document(loaded: &Loaded, budget: &BudgetHistory, window: &Window) -> 
     HistoryBudget {
         schema_version: SCHEMA_VERSION,
         window: *window,
-        analysis: loaded.analysis.clone(),
+        analysis: described.analysis.clone(),
         row,
         points,
         steps,
@@ -1296,6 +1346,17 @@ fn judged_change(
     held: &Held,
     change: &ChangeQuery,
 ) -> Result<HistoryChange, QueryError> {
+    judged_change_over(reader, unit, held, held, change)
+}
+
+/// [`judged_change`] with the base history it is judged over worked out by `over`.
+fn judged_change_over(
+    reader: &Reader<'_>,
+    unit: &Unit,
+    held: &Held,
+    over: &impl BaseHistoryOf,
+    change: &ChangeQuery,
+) -> Result<HistoryChange, QueryError> {
     // A change asked about by its reference alone is its branch's newest result.
     let mut change = change.clone();
     if change.head.is_none() && change.commit.is_none() {
@@ -1315,7 +1376,7 @@ fn judged_change(
         None => reader.analysis_of(held)?,
     };
     let mut document = judge_change_over(
-        held,
+        over,
         Ok(result.as_ref()),
         change,
         &analysis,
@@ -1456,7 +1517,7 @@ pub fn export(reader: &Reader<'_>, query: &ExportQuery) -> Result<HistoryIndex, 
                     key: key.clone(),
                 });
             }
-            budgets.push((key, budget_document(loaded, budget, &window)));
+            budgets.push((key, budget_document(&loaded.described(), budget, &window)));
         }
     }
     let all: Vec<BudgetRow> = rows.iter().map(|row| row.row.clone()).collect();
@@ -1619,3 +1680,6 @@ pub fn unit_configuration(
         &name,
     )?)
 }
+
+#[cfg(test)]
+mod tests;
