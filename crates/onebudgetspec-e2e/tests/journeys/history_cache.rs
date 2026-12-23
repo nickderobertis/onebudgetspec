@@ -1646,7 +1646,7 @@ fn a_checkpointed_unit_costs_one_download_a_push_and_one_more_at_a_new_checkpoin
 
 /// Assert every document of `setup` holds no rows of the repository and carries `marker`
 /// whose value is `expected`, `history budget` refusing with 2 and the same marker, and the
-/// list's text saying so in `line`.
+/// text of the list, tree, shifts, change and export saying so in `line`.
 fn assert_unavailable(setup: &Setup, marker: &str, expected: &Value, line: &str) {
     let list = asked(
         setup,
@@ -1703,7 +1703,10 @@ fn assert_unavailable(setup: &Setup, marker: &str, expected: &Value, line: &str)
     assert_eq!(budget[marker], *expected);
     assert_eq!(budget["unit"], REPOSITORY);
     let whole = format!("{REPOSITORY}: history unavailable: {line}");
+    let text_out = tempfile::tempdir().expect("a directory");
+    let text_out = text_out.path().to_string_lossy().into_owned();
     for verb in [
+        &["export", "--unit", REPOSITORY, "--out", &text_out][..],
         &["list", "--unit", REPOSITORY][..],
         &["tree", "--unit", REPOSITORY],
         &["shifts", "--unit", REPOSITORY],
@@ -2256,4 +2259,256 @@ fn a_results_entry_an_earlier_release_cached_without_its_update_is_fetched_again
     let asked_before = host.requests().len();
     refresh(&setup, &["--unit", REPOSITORY]).expect_status(0);
     assert_eq!(downloaded(&host, asked_before), Vec::<String>::new());
+}
+
+/// What analysing pushes `0..=at` but `lacking` packed per push gives, as `expected` does of
+/// every push.
+fn expected_lacking(history: &Generated, at: usize, lacking: &[usize]) -> history::History {
+    let bytes = pack_lacking(history, at, lacking);
+    let pack: HistoryPack = serde_json::from_slice(&bytes).expect("the pack reads");
+    let mut commits = pack.earlier();
+    commits.extend(pack.commits());
+    commits.reverse();
+    let mut saved = SavedRuns::new();
+    saved.read("lacking", &bytes);
+    history::analyse(
+        &Base::new(pack.repository(), pack.base_ref(), commits),
+        &saved,
+        None,
+        &AnalysisSettings::default(),
+    )
+}
+
+/// Save on `host` the base push of commit `at` as its results entry `r<at>`, holding `files`.
+fn save_files(host: &Host, history: &Generated, at: usize, files: &[(&str, Vec<u8>)]) {
+    host.save(
+        RESULTS,
+        &format!("r{at:04}"),
+        "main",
+        &history.commit(at).sha,
+        saved_at(history, at),
+        files,
+    );
+}
+
+#[test]
+fn a_listing_cut_short_that_holds_a_push_for_every_commit_after_the_checkpoint_is_folded() {
+    let history = generated(131, 16);
+    let host = Host::new();
+    // A push older than the checkpoint is listed last, past where the listing stops.
+    save_push(&host, &history, 5, &[]);
+    checkpointed(&host, &history, Some(10), 13, &[]);
+    host.order(RESULTS, &["r0013", "r0012", "r0011", "r0005"]);
+    host.cut(RESULTS, 3);
+    let setup = Setup::new(&host, CacheKind::Host, "");
+    refresh(&setup, &["--unit", REPOSITORY]).expect_status(0);
+    assert_eq!(
+        downloaded(&host, 0),
+        ["h0010", "r0011", "r0012", "r0013"],
+        "every push after the checkpoint, from a listing that stopped after them"
+    );
+    let held = history::held(&setup.store(&host), &unit()).expect("held");
+    assert!(held.listing_incomplete().is_none() && held.past_fold_limit().is_none());
+    assert_eq!(
+        held.analyse(None, &AnalysisSettings::default()),
+        expected(&history, 13)
+    );
+}
+
+#[test]
+fn an_update_file_that_does_not_read_or_is_of_another_version_folds_its_push_s_run_alone() {
+    let history = generated(137, 16);
+    let host = Host::new();
+    save_history(&host, &history, 8);
+    save_push(&host, &history, 9, &[]);
+    // Push 10's update does not read, push 11 saved nothing, and push 12's update, filling 11
+    // in, is of a version this release does not know: each folds its own run alone, 11 a gap.
+    let run = |at: usize| serde_json::to_vec(history.run_at(at).expect("measured")).expect("a run");
+    save_files(
+        &host,
+        &history,
+        10,
+        &[
+            (RUN_FILE, run(10)),
+            (history::UPDATE_FILE, b"{\"schema_version\": 1,".to_vec()),
+        ],
+    );
+    let mut unknown = serde_json::to_value(history::HistoryUpdate::new(
+        REPOSITORY,
+        "main",
+        history.commit(12).sha.clone(),
+        vec![history.run_at(11).expect("measured").clone()],
+    ))
+    .expect("an update");
+    unknown["schema_version"] = json!(2);
+    save_files(
+        &host,
+        &history,
+        12,
+        &[
+            (RUN_FILE, run(12)),
+            (
+                history::UPDATE_FILE,
+                serde_json::to_vec(&unknown).expect("JSON"),
+            ),
+        ],
+    );
+    branch_through(&host, &history, 12);
+    let setup = Setup::new(&host, CacheKind::Host, "");
+    refresh(&setup, &["--unit", REPOSITORY]).expect_status(0);
+    let held = history::held(&setup.store(&host), &unit()).expect("held");
+    assert_eq!(
+        held.analyse(None, &AnalysisSettings::default()),
+        expected_lacking(&history, 12, &[11])
+    );
+    for at in [10, 12] {
+        assert!(
+            held.commits()
+                .iter()
+                .any(|commit| commit.sha == history.commit(at).sha),
+            "push {at}'s own run is folded"
+        );
+    }
+    assert!(
+        !held
+            .commits()
+            .iter()
+            .any(|commit| commit.sha == history.commit(11).sha),
+        "the run of another version's update is not folded"
+    );
+}
+
+#[test]
+fn a_push_whose_own_run_is_not_a_run_of_its_commit_is_left_out_of_the_fold() {
+    let history = generated(139, 16);
+    let host = Host::new();
+    save_history(&host, &history, 8);
+    save_push(&host, &history, 9, &[]);
+    // Push 10's run is push 9's, of another commit, and push 11's is no run at all: neither
+    // is folded, and the pushes after them are.
+    let run = |at: usize| serde_json::to_vec(history.run_at(at).expect("measured")).expect("a run");
+    save_files(&host, &history, 10, &[(RUN_FILE, run(9))]);
+    save_files(
+        &host,
+        &history,
+        11,
+        &[(RUN_FILE, b"{\"not\": \"a run\"}".to_vec())],
+    );
+    save_push(&host, &history, 12, &[]);
+    branch_through(&host, &history, 12);
+    let setup = Setup::new(&host, CacheKind::Host, "");
+    refresh(&setup, &["--unit", REPOSITORY]).expect_status(0);
+    let held = history::held(&setup.store(&host), &unit()).expect("held");
+    assert!(held.listing_incomplete().is_none() && held.past_fold_limit().is_none());
+    assert_eq!(
+        held.analyse(None, &AnalysisSettings::default()),
+        expected_lacking(&history, 12, &[10, 11])
+    );
+}
+
+#[test]
+fn a_cached_fold_damaged_or_of_another_checkpoint_or_updates_is_folded_again_asking_nothing() {
+    let history = generated(149, 18);
+    let host = Host::new();
+    checkpointed(&host, &history, Some(10), 14, &[12]);
+    let landed = history.commit(13).sha.clone();
+    let (cold_held, cold_documents) = cold(&host, "build-seconds", &landed);
+    let setup = Setup::new(&host, CacheKind::Host, "");
+    refresh(&setup, &["--unit", REPOSITORY]).expect_status(0);
+    let fold = cached_value(&setup, "fold", "main");
+    let stored = fs::read(&fold).expect("the cached fold");
+    let magic = b"onebudgetspec-fold-1\n";
+    let rest = stored.strip_prefix(magic).expect("this release's fold");
+    let end = rest
+        .iter()
+        .position(|byte| *byte == b'\n')
+        .expect("a header");
+    let header: Value = serde_json::from_slice(&rest[..end]).expect("a header");
+    // Another repository's history, which no fold of this checkpoint and these updates holds.
+    let foreign = pack_at(&generated(151, 18), 10);
+    let framed = |header: &Value| {
+        let mut bytes = magic.to_vec();
+        bytes.extend(serde_json::to_vec(header).expect("JSON"));
+        bytes.push(b'\n');
+        bytes.extend(&foreign);
+        bytes
+    };
+    let mut of_another_checkpoint = header.clone();
+    of_another_checkpoint["checkpoint"] = json!("another-checkpoint");
+    of_another_checkpoint["updates"] = json!([]);
+    let mut of_other_updates = header.clone();
+    of_other_updates["updates"] = json!(["r9999"]);
+    for (name, bytes) in [
+        ("damaged", b"onebudgetspec-fold-1\nnot a header".to_vec()),
+        ("not a fold", b"no fold at all".to_vec()),
+        ("of another checkpoint", framed(&of_another_checkpoint)),
+        ("of other updates", framed(&of_other_updates)),
+    ] {
+        fs::write(&fold, bytes).expect("written");
+        fs::remove_file(cached_value(&setup, "derived", "main")).expect("removed");
+        let asked_before = host.requests().len();
+        let held = history::held(&setup.store(&host), &unit()).expect("held");
+        assert_eq!(held, cold_held, "{name}: folded again into a cold read");
+        assert_eq!(
+            host.requests().len(),
+            asked_before,
+            "{name}: every entry it folds is held"
+        );
+        assert_eq!(
+            documents(&setup, "build-seconds", &landed),
+            cold_documents,
+            "{name}"
+        );
+        assert_eq!(
+            fs::read(&fold).expect("stored again"),
+            stored,
+            "{name}: the fold is stored again"
+        );
+    }
+}
+
+#[test]
+fn a_newest_checkpoint_that_does_not_read_is_named_and_the_one_before_it_read_with_the_pushes_after()
+ {
+    let history = generated(157, 16);
+    // The checkpoint at 5 reads; the newest, at 10, does not, and pushes 11 to 13 follow it.
+    let host = Host::new();
+    save_history(&host, &history, 5);
+    host.save(
+        HISTORY,
+        "h0010",
+        "main",
+        &history.commit(10).sha,
+        saved_at(&history, 10),
+        &[(PACK_FILE, b"{\"not\": \"a compact history\"}".to_vec())],
+    );
+    for at in 11..=13 {
+        save_push(&host, &history, at, &[]);
+    }
+    branch_through(&host, &history, 13);
+    let landed = history.commit(12).sha.clone();
+    let (cold_held, cold_documents) = cold(&host, "build-seconds", &landed);
+    assert!(cold_held.listing_incomplete().is_none() && cold_held.past_fold_limit().is_none());
+    assert!(
+        !cold_held.rejected.is_empty(),
+        "the checkpoint that does not read is named"
+    );
+    let read = cold_held.analyse(None, &AnalysisSettings::default());
+    for at in [5, 11, 12, 13] {
+        assert!(
+            read.commits
+                .iter()
+                .any(|commit| commit.sha == history.commit(at).sha),
+            "commit {at} is read"
+        );
+    }
+    // A warm cache reading it again, its derived file gone, asks nothing and answers alike.
+    let setup = Setup::new(&host, CacheKind::Host, "");
+    refresh(&setup, &["--unit", REPOSITORY]).expect_status(0);
+    fs::remove_file(cached_value(&setup, "derived", "main")).expect("removed");
+    let asked_before = host.requests().len();
+    let warm = history::held(&setup.store(&host), &unit()).expect("held");
+    assert_eq!(host.requests().len(), asked_before);
+    assert_eq!(warm, cold_held);
+    assert_eq!(documents(&setup, "build-seconds", &landed), cold_documents);
 }
