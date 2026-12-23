@@ -1705,16 +1705,27 @@ fn assert_unavailable(setup: &Setup, marker: &str, expected: &Value, line: &str)
     );
     assert_eq!(budget[marker], *expected);
     assert_eq!(budget["unit"], REPOSITORY);
-    let text = refresh_free_text(setup, &["list", "--unit", REPOSITORY]);
-    let said: Vec<&str> = text
-        .lines()
-        .filter(|said| said.contains("history unavailable"))
-        .collect();
-    assert_eq!(
-        said,
-        [format!("  {REPOSITORY}: history unavailable: {line}")],
-        "{text}"
-    );
+    let whole = format!("{REPOSITORY}: history unavailable: {line}");
+    for verb in [
+        &["list", "--unit", REPOSITORY][..],
+        &["tree", "--unit", REPOSITORY],
+        &["shifts", "--unit", REPOSITORY],
+        &[
+            "change",
+            "--unit",
+            REPOSITORY,
+            "main",
+            "--commit",
+            &"c".repeat(40),
+        ],
+    ] {
+        let text = refresh_free_text(setup, verb);
+        let said: Vec<&str> = text
+            .lines()
+            .filter(|said| said.contains("history unavailable"))
+            .collect();
+        assert_eq!(said, [format!("  {whole}")], "{verb:?}: {text}");
+    }
 }
 
 /// `history <args>` as text from `setup`.
@@ -2080,4 +2091,100 @@ fn an_entry_older_than_the_checkpoint_listed_before_an_update_hides_no_update() 
         let held = history::held(&store, &unit()).expect("held");
         assert_eq!(held.analyse(None, &settings), expected(&history, new));
     }
+}
+
+#[test]
+fn an_update_naming_another_head_or_runs_that_cannot_fold_folds_its_own_run_alone() {
+    let history = generated(109, 16);
+    let host = Host::new();
+    save_history(&host, &history, 8);
+    for at in [9, 10, 12] {
+        save_push(&host, &history, at, &[]);
+    }
+    // Push 11 saved nothing. Push 13's update fills it in but names another commit, and push
+    // 14's fills in a run of another repository: each folds its own run alone, 11 a gap.
+    let mut elsewhere = history.run_at(11).expect("measured").clone();
+    elsewhere.run.repository = "example.test/owner/elsewhere".into();
+    let filled = |head: usize, runs| {
+        history::HistoryUpdate::new(REPOSITORY, "main", history.commit(head).sha.clone(), runs)
+    };
+    for (at, update) in [
+        (
+            13,
+            filled(12, vec![history.run_at(11).expect("measured").clone()]),
+        ),
+        (14, filled(14, vec![elsewhere])),
+    ] {
+        host.save(
+            RESULTS,
+            &format!("r{at:04}"),
+            "main",
+            &history.commit(at).sha,
+            saved_at(&history, at),
+            &[
+                (
+                    RUN_FILE,
+                    serde_json::to_vec(history.run_at(at).expect("measured")).expect("a run"),
+                ),
+                (
+                    history::UPDATE_FILE,
+                    serde_json::to_vec(&update).expect("an update"),
+                ),
+            ],
+        );
+    }
+    branch_through(&host, &history, 14);
+    let setup = Setup::new(&host, CacheKind::Host, "");
+    refresh(&setup, &["--unit", REPOSITORY]).expect_status(0);
+    let held = history::held(&setup.store(&host), &unit()).expect("held");
+    let bytes = pack_lacking(&history, 14, &[11]);
+    let pack: HistoryPack = serde_json::from_slice(&bytes).expect("the pack reads");
+    let mut commits = pack.earlier();
+    commits.extend(pack.commits());
+    commits.reverse();
+    let mut saved = SavedRuns::new();
+    saved.read("lacking", &bytes);
+    let lacking = history::analyse(
+        &Base::new(pack.repository(), pack.base_ref(), commits),
+        &saved,
+        None,
+        &AnalysisSettings::default(),
+    );
+    assert_eq!(held.analyse(None, &AnalysisSettings::default()), lacking);
+}
+
+#[test]
+fn a_push_of_a_commit_no_longer_of_the_branch_sends_for_the_commits_once() {
+    let history = generated(113, 12);
+    let host = Host::new();
+    checkpointed(&host, &history, Some(6), 9, &[]);
+    // A push whose commit was force-pushed away: no listing of the branch names it.
+    let mut stray = history.run_at(9).expect("measured").clone();
+    stray.run.head_sha = "f".repeat(40);
+    host.save(
+        RESULTS,
+        "r-stray",
+        "main",
+        &"f".repeat(40),
+        saved_at(&history, 9),
+        &[(RUN_FILE, serde_json::to_vec(&stray).expect("a run"))],
+    );
+    let setup = Setup::new(&host, CacheKind::Host, "");
+    refresh(&setup, &["--unit", REPOSITORY]).expect_status(0);
+    assert_eq!(host.count("commits"), 1);
+    let held = history::held(&setup.store(&host), &unit()).expect("held");
+    assert_eq!(
+        held.analyse(None, &AnalysisSettings::default()),
+        expected(&history, 9)
+    );
+    for _ in 0..2 {
+        let quiet = refresh(&setup, &["--unit", REPOSITORY]);
+        quiet.expect_status(0);
+        assert!(quiet.stdout.contains("0 charged"), "{}", quiet.stdout);
+    }
+    assert_eq!(
+        host.count("commits"),
+        1,
+        "the stray commit is not looked for again"
+    );
 }
