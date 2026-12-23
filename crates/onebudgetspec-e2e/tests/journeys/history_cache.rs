@@ -908,7 +908,7 @@ fn a_cached_entry_that_cannot_be_read_is_fetched_again_never_an_error() {
     // a length cut short, another magic, a file name that is not UTF-8, a file name cut
     // short, a file's content cut short, a file no entry holds and a file named twice.
     let whole = fs::read(&entry).expect("the entry");
-    let magic = b"onebudgetspec-entry-2\n";
+    let magic = b"onebudgetspec-entry-3\n";
     assert!(whole.starts_with(magic), "an entry opens with its magic");
     let length = |count: u64| count.to_le_bytes().to_vec();
     // Each file's name is followed by the 32-byte digest of its content.
@@ -971,7 +971,7 @@ fn cached_entry(setup: &Setup, part: &str) -> std::path::PathBuf {
 /// larger than 128 KiB, so the change is past both ends a fingerprint reads.
 fn damage_middle_digit(path: &Path) {
     let mut bytes = fs::read(path).expect("the entry");
-    let magic = b"onebudgetspec-entry-2\n".len();
+    let magic = b"onebudgetspec-entry-3\n".len();
     let word = |at: usize| u64::from_le_bytes(bytes[at..at + 8].try_into().expect("8 bytes"));
     let name = usize::try_from(word(magic)).expect("a length");
     let start = magic + 8 + name + 32 + 8;
@@ -2187,4 +2187,72 @@ fn a_push_of_a_commit_no_longer_of_the_branch_sends_for_the_commits_once() {
         1,
         "the stray commit is not looked for again"
     );
+}
+
+/// The cache's value whose path names `kind` and `key`.
+fn cached_value(setup: &Setup, kind: &str, key: &str) -> std::path::PathBuf {
+    let values = setup.host_cache().join("layout-1").join("values");
+    fs::read_dir(&values)
+        .expect("the cache holds values")
+        .flatten()
+        .map(|entry| entry.path())
+        .find(|path| {
+            let name = path.to_string_lossy();
+            name.contains(kind) && name.contains(key)
+        })
+        .unwrap_or_else(|| panic!("a cached {kind} {key}"))
+}
+
+#[test]
+fn a_results_entry_an_earlier_release_cached_without_its_update_is_fetched_again_once() {
+    let history = generated(127, 16);
+    let host = Host::new();
+    // Push 13 saved nothing, and push 14 filled its run in.
+    checkpointed(&host, &history, Some(10), 15, &[13]);
+    let update = host
+        .state()
+        .join("files")
+        .join("r0014")
+        .join(history::UPDATE_FILE);
+    let saved = fs::read(&update).expect("push 14's update");
+
+    // An earlier release fetched push 14's entry, keeping its run and no update file, and
+    // stored it under its own entry magic; it kept no fold and no derived file of this one.
+    fs::remove_file(&update).expect("removed");
+    let setup = Setup::new(&host, CacheKind::Host, "");
+    refresh(&setup, &["--unit", REPOSITORY]).expect_status(0);
+    let entry = cached_value(&setup, "entry", "r0014");
+    let mut bytes = fs::read(&entry).expect("the cached entry");
+    let magic = b"onebudgetspec-entry-3\n";
+    assert!(bytes.starts_with(magic), "this release's magic");
+    bytes[..magic.len()].copy_from_slice(b"onebudgetspec-entry-2\n");
+    fs::write(&entry, bytes).expect("written");
+    for kind in ["derived", "fold"] {
+        fs::remove_file(cached_value(&setup, kind, "main")).expect("removed");
+    }
+    fs::write(&update, saved).expect("restored");
+
+    // A refresh fetches that entry once more, whole, and folds the run it filled in.
+    let asked_before = host.requests().len();
+    refresh(&setup, &["--unit", REPOSITORY]).expect_status(0);
+    assert_eq!(downloaded(&host, asked_before), ["r0014"]);
+    let held = history::held(&setup.store(&host), &unit()).expect("held");
+    assert!(
+        held.commits()
+            .iter()
+            .any(|commit| commit.sha == history.commit(13).sha),
+        "the filled run is folded"
+    );
+    assert_eq!(
+        held.analyse(None, &AnalysisSettings::default()),
+        expected(&history, 15)
+    );
+    let landed = history.commit(14).sha.clone();
+    let (cold_held, cold_documents) = cold(&host, "build-seconds", &landed);
+    assert_eq!(held, cold_held);
+    assert_eq!(documents(&setup, "build-seconds", &landed), cold_documents);
+    // Once fetched again it is this release's, and never fetched a third time.
+    let asked_before = host.requests().len();
+    refresh(&setup, &["--unit", REPOSITORY]).expect_status(0);
+    assert_eq!(downloaded(&host, asked_before), Vec::<String>::new());
 }

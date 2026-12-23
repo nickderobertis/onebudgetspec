@@ -683,14 +683,33 @@ impl Pending {
 struct Bundle {
     files: Vec<(String, Vec<u8>)>,
     digests: Vec<[u8; 32]>,
+    /// Whether it was stored under [`EARLIER_BUNDLE_MAGIC`], by a release that kept no
+    /// [`UPDATE_FILE`]: what it holds is whole, but a results entry may lack that file.
+    earlier: bool,
 }
 
 /// The files of an entry this library reads; a stored entry holding any other is damaged.
 const ENTRY_FILES: [&str; 4] = [PACK_FILE, ROLLING_FILE, RUN_FILE, UPDATE_FILE];
 
-/// The first bytes of a stored entry. An entry stored under an earlier magic holds no digest
-/// of its files, so it reads as damaged and is fetched again.
-const BUNDLE_MAGIC: &[u8] = b"onebudgetspec-entry-2\n";
+/// The first bytes of a stored entry. An entry stored under a magic before
+/// [`EARLIER_BUNDLE_MAGIC`] holds no digest of its files, so it reads as damaged and is
+/// fetched again.
+const BUNDLE_MAGIC: &[u8] = b"onebudgetspec-entry-3\n";
+/// The first bytes of an entry stored by a release that kept no [`UPDATE_FILE`]: read as it
+/// is, but fetched again once before it is folded as an update ([`Reader::update_entry`]).
+const EARLIER_BUNDLE_MAGIC: &[u8] = b"onebudgetspec-entry-2\n";
+
+/// What `bytes` hold after either magic, and whether it was the earlier one.
+fn after_magic(bytes: &[u8]) -> Option<(&[u8], bool)> {
+    bytes
+        .strip_prefix(BUNDLE_MAGIC)
+        .map(|rest| (rest, false))
+        .or_else(|| {
+            bytes
+                .strip_prefix(EARLIER_BUNDLE_MAGIC)
+                .map(|rest| (rest, true))
+        })
+}
 
 impl Bundle {
     fn file(&self, name: &str) -> Option<&[u8]> {
@@ -740,7 +759,7 @@ impl Bundle {
         fn length(rest: &mut &[u8]) -> Option<usize> {
             usize::try_from(u64::from_le_bytes(take(rest, 8)?.try_into().ok()?)).ok()
         }
-        let mut rest = bytes.strip_prefix(BUNDLE_MAGIC)?;
+        let (mut rest, earlier) = after_magic(bytes)?;
         let mut files = Vec::new();
         let mut digests = Vec::new();
         while !rest.is_empty() {
@@ -753,8 +772,11 @@ impl Bundle {
         let known = files
             .iter()
             .all(|(name, _)| ENTRY_FILES.contains(&name.as_str()));
-        (known && distinct_names(files.iter().map(|(name, _)| name.as_str())))
-            .then_some(Self { files, digests })
+        (known && distinct_names(files.iter().map(|(name, _)| name.as_str()))).then_some(Self {
+            files,
+            digests,
+            earlier,
+        })
     }
 }
 
@@ -780,8 +802,9 @@ impl Framed {
             value.read_at(offset, &mut bytes).ok()?;
             Some(bytes)
         };
+        // Both magics are of one length, so the frame lies at the same offsets after either.
         let magic = BUNDLE_MAGIC.len() as u64;
-        if size < magic || read(0, magic)? != BUNDLE_MAGIC {
+        if size < magic || after_magic(&read(0, magic)?).is_none() {
             return None;
         }
         let length = |offset: u64| -> Option<u64> {
@@ -1488,10 +1511,23 @@ impl Reader<'_> {
         }
         if let Following::Fold(updates) = self.following(checkpoint, results, &commits) {
             for entry in updates {
-                self.whole(&entry.key, self.entry(&entry.key)?)?;
+                self.update_entry(&entry.key)?;
             }
         }
         Ok(())
+    }
+
+    /// Results entry `key` whole, as an update is folded from: one an earlier release stored,
+    /// which kept no [`UPDATE_FILE`], is fetched again once, so that the runs its push filled
+    /// in are not lost.
+    fn update_entry(&self, key: &str) -> Result<Bundle, HistoryError> {
+        let bundle = self.whole(key, self.entry(key)?)?;
+        if !bundle.earlier {
+            return Ok(bundle);
+        }
+        self.entry_where(key, |bundle| {
+            bundle.filter(|bundle| !bundle.earlier && bundle.whole())
+        })
     }
 
     /// The push entry `key`, at `head_sha`, saved, as [`fold`] folds it: its own run and the
@@ -1565,7 +1601,7 @@ impl Reader<'_> {
         }
         let mut bundles = Vec::with_capacity(updates.len() - done);
         for (key, _) in &updates[done..] {
-            bundles.push(self.whole(key, self.entry(key)?)?);
+            bundles.push(self.update_entry(key)?);
         }
         let oldest_first: Vec<Commit> = commits
             .commits
