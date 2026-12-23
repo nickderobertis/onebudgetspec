@@ -1610,7 +1610,15 @@ fn a_checkpointed_unit_costs_one_download_a_push_and_one_more_at_a_new_checkpoin
     save_push(&host, &history, 36, &[]);
     branch_through(&host, &history, 36);
     let asked_before = host.requests().len();
-    refresh(&setup, &["--unit", REPOSITORY]).expect_status(0);
+    let pushed = refresh(&setup, &["--unit", REPOSITORY]);
+    pushed.expect_status(0);
+    // The README's row: the results listing, one commit listing and that push's download,
+    // charged; the history listing answered unchanged.
+    assert!(
+        pushed.stdout.contains("4 request(s), 3 charged"),
+        "{}",
+        pushed.stdout
+    );
     assert_eq!(downloaded(&host, asked_before), ["r0036"]);
     let held = history::held(&store, &unit()).expect("held");
     assert_eq!(held.analyse(None, &settings), expected(&history, 36));
@@ -1623,7 +1631,27 @@ fn a_checkpointed_unit_costs_one_download_a_push_and_one_more_at_a_new_checkpoin
     save_history(&host, &history, 39);
     branch_through(&host, &history, 39);
     let asked_before = host.requests().len();
-    refresh(&setup, &["--unit", REPOSITORY]).expect_status(0);
+    let crossed = refresh(&setup, &["--unit", REPOSITORY]);
+    crossed.expect_status(0);
+    // The README's row: the two listings and the checkpoint's download, and no commit
+    // listing, since the checkpoint covers every push listed.
+    assert!(
+        crossed.stdout.contains("3 request(s), 3 charged"),
+        "{}",
+        crossed.stdout
+    );
+    assert_eq!(
+        ops(&requests_since(&host, asked_before)),
+        ["entries", "entries", "entry"]
+    );
+    let readme = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../README.md"))
+        .expect("the README");
+    for row in [
+        "| A look after one new base push that wrote no checkpoint | 3: the results listing, one commit listing and the download of that push's results |",
+        "| A look after base pushes the last of which wrote a checkpoint | 3: the two listings and the checkpoint's one download; no push it covers is downloaded |",
+    ] {
+        assert!(readme.contains(row), "the README states {row:?}");
+    }
     assert_eq!(downloaded(&host, asked_before), ["h0039"]);
     let warm = history::held(&store, &unit()).expect("held");
     assert_eq!(warm.analyse(None, &settings), expected(&history, 39));
