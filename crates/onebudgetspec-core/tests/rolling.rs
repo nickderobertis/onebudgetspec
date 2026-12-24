@@ -904,6 +904,106 @@ fn a_push_that_cannot_be_folded_is_left_out_and_named_by_the_update() {
     assert_eq!(branch.assert_read("left out"), [LOOK, "entry b0006"]);
 }
 
+/// A push's run carried by a later update is no run of its commit, or no valid one: it is left
+/// out of every answer, as the same run saved as that push's results is.
+#[test]
+fn a_run_an_update_carries_that_is_not_its_commit_s_is_left_out() {
+    let (branch, sound) = eight_pushes();
+    let elsewhere = branch.commits[5].sha.clone();
+    for (field, value) in [
+        ("head_sha", Value::from(elsewhere)),
+        ("schema_version", 99.into()),
+    ] {
+        let mut update = sound.clone();
+        let run = &mut update["rolled"]["commits"][1]["push"]["run"];
+        run[field] = value;
+        let results = serde_json::to_vec(run).unwrap();
+        for ci in [&branch.rolling, &branch.whole] {
+            ci.saved().files.get_mut("r0006").unwrap()[0].1 = results.clone();
+        }
+        let update: HistoryUpdate = serde_json::from_value(update).unwrap();
+        assert_eq!(
+            update.problem(),
+            None,
+            "{field}: the update itself is sound"
+        );
+        let checkpoint = branch.checkpoint_of("b0004");
+        let folded = history::fold_rolled(Some(&checkpoint), &update).unwrap();
+        assert_eq!(folded.folded, 2, "{field}");
+        let held: Vec<String> = folded
+            .packed
+            .history
+            .runs()
+            .into_iter()
+            .map(|run| run.run.head_sha)
+            .collect();
+        assert!(!held.contains(&branch.commits[6].sha), "{field}");
+        branch.rolling.saved().files.get_mut("b0007").unwrap()[1].1 =
+            serde_json::to_vec(&update).unwrap();
+        assert_eq!(
+            branch.assert_read(field),
+            [LOOK, "entry b0007", "entry b0004"]
+        );
+    }
+}
+
+/// Pushes the checkpoint's history cannot take as they are, each saved by a job as sound: one
+/// that filled in a run of another repository is folded without it, and one whose own run is
+/// of another repository, or measured another branch, not at all. The pushes after are.
+#[test]
+fn a_push_the_checkpoint_cannot_take_is_folded_without_what_it_cannot() {
+    let of = |mut run: MeasuredRun, repository: &str, base_ref: &str| {
+        run.run.repository = repository.into();
+        run.run.base_ref = base_ref.into();
+        run
+    };
+    let mut branch = Branch::new(10, 5, 10);
+    for at in 0..5 {
+        branch.push(at);
+    }
+    // Commit 5's job saved nothing; the push after filled it in under another name.
+    branch.commit(5);
+    branch.commit(6);
+    let filled = vec![of(branch.run(5), "owner/renamed", "main")];
+    branch.save_run("r0006", &branch.run(6), filled.clone());
+    branch.publish("b0006", &branch.rolled(&branch.run(6), filled));
+    assert_eq!(
+        branch.assert_read("a filled run left out"),
+        [LOOK, "entry b0006", "entry b0004"]
+    );
+    let held = |branch: &Branch| {
+        let store = branch.store(&branch.rolling, &Memory::default());
+        history::refresh(&store, &[unit()]).unwrap()[0].runs
+    };
+    assert_eq!(held(&branch), 6);
+
+    branch.commit(7);
+    let renamed = of(branch.run(7), "owner/renamed", "main");
+    branch.save_run("r0007", &renamed, Vec::new());
+    branch.publish("b0007", &branch.rolled(&renamed, Vec::new()));
+    assert_eq!(
+        branch.assert_read("a push of another repository"),
+        [LOOK, "entry b0007", "entry b0004"]
+    );
+    assert_eq!(held(&branch), 6);
+    branch.push(8);
+    assert_eq!(
+        branch.assert_read("the push after"),
+        [LOOK, "entry b0008", "entry b0004"]
+    );
+    assert_eq!(held(&branch), 7);
+
+    // One of another branch, which only an update some other program wrote carries.
+    let key = "b0008";
+    let mut update: Value =
+        serde_json::from_slice(&branch.rolling.saved().files[key][1].1).unwrap();
+    update["rolled"]["commits"][1]["push"]["run"]["base_ref"] = "feature".into();
+    let update: HistoryUpdate = serde_json::from_value(update).unwrap();
+    let checkpoint = branch.checkpoint_of("b0004");
+    let folded = history::fold_rolled(Some(&checkpoint), &update).unwrap();
+    assert_eq!(folded.folded, 1, "the newest push alone");
+}
+
 #[test]
 fn more_pushes_than_the_fold_limit_are_unavailable_from_the_newest_entry_alone() {
     let mut branch = Branch::new(14, 5, 6);
