@@ -580,7 +580,8 @@ takes nothing from it alone and reads the repository whole: every compact histor
 entry listed. That is also how a repository with no rolling entry is read, one whose base
 pushes save only their results, with `history-update.json` of `schema_version` 1 beside them
 where they filled in other commits' runs (its `filled`, oldest first). Such a reader holds
-the newest checkpoint and folds onto it, oldest first, each base push saved after it (`history::updates_after` chooses them, `history::fold` folds them), so it holds
+the newest checkpoint and folds onto it, oldest first, each base push saved after it
+(`history::updates_after` chooses them, `history::fold` folds them). Either way it holds
 exactly the compact file the newest of those pushes would have saved writing one per push. A
 compact file an earlier release saved on every push is a checkpoint like any other, and a
 repository with no compact file and a 20-commit file is read from that file as before; one
@@ -588,7 +589,7 @@ with neither folds every base push listed.
 
 A reader folds at most `checkpoints.fold_limit` pushes. With more after the newest
 checkpoint, or while the host's listing of base pushes stops short of them, it downloads none
-of them, and the repository's history is unavailable rather than partial: every history
+of them but a newest rolling entry that says how many there are, and the repository's history is unavailable rather than partial: every history
 document holds no rows of it and carries `past_fold_limit` (`{after_checkpoint, fold_limit,
 checkpoint}`) or `listing_incomplete` (`{checkpoint}`), the checkpoint as its newest commit's
 `{sha, committed_at}` or `null`; text says so in one line, and `history budget` refuses with 2,
@@ -602,8 +603,8 @@ gap in the history, never a reason it is unavailable.
 - **One CI job** that checks it and saves the standard artifacts on pull requests and on
   pushes to the base branch: on the base, the directory `history roll` writes (artifact
   `budget-history-rolling`; a compact history, `budget-history.json`, that an earlier release
-  saved as artifact `budget-history` is still read); on every run, its own results (`budget-run.json` beside
-  `rolling-history.json`, artifact `budget-results`). The GitHub action's example workflow
+  saved as artifact `budget-history` is still read); on every run, its own results
+  (`budget-run.json` beside `rolling-history.json`, artifact `budget-results`). The GitHub action's example workflow
   is such a job; any CI that saves those artifacts under those names, or under the names
   `measurements` states, serves.
 
@@ -615,8 +616,8 @@ measurements: {from: folder, path: /srv/budget-results}}]`, and that host runs
 
 ### Asking the history
 
-Every question but `refresh` and `roll` answers from the cache every program of the host shares and
-asks nothing remote, except that a repository the cache never held is fetched once first.
+Every question but `refresh` and `roll` answers from the cache every program of the host
+shares and asks nothing remote, except that a repository the cache never held is fetched once first.
 `--refresh` looks for newer results before answering. `list`, `tree`, `budget` and
 `shifts` answer over a window, the last 7 days unless `--since` and `--until` (`2026-12-01`
 or `2026-12-01T09:00:00Z`) say otherwise; the window limits what is shown and counted,
