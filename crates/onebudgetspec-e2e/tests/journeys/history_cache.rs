@@ -1,7 +1,8 @@
-//! What the cache holds, and what filling it costs a host. `history refresh` on an empty
-//! cache lists the compact histories and the results once each and downloads the newest
+//! What the cache holds, and what filling it costs a host none of whose base pushes saved a
+//! rolling entry (`history_rolling.rs` reads those). `history refresh` on an empty cache
+//! lists the rolling entries, the compact histories and the results once each and downloads the newest
 //! compact history once, asking for no commits; a look when nothing is new hands back each
-//! revision, is answered unchanged and fetches nothing; one after a new base commit lists both
+//! revision, is answered unchanged and fetches nothing; one after a new base commit lists them
 //! and downloads one entry. Reading
 //! what is held, from the binary's process or another, and after the host has expired every
 //! entry, asks the provider nothing and gives what the entries themselves give. The derived
@@ -11,7 +12,7 @@
 //! result was saved has it after the next refresh, which looks for it in one conditional
 //! listing. A configured program cache is used in place of the host directory, and a run on
 //! an empty disk beside a filled program cache downloads no entry. A repository that saves
-//! only results costs four requests to load; a provider that cannot be started is named, and a
+//! only results costs five requests to load; a provider that cannot be started is named, and a
 //! host cache that cannot be written is named by its directory. A
 //! refresh of two repositories holds each one's own history and prints each one's cost.
 //!
@@ -47,7 +48,7 @@ use sha2::Digest as _;
 
 use crate::common::{Run, history_verbs, run_in};
 
-fn refresh(setup: &Setup, args: &[&str]) -> Run {
+pub(crate) fn refresh(setup: &Setup, args: &[&str]) -> Run {
     let environment = setup.environment();
     let environment: Vec<(&str, &str)> = environment
         .iter()
@@ -75,7 +76,7 @@ fn expected(history: &Generated, at: usize) -> history::History {
     )
 }
 
-fn requests_since(host: &Host, from: usize) -> Vec<Value> {
+pub(crate) fn requests_since(host: &Host, from: usize) -> Vec<Value> {
     host.requests().into_iter().skip(from).collect()
 }
 
@@ -135,8 +136,7 @@ fn each_look_costs_what_the_contract_says_and_a_filled_cache_asks_nothing() {
     assert_eq!(look[1]["after"], "h0038");
     assert!(look[0]["revision"].is_string(), "{look:#?}");
     assert!(look[2]["revision"].is_string(), "{look:#?}");
-    let answered = host.log();
-    assert!(answered.iter().any(|line| line["answered"] == "entries"));
+    assert!(host.log().iter().any(|line| line["answered"] == "entries"));
 
     // One new base commit: the listings and one download, and no commits asked for.
     save_history(&host, &history, 39);
@@ -1438,7 +1438,7 @@ const ALL_TIME: [&str; 4] = [
 
 /// Save on `host` the base push of commit `at` as its results entry `r<at>`: its own run, and
 /// beside it, when it filled in `filled`, the `history-update.json` naming their runs.
-fn save_push(host: &Host, history: &Generated, at: usize, filled: &[usize]) {
+pub(crate) fn save_push(host: &Host, history: &Generated, at: usize, filled: &[usize]) {
     let run = history.run_at(at).expect("a measured commit");
     let mut files = vec![(RUN_FILE, serde_json::to_vec(run).expect("a run"))];
     if !filled.is_empty() {
@@ -1467,7 +1467,7 @@ fn save_push(host: &Host, history: &Generated, at: usize, filled: &[usize]) {
 }
 
 /// The branch's commits up to `at`, as the host lists them, newest first.
-fn branch_through(host: &Host, history: &Generated, at: usize) {
+pub(crate) fn branch_through(host: &Host, history: &Generated, at: usize) {
     let commits: Vec<_> = (0..=at)
         .rev()
         .map(|at| history.commit(at).clone())
@@ -1509,7 +1509,7 @@ fn downloaded(host: &Host, from: usize) -> Vec<String> {
 
 /// `history <args> --json` from `setup`, its status asserted and its document validated
 /// against `root`.
-fn asked(setup: &Setup, args: &[&str], status: i32, root: &str) -> Value {
+pub(crate) fn asked(setup: &Setup, args: &[&str], status: i32, root: &str) -> Value {
     let environment = setup.environment();
     let environment: Vec<(&str, &str)> = environment
         .iter()
@@ -1528,7 +1528,7 @@ fn asked(setup: &Setup, args: &[&str], status: i32, root: &str) -> Value {
 /// Every history document of the repository from `setup`, as it is the same whenever it is
 /// asked: its list, tree, the story of `budget`, its shifts, base commit `landed` judged as
 /// a change, and its export.
-fn documents(setup: &Setup, budget: &str, landed: &str) -> Vec<Value> {
+pub(crate) fn documents(setup: &Setup, budget: &str, landed: &str) -> Vec<Value> {
     fn with<'a>(verb: &[&'a str]) -> Vec<&'a str> {
         verb.iter().copied().chain(ALL_TIME).collect()
     }

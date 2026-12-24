@@ -1791,6 +1791,9 @@ fn provider_and_cache_programs_receive_each_request_whole_as_their_protocols_sta
     entries.after = Some("key-9".into());
     entries.revision = Some("rev-1".into());
     provider.entries(&entries).unwrap();
+    let newest = EntriesQuery::new("owner/repo", "budget-history-rolling");
+    let newest = newest.at_most(std::num::NonZeroU32::new(100).unwrap());
+    provider.entries(&newest).unwrap();
     let output = dir.path().join("entry");
     provider.entry("owner/repo", "key-9", &output).unwrap();
     let mut commits = CommitsQuery::new("owner/repo", "trunk");
@@ -1822,6 +1825,10 @@ fn provider_and_cache_programs_receive_each_request_whole_as_their_protocols_sta
             "op": "entries", "repository": "owner/repo", "artifact": "budget-results",
             "after": "key-9", "revision": "rev-1",
         }),
+        serde_json::json!({
+            "op": "entries", "repository": "owner/repo", "artifact": "budget-history-rolling",
+            "newest": 100,
+        }),
         serde_json::json!({"op": "entry", "repository": "owner/repo", "key": "key-9", "output": text(&output)}),
         serde_json::json!({"op": "commits", "repository": "owner/repo", "base_ref": "trunk"}),
         serde_json::json!({
@@ -1835,6 +1842,42 @@ fn provider_and_cache_programs_receive_each_request_whole_as_their_protocols_sta
         serde_json::json!({"op": "release", "key": "k", "claim": "m"}),
     ];
     assert_eq!(recorded, expected);
+}
+
+/// A program written for an earlier release, which refuses a request field it does not know
+/// as `serde`'s `deny_unknown_fields` does.
+const BEFORE_NEWEST: &str = r#"
+let body = "";
+process.stdin.on("data", (chunk) => (body += chunk));
+process.stdin.on("end", () => {
+  const request = JSON.parse(body);
+  if (request.artifact === "broken" || "newest" in request) {
+    const what = request.artifact === "broken" ? "the host is down" : "unknown field `newest`, expected one of `op`, `repository`";
+    process.stderr.write(what);
+    process.exit(1);
+  }
+  const entries = ["b", "a"].map((key) => ({ key, ref: "main", head_sha: key, created_at: "2026-01-01T00:00:00Z" }));
+  process.stdout.write(JSON.stringify({ entries, complete: true, cost: { requests: 1, charged: 1 } }));
+});
+"#;
+
+#[test]
+fn a_provider_that_knows_no_newest_is_asked_for_the_whole_listing_and_any_other_refusal_stands() {
+    let dir = tempfile::tempdir().unwrap();
+    let script = dir.path().join("before-newest.mjs");
+    fs::write(&script, BEFORE_NEWEST).unwrap();
+    let command = Program::new(vec!["node".into(), script.to_string_lossy().into_owned()]);
+    let provider = ProgramProvider::new(command.unwrap());
+    let newest = |artifact: &str| {
+        let query = EntriesQuery::new("owner/repo", artifact);
+        provider.entries(&query.at_most(std::num::NonZeroU32::new(1).unwrap()))
+    };
+    let listing = newest("budget-history-rolling").unwrap();
+    assert!(listing.complete);
+    let keys: Vec<&str> = listing.entries.iter().map(|e| e.key.as_str()).collect();
+    assert_eq!(keys, ["b", "a"]);
+    let error = newest("broken").unwrap_err();
+    assert!(error.to_string().contains("the host is down"), "{error}");
 }
 
 #[test]

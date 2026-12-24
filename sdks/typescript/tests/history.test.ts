@@ -16,6 +16,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join, relative, sep } from "node:path";
+import { Ajv2020 } from "ajv/dist/2020.js";
 import { HISTORY_LIMIT_MAX, HISTORY_SORTS } from "../src/client.ts";
 import { reportSchemas } from "../src/generated/schemas.ts";
 import {
@@ -30,9 +31,11 @@ import {
   historyExport,
   historyList,
   historyRefresh,
+  historyRoll,
   historyShifts,
   historyTree,
   HistoryUnavailableError,
+  type HistoryUpdate,
   OnebudgetspecError,
 } from "../src/index.ts";
 import {
@@ -745,6 +748,7 @@ test("a provider that cannot start rejects every history call with status 3", as
     ["shifts", () => historyShifts(options)],
     ["change", () => historyChange("pull/7", { ...options, unit: WIDGETS })],
     ["refresh", () => historyRefresh(options)],
+    ["roll", () => historyRoll({ ...options, unit: WIDGETS, run: PULL_7_RUN, out: "rolling" })],
     ["export", () => historyExport({ ...options, out: join(cwd, "out") })],
     ["config", () => configShow({ ...options, unit: WIDGETS })],
   ];
@@ -771,6 +775,139 @@ test("refresh resolves to the text naming each repository, and nothing after ask
   await historyShifts({ ...reader.options, ...WINDOW });
   await historyTree({ ...reader.options, unit: GADGETS, ...WINDOW });
   expect(reader.requests()).toBe(filled);
+});
+
+const PULL_7_RUN = join(HISTORY, "host", "widgets", "files", "results-pull-7", "budget-run.json");
+const ROLLED = "example.test/owner/rolled";
+const shaOf = (at: number) => at.toString(16).padStart(40, "0");
+const hour = (at: number, minutes: string) => `2026-01-03T0${at}:${minutes}:00Z`;
+
+/** A base branch of `ROLLED` on a host with nothing else saved, whose each push rolls its
+ * history forward. */
+function rolledBranch() {
+  const reader = fixtureReader();
+  rmSync(reader.host, { recursive: true });
+  mkdirSync(join(reader.host, "artifacts"), { recursive: true });
+  const commits: unknown[] = [];
+  const entries: unknown[] = [];
+  const runOf = (at: number) => {
+    const path = join(reader.cwd, `run-${at}.json`);
+    const run = {
+      ...JSON.parse(readFileSync(PULL_7_RUN, "utf8")),
+      repository: ROLLED,
+      head_sha: shaOf(at),
+      run_id: `run-${at}`,
+      completed_at: hour(at, "30"),
+    };
+    writeFileSync(path, JSON.stringify(run));
+    return path;
+  };
+  const commit = (at: number) => {
+    commits.unshift({
+      sha: shaOf(at),
+      summary: `commit ${at}`,
+      author: "An Author",
+      committed_at: hour(at, "00"),
+      parents: [],
+    });
+    writeFileSync(join(reader.host, "commits.json"), JSON.stringify(commits));
+  };
+  const outOf = (at: number) => join(reader.host, "files", `b${at}`);
+  const push = async (at: number, every: number, filled: number[] = []) => {
+    commit(at);
+    const update = await historyRoll({
+      ...reader.options,
+      unit: ROLLED,
+      run: runOf(at),
+      out: outOf(at),
+      filled: filled.map(runOf),
+      set: { "checkpoints.every": every },
+    });
+    entries.unshift({
+      key: `b${at}`,
+      ref: "main",
+      head_sha: shaOf(at),
+      created_at: hour(at, "40"),
+    });
+    const listing = join(reader.host, "artifacts", "budget-history-rolling.json");
+    writeFileSync(listing, JSON.stringify(entries));
+    return update;
+  };
+  return { ...reader, commit, outOf, push };
+}
+
+test("each push rolls the history forward, and a configured interval starts it again", async () => {
+  const branch = rolledBranch();
+  let newest: HistoryUpdate | undefined;
+  for (const at of [0, 1, 2, 3, 4]) {
+    // Commit 3's job saved nothing; the next push measured it too.
+    if (at === 3) {
+      branch.commit(at);
+      continue;
+    }
+    newest = await branch.push(at, 3, at === 4 ? [3] : []);
+    const written = readFileSync(join(branch.outOf(at), "history-update.json"), "utf8");
+    expect(newest).toEqual(JSON.parse(written));
+    expect(newest.schema_version).toBe(2);
+    expect(newest.filled.map((run) => run.head_sha)).toEqual(at === 4 ? [shaOf(3)] : []);
+    const names = readdirSync(branch.outOf(at)).toSorted();
+    if (at === 2) {
+      expect(names).toEqual(["budget-history.json", "budget-run.json", "history-update.json"]);
+      expect(newest.rolled?.checkpoint).toMatchObject({ in: "this_bundle", sha: shaOf(2) });
+      expect(newest.rolled?.commits).toEqual([]);
+    } else {
+      expect(names).toEqual(["budget-run.json", "history-update.json"]);
+      const shas = at > 2 ? [3, 4] : [0, 1].slice(0, at + 1);
+      expect(newest.rolled?.commits.map((commit) => commit.sha)).toEqual(shas.map(shaOf));
+    }
+  }
+  expect(newest?.rolled?.checkpoint).toMatchObject({ in: "entry", entry: "b2", sha: shaOf(2) });
+  expect(newest?.rolled?.commits.map((commit) => commit.push?.saved)).toEqual([undefined, "run"]);
+  const asked = branch.requests();
+  const listed = await historyList({ ...branch.options, units: [ROLLED], ...WINDOW });
+  expect(listed.units[0]?.runs).toBe(5);
+  // One listing and the one entry no push yet read.
+  expect(branch.requests() - asked).toBe(2);
+});
+
+test("an update an earlier release saved is still one the schema and the type read", () => {
+  const update: HistoryUpdate = {
+    schema_version: 1,
+    repository: ROLLED,
+    base_ref: "main",
+    head_sha: PULL_7,
+    filled: [JSON.parse(readFileSync(PULL_7_RUN, "utf8"))],
+  };
+  const ajv = new Ajv2020({ strict: false, strictTuples: false, validateFormats: false });
+  const validate = ajv.compile(reportSchemas["history-update"]);
+  expect(validate(update)).toBe(true);
+  expect(validate({ ...update, schema_version: 3 })).toBe(false);
+});
+
+test("a checkpoint's interval is 20 by default and never above the 40 folded", async () => {
+  const branch = rolledBranch();
+  const { checkpoints } = await configShow(branch.options);
+  expect(checkpoints?.every.value).toBe(20);
+  expect(checkpoints?.fold_limit.value).toBe(40);
+  const refused = await rejection(branch.push(0, 41), OnebudgetspecError);
+  expect(refused.exitCode).toBe(2);
+  expect(refused.message).toContain("40 is below checkpoints.every, 41");
+});
+
+test("a file that is no saved run is refused before anything is written", async () => {
+  const branch = rolledBranch();
+  branch.commit(0);
+  writeFileSync(join(branch.cwd, "not-a-run.json"), "{}");
+  const call = historyRoll({
+    ...branch.options,
+    unit: ROLLED,
+    run: "not-a-run.json",
+    out: "rolling",
+  });
+  const refused = await rejection(call, OnebudgetspecError);
+  expect(refused.exitCode).toBe(2);
+  expect(refused.message).toContain("not-a-run.json: it is not a saved run");
+  expect(existsSync(join(branch.cwd, "rolling"))).toBe(false);
 });
 
 test("refresh asks the provider again, and Dates and dates read as the strings they are", async () => {

@@ -27,6 +27,7 @@ from onebudgetspec_sdk import (
     HistoryIndex,
     HistoryList,
     HistoryUnavailableError,
+    HistoryUpdate,
     OnebudgetspecError,
     Sort,
     config_show,
@@ -35,6 +36,7 @@ from onebudgetspec_sdk import (
     history_export,
     history_list,
     history_refresh,
+    history_roll,
     history_shifts,
     history_tree,
 )
@@ -479,6 +481,156 @@ def test_refresh_names_each_repository_and_fills_the_cache(
 
 
 PULL_7 = "7777777777777777777777777777777777777777"
+PULL_7_RUN = HISTORY / "host" / "widgets" / "files" / "results-pull-7" / "budget-run.json"
+ROLLED = "example.test/owner/rolled"
+
+
+class Pushes:
+    """A base branch of ``ROLLED`` whose each push rolls its history forward."""
+
+    def __init__(self, reader: Reader, binary: Path) -> None:
+        """A branch with no commit yet, on ``reader``'s host."""
+        self.reader, self.binary = reader, binary
+        self.entries: list[JsonValue] = []
+        self.commits: list[JsonValue] = []
+
+    def run(self, at: int) -> Path:
+        """Commit ``at``'s saved run, written beside the others."""
+        run = json.loads(PULL_7_RUN.read_text()) | {
+            "repository": ROLLED,
+            "head_sha": f"{at:040x}",
+            "run_id": f"run-{at}",
+            "completed_at": f"2026-01-03T{at:02}:30:00Z",
+        }
+        path = self.reader.path / f"run-{at}.json"
+        path.write_text(json.dumps(run))
+        return path
+
+    def commit(self, at: int) -> None:
+        """Commit ``at`` to the branch, as the provider lists it."""
+        self.commits.insert(
+            0,
+            {
+                "sha": f"{at:040x}",
+                "summary": f"commit {at}",
+                "author": "An Author",
+                "committed_at": f"2026-01-03T{at:02}:00:00Z",
+                "url": None,
+                "parents": [],
+            },
+        )
+        (self.reader.host / "commits.json").write_text(json.dumps(self.commits))
+
+    def push(self, at: int, every: int, filled: list[int] | None = None) -> HistoryUpdate:
+        """Commit ``at`` pushed: what its call returned, its entry saved on the host."""
+        self.commit(at)
+        out = self.reader.host / "files" / f"b{at}"
+        update = history_roll(
+            self.run(at),
+            out,
+            self.reader.path,
+            unit=ROLLED,
+            filled=[self.run(earlier) for earlier in filled or []],
+            set={"checkpoints.every": every},
+            binary=self.binary,
+        )
+        self.entries.insert(
+            0,
+            {
+                "key": f"b{at}",
+                "ref": "main",
+                "head_sha": f"{at:040x}",
+                "created_at": f"2026-01-03T{at:02}:40:00Z",
+            },
+        )
+        listing = self.reader.host / "artifacts" / "budget-history-rolling.json"
+        listing.parent.mkdir(exist_ok=True)
+        listing.write_text(json.dumps(self.entries))
+        return update
+
+
+@pytest.fixture
+def pushes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, built_binary: Path) -> Pushes:
+    """A branch of a host with nothing saved."""
+    (tmp_path / "host").mkdir()
+    return Pushes(_reader(tmp_path, monkeypatch, f"  - repository: {ROLLED}\n"), built_binary)
+
+
+def test_each_push_rolls_the_history_forward_and_a_configured_interval_starts_it_again(
+    pushes: Pushes,
+) -> None:
+    """Every update is the file it wrote, round-trips, and the newest gives the history."""
+    for at in range(5):
+        # Commit 3's job saved nothing; the next push measured it too.
+        if at == 3:
+            pushes.commit(at)
+            continue
+        update = pushes.push(at, every=3, filled=[3] if at == 4 else None)
+        out = pushes.reader.host / "files" / f"b{at}"
+        written = json.loads((out / "history-update.json").read_text())
+        assert update.schema_version == 2
+        assert _json(update) == written
+        assert HistoryUpdate.model_validate(written) == update
+        assert [run.head_sha for run in update.filled] == ([f"{3:040x}"] if at == 4 else [])
+        rolled = update.rolled
+        assert rolled is not None
+        names = sorted(path.name for path in out.iterdir())
+        if at == 2:
+            assert names == ["budget-history.json", "budget-run.json", "history-update.json"]
+            assert rolled.checkpoint is not None and rolled.checkpoint.in_ == "this_bundle"
+            assert rolled.commits == []
+        else:
+            assert names == ["budget-run.json", "history-update.json"]
+            first = 3 if at > 2 else 0
+            assert [commit.sha for commit in rolled.commits] == [
+                f"{sha:040x}" for sha in range(first, at + 1)
+            ]
+    assert rolled.checkpoint is not None and rolled.checkpoint.in_ == "entry"
+    assert [commit.push is None for commit in rolled.commits] == [True, False]
+    asked = pushes.reader.requests()
+    listed = history_list(pushes.reader.path, since=SINCE, until=UNTIL, binary=pushes.binary)
+    assert listed.units[0].runs == 5
+    assert pushes.reader.requests() - asked == 2, "one listing and the entry no push yet read"
+
+
+def test_an_update_an_earlier_release_saved_still_reads() -> None:
+    """Of ``schema_version`` 1: the runs filled in, and nothing rolled forward."""
+    document = {
+        "schema_version": 1,
+        "repository": ROLLED,
+        "base_ref": "main",
+        "head_sha": PULL_7,
+        "filled": [json.loads(PULL_7_RUN.read_text())],
+    }
+    update = HistoryUpdate.model_validate(document)
+    assert (update.schema_version, update.rolled) == (1, None)
+    assert "rolled" not in update.model_dump(mode="json", exclude_unset=True)
+
+
+def test_a_checkpoint_s_interval_is_20_by_default_and_never_above_the_40_folded(
+    pushes: Pushes,
+) -> None:
+    """Both defaults, and the refusal of a limit below the interval, with status 2."""
+    shown = config_show(pushes.reader.path, binary=pushes.binary).checkpoints
+    assert shown is not None
+    assert (shown.every.value, shown.fold_limit.value) == (20, 40)
+    with pytest.raises(OnebudgetspecError, match="40 is below checkpoints.every, 41") as refused:
+        pushes.push(0, every=41)
+    assert refused.value.exit_code == 2
+
+
+def test_a_file_that_is_no_saved_run_is_refused_before_anything_is_written(
+    pushes: Pushes,
+) -> None:
+    """The binary's message, naming the file, with status 2."""
+    pushes.commit(0)
+    (pushes.reader.path / "not-a-run.json").write_text("{}")
+    with pytest.raises(OnebudgetspecError, match=r"not-a-run\.json: it is not") as refused:
+        history_roll(
+            "not-a-run.json", "rolling", pushes.reader.path, unit=ROLLED, binary=pushes.binary
+        )
+    assert refused.value.exit_code == 2
+    assert not (pushes.reader.path / "rolling").exists()
 
 
 def test_each_question_with_refresh_looks_again_and_without_it_asks_nothing(
@@ -547,6 +699,9 @@ def test_a_provider_that_cannot_start_fails_settings_and_refresh_with_status_3(
             cwd=fixture.path, unit=WIDGETS, set=missing, binary=built_binary
         ),
         "history_refresh": lambda: history_refresh(fixture.path, set=missing, binary=built_binary),
+        "history_roll": lambda: history_roll(
+            PULL_7_RUN, "rolling", fixture.path, unit=WIDGETS, set=missing, binary=built_binary
+        ),
     }
     for name, call in calls.items():
         with pytest.raises(OnebudgetspecError) as failed:
@@ -585,6 +740,7 @@ def test_an_export_change_with_a_blank_part_is_the_binary_s_refusal(
         (lambda: history_budget(3, unit="a/b"), TypeError, "id must be a string"),  # ty: ignore[invalid-argument-type]
         (lambda: history_change(None, unit="a/b"), TypeError, "reference must be a string"),  # ty: ignore[invalid-argument-type]
         (lambda: history_refresh(units="a/b"), TypeError, "units must be a sequence"),
+        (lambda: history_roll("r", "o", unit="a/b", filled="f"), TypeError, "filled must be"),
         (lambda: history_export("out", changes="a/b:pull/1"), TypeError, "changes must be"),  # ty: ignore[invalid-argument-type]
         (lambda: history_export("out", changes=[("a/b",)]), TypeError, r"changes\[0\]"),  # ty: ignore[invalid-argument-type]
         (lambda: history_export("out", changes=[("a/b", 3)]), TypeError, r"changes\[0\]"),  # ty: ignore[invalid-argument-type]

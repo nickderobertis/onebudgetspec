@@ -459,6 +459,14 @@ impl<'a> Roller<'a> {
     /// The update rolled forward from `before` over `listed`, with a checkpoint when one is
     /// due.
     fn forward(&self, before: &Before, listed: &PushListings) -> Result<RolledPush, HistoryError> {
+        // One the host no longer keeps leaves every reader with the whole read.
+        if before.rolled.checkpoint.as_ref().is_some_and(|checkpoint| {
+            let key = checkpoint.entry(&before.key);
+            let held = listed.rolling.entries.iter().find(|entry| entry.key == key);
+            held.map_or(listed.rolling.complete, |entry| entry.expired)
+        }) {
+            return self.afresh(&listed.rolling);
+        }
         let start = before
             .rolled
             .checkpoint
@@ -760,8 +768,13 @@ impl<'a> Roller<'a> {
         };
         let started = Utc::now();
         let mut seen = self.not_later(rolling)?;
-        let listing = reader.with_rolling(reader.look(history, started)?, &stored(rolling))?;
-        let results = reader.look(&self.results, started)?;
+        // Listed for this push alone: a reader sharing the cache has yet to look for itself.
+        let listed = |artifact: &str| {
+            let query = EntriesQuery::new(reader.unit.repository.clone(), artifact);
+            self.list(&query).map(|listing| stored(&listing))
+        };
+        let listing = reader.with_rolling(listed(history)?, &stored(rolling))?;
+        let results = listed(&self.results)?;
         let mut packs = reader.packs(&listing)?;
         // One a later push wrote holds more than this push's history.
         packs.retain(|(_, _, summary)| {
