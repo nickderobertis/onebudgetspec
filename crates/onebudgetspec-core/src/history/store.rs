@@ -16,7 +16,10 @@
 //! the history folded from a checkpoint and the updates after it, and the derived file
 //! ([`Held`]) a query reads.
 //!
-//! A CI unit's history is its newest checkpoint, the compact history chosen as before, and
+//! A CI unit's history is its newest rolling entry's update and the checkpoint that names
+//! ([`super::rolling`]), read from one listing of the newest of them. Where that update is
+//! missing, does not read or does not account for every entry listed, the history is read
+//! whole: its newest checkpoint, from a rolling entry or the compact histories' artifact, and
 //! the base pushes' results entries after it, chosen as [`super::updates_after`] chooses them
 //! and folded as [`super::fold`] folds them while there are no more than the store's fold
 //! limit. Only a listing of results the provider answered whole, or one holding an entry for
@@ -41,8 +44,8 @@ use super::cache::{
     CLAIM_SECONDS, Cache, CacheError, CachedValue, ClaimState, HostCache, Mark, ProgramCache,
 };
 use super::checkpoint::{
-    HistoryUpdate, ListingIncomplete, PastFoldLimit, UPDATE_FILE, UPDATE_SCHEMA_VERSION,
-    Unavailable, Update, chosen_updates, fold, read_exactly,
+    FILLED_SCHEMA_VERSION, HistoryUpdate, ListingIncomplete, PastFoldLimit, UPDATE_FILE,
+    Unavailable, Update, chosen_updates, fold_push, read_exactly,
 };
 use super::derived::{Held, Opened};
 use super::provider::{
@@ -52,6 +55,12 @@ use super::provider::{
 use super::setup::{CacheChoice, DEFAULT_FOLD_LIMIT, HistorySetup, Measurements, Unit};
 use super::{Base, Commit, HistoryPack, PACK_FILE, SavedRuns};
 use crate::measured::MeasuredRun;
+
+mod roll;
+mod rolled;
+
+pub use roll::{Push, PushListings, RolledPush, read_run, roll, roll_listed};
+use rolled::Standing;
 
 /// The version of the keys this library stores under; a later one reads none of these.
 pub const KEY_LAYOUT: &str = "v1";
@@ -376,8 +385,8 @@ pub fn change_result(
 /// The result a change at `head_sha` saved, as [`change_result`] gives it, but looking for
 /// it only in the listing the cache holds: a change the cache has not seen listed is
 /// remembered for the next [`refresh`] and answered `None` with no request. Only a
-/// repository the cache has never listed is listed first, and an entry listed but never
-/// fetched is fetched once.
+/// repository the cache has never listed, or whose results the last [`refresh`] did not need
+/// to list, is listed first, and an entry listed but never fetched is fetched once.
 ///
 /// # Errors
 /// As [`change_result`].
@@ -390,7 +399,7 @@ pub fn held_change_result(
     let reader = Reader { store, unit };
     if let Measurements::Ci { artifact, .. } = &unit.measurements
         && !head_sha.trim().is_empty()
-        && let Some(listing) = reader.listing(artifact)?
+        && let Some(listing) = reader.results_as_refreshed(artifact)?
     {
         if let Some(entry) = run_entry(&listing, head_sha) {
             let bundle = reader.whole(&entry.key, reader.entry(&entry.key)?)?;
@@ -408,7 +417,8 @@ pub fn held_change_result(
 
 /// The head of the newest result saved by a run of branch `reference`, which names a change
 /// asked about with no head, as the listing the cache holds names it: a repository the
-/// cache has never listed is listed first; else nothing is asked, and a branch no listed
+/// cache has never listed, or whose results the last [`refresh`] did not need to list, is
+/// listed first; else nothing is asked, and a branch no listed
 /// result names, or the base branch, is `None`, which the next [`refresh`] may change.
 ///
 /// # Errors
@@ -426,7 +436,7 @@ pub fn held_branch_head(
     if reference.trim().is_empty() || reference == unit.base_ref {
         return Ok(None);
     }
-    let listing = match reader.listing(artifact)? {
+    let listing = match reader.results_as_refreshed(artifact)? {
         Some(listing) => listing,
         None => reader.look(artifact, Utc::now())?,
     };
@@ -439,8 +449,8 @@ pub fn held_branch_head(
 }
 
 /// When the cache last looked for `unit`'s newer results: when its stored listing of
-/// compact histories, or for a folder its list of commits, was made; `None` when it never
-/// looked. Reads the cache alone.
+/// rolling entries or compact histories, or for a folder its list of commits, was made; `None`
+/// when it never looked. Reads the cache alone.
 ///
 /// # Errors
 /// When the cache fails.
@@ -448,7 +458,10 @@ pub fn refreshed_at(store: &Store, unit: &Unit) -> Result<Option<DateTime<Utc>>,
     checked(unit)?;
     let reader = Reader { store, unit };
     Ok(match &unit.measurements {
-        Measurements::Ci { history, .. } => reader.listing(history)?.and_then(|l| l.made_at),
+        Measurements::Ci { history, .. } => reader
+            .listing(history)?
+            .and_then(|listing| listing.made_at)
+            .max(reader.newest_rolling()?.and_then(|listing| listing.made_at)),
         Measurements::Folder { .. } => reader.commits()?.and_then(|c| c.made_at),
     })
 }
@@ -937,6 +950,10 @@ enum KeyKind {
     Entry,
     /// What one fetched entry holds, read once.
     Summary,
+    /// The newest entries of the rolling artifact.
+    Newest,
+    /// What one rolling entry's update says beside its runs.
+    Rolled,
     /// The history folded from a checkpoint and the updates after it.
     Fold,
     /// The derived file.
@@ -951,6 +968,8 @@ impl KeyKind {
             Self::Pending => "pending",
             Self::Entry => "entry",
             Self::Summary => "summary",
+            Self::Newest => "newest",
+            Self::Rolled => "rolled",
             Self::Fold => "fold",
             Self::Derived => "derived",
         }
@@ -979,6 +998,12 @@ enum Sources {
         others: Vec<(String, Framed)>,
         updates: Vec<(String, String)>,
         commits: StoredCommits,
+    },
+    /// The newest rolling entry, and the checkpoint its update names, that entry itself where
+    /// it holds it.
+    Rolled {
+        entry: (String, Framed),
+        checkpoint: Option<(String, Framed)>,
     },
     /// A history that cannot be given whole, and why.
     Unavailable(Unavailable),
@@ -1072,7 +1097,13 @@ impl Reader<'_> {
     /// Whether anything of this unit was ever fetched.
     fn ever_held(&self) -> Result<bool, HistoryError> {
         Ok(match &self.unit.measurements {
-            Measurements::Ci { history, .. } => self.listing(history)?.is_some(),
+            Measurements::Ci { history, .. } => {
+                self.listing(history)?.is_some()
+                    || match self.newest_rolling()? {
+                        Some(newest) => !matches!(self.standing(&newest)?, Standing::Whole),
+                        None => false,
+                    }
+            }
             Measurements::Folder { .. } => self.commits()?.is_some(),
         })
     }
@@ -1095,13 +1126,37 @@ impl Reader<'_> {
             .and_then(|bytes| StoredCommits::read(&bytes)))
     }
 
-    /// Look for what is new: the compact histories and the base pushes after the newest, or
+    /// Look for what is new: the newest rolling entry and the checkpoint it names, or where
+    /// that update does not serve, the compact histories and the base pushes after the newest, or
     /// where there are none, the newest 20-commit file and the commits it needs, or every base
     /// push; for a folder, the commits its runs need.
     fn look_all(&self, started: DateTime<Utc>) -> Result<(), HistoryError> {
         match &self.unit.measurements {
+            Measurements::Ci { .. } => {
+                let newest = self.look_newest(started)?;
+                if matches!(self.standing(&newest)?, Standing::Whole) {
+                    self.look_whole(&newest, started)?;
+                }
+            }
+            Measurements::Folder { path } => {
+                let files = self.folder_files(path)?;
+                let shas = self.base_commits_of(&files);
+                self.commits_covering(&shas, Some(&self.store.working_directory), started)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Look for what is new where the newest rolling entry, listed in `newest`, does not
+    /// serve: the checkpoints and the results of the base pushes after the newest.
+    fn look_whole(
+        &self,
+        newest: &StoredListing,
+        started: DateTime<Utc>,
+    ) -> Result<(), HistoryError> {
+        match &self.unit.measurements {
             Measurements::Ci { history, artifact } => {
-                let listing = self.look(history, started)?;
+                let listing = self.with_rolling(self.look(history, started)?, newest)?;
                 let results = self.look(artifact, started)?;
                 if base_entries(&listing, &self.unit.base_ref).next().is_some() {
                     let packs = self.packs(&listing)?;
@@ -1123,11 +1178,7 @@ impl Reader<'_> {
                     }
                 }
             }
-            Measurements::Folder { path } => {
-                let files = self.folder_files(path)?;
-                let shas = self.base_commits_of(&files);
-                self.commits_covering(&shas, Some(&self.store.working_directory), started)?;
-            }
+            Measurements::Folder { .. } => {}
         }
         Ok(())
     }
@@ -1239,7 +1290,7 @@ impl Reader<'_> {
                 .and_then(StoredListing::read)
                 .filter(|listing| listing.made_at.is_some_and(|made| made >= started))
         };
-        let what = format!("the listing of {artifact} of {}", self.unit.repository);
+        let what = self.listing_of(artifact);
         self.obtain(&key, &what, fresh, |stored| {
             let held: StoredListing = stored.and_then(StoredListing::read).unwrap_or_default();
             let answer = self.provider().entries(&EntriesQuery {
@@ -1247,6 +1298,7 @@ impl Reader<'_> {
                 artifact: artifact.to_owned(),
                 after: held.through.clone(),
                 revision: held.revision.clone(),
+                newest: None,
             })?;
             self.store.spend(answer.cost);
             // The answer runs from the newest key down; what it does not list stays after it.
@@ -1283,6 +1335,11 @@ impl Reader<'_> {
                 .map_err(|error| HistoryError::new(error.to_string()))?;
             Ok((bytes, listing))
         })
+    }
+
+    /// What a program waiting for `artifact`'s listing says it waits for.
+    fn listing_of(&self, artifact: &str) -> String {
+        format!("the listing of {artifact} of {}", self.unit.repository)
     }
 
     /// Entry `key`'s files, from the cache, else downloaded once: its frame read, its
@@ -1604,7 +1661,7 @@ impl Reader<'_> {
             .file(UPDATE_FILE)
             .and_then(|bytes| read_exactly::<HistoryUpdate>(bytes).ok())
             .filter(|update| {
-                update.schema_version == UPDATE_SCHEMA_VERSION
+                update.schema_version == FILLED_SCHEMA_VERSION
                     && update.head_sha == head_sha
                     && update.repository == run.run.repository
                     && update.base_ref == run.run.base_ref
@@ -1677,11 +1734,8 @@ impl Reader<'_> {
             let Some(update) = self.update_of(key, head_sha, bundle) else {
                 continue;
             };
-            let alone = Update::new(update.run.clone(), Vec::new());
-            let folded = fold(pack.as_ref(), std::slice::from_ref(&update), &oldest_first)
-                .or_else(|_| fold(pack.as_ref(), std::slice::from_ref(&alone), &oldest_first));
-            if let Ok(folded) = folded {
-                pack = Some(folded.packed.history);
+            if let Some(packed) = fold_push(pack.as_ref(), &update, &oldest_first) {
+                pack = Some(packed.history);
             }
         }
         if let Some(pack) = &pack {
@@ -1896,7 +1950,18 @@ impl Reader<'_> {
     fn sources(&self) -> Result<Sources, HistoryError> {
         match &self.unit.measurements {
             Measurements::Ci { history, artifact } => {
-                let listing = self.listing(history)?.unwrap_or_default();
+                let newest = self.newest_rolling()?.unwrap_or_default();
+                if let Some(rolled) = self.rolled_sources(&newest)? {
+                    return Ok(rolled);
+                }
+                let mut listing = self.listing(history)?.unwrap_or_default();
+                // A rolling entry served until now, so the rest was not looked at beside it.
+                if let Some(made) = newest.made_at
+                    && base_entries(&newest, &self.unit.base_ref).next().is_some()
+                {
+                    self.look_whole(&newest, made)?;
+                    listing = self.with_rolling(self.look(history, made)?, &newest)?;
+                }
                 let results = self.listing(artifact)?;
                 if base_entries(&listing, &self.unit.base_ref).next().is_some() {
                     let mut packs = self.packs(&listing)?;
@@ -1987,6 +2052,20 @@ impl Reader<'_> {
         }
     }
 
+    /// What the newest rolling entry of `newest` serves; `None` where the history is read whole.
+    fn rolled_sources(&self, newest: &StoredListing) -> Result<Option<Sources>, HistoryError> {
+        Ok(match self.standing(newest)? {
+            Standing::Served { entry, checkpoint } => Some(Sources::Rolled {
+                entry: (entry.clone(), self.entry_framed(&entry)?),
+                checkpoint: checkpoint
+                    .map(|key| Ok::<_, HistoryError>((key.clone(), self.entry_framed(&key)?)))
+                    .transpose()?,
+            }),
+            Standing::Past(past) => Some(Sources::Unavailable(Unavailable::PastFoldLimit(past))),
+            Standing::Whole => None,
+        })
+    }
+
     /// What the derived file is built from, the names it states of them, and its key.
     fn derived_sources(&self) -> Result<(Sources, Vec<String>, String), HistoryError> {
         let sources = self.sources()?;
@@ -2013,6 +2092,9 @@ impl Reader<'_> {
                 .chain(others)
                 .map(|(key, _)| format!("entry {key}"))
                 .chain(updates.iter().map(|(key, _)| format!("update {key}")))
+                .collect(),
+            Sources::Rolled { entry, checkpoint } => std::iter::once(format!("rolled {}", entry.0))
+                .chain(checkpoint.iter().map(|(key, _)| format!("entry {key}")))
                 .collect(),
             Sources::FoldedPack { .. } | Sources::Unavailable(_) | Sources::Nothing => Vec::new(),
         };
@@ -2137,6 +2219,11 @@ impl Reader<'_> {
                     }
                 }
             }
+            Sources::Rolled { entry, checkpoint } => Sources::FoldedPack {
+                name: entry.0.clone(),
+                pack: self.folded_rolled(entry, checkpoint)?,
+                others: Vec::new(),
+            },
             other => other,
         };
         let held = self.build(sources);
@@ -2228,9 +2315,12 @@ impl Reader<'_> {
                 }
                 base.unwrap_or_else(|| self.nothing())
             }
-            // `rebuild` folds a `Folded` into a `FoldedPack` before building, and an
-            // unavailable history is never built.
-            Sources::Folded { .. } | Sources::Unavailable(_) | Sources::Nothing => self.nothing(),
+            // `rebuild` folds a `Folded` and a `Rolled` into a `FoldedPack` before building,
+            // and an unavailable history is never built.
+            Sources::Folded { .. }
+            | Sources::Rolled { .. }
+            | Sources::Unavailable(_)
+            | Sources::Nothing => self.nothing(),
         };
         Held::from_runs(Base::new(repository, base_ref, commits), &saved)
     }

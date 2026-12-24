@@ -119,6 +119,9 @@ fn run(
         Command::History(HistoryCommand::Refresh(args)) => {
             run_refresh(stdout, &args.units, output, configuration)
         }
+        Command::History(HistoryCommand::Roll(args)) => {
+            run_roll(stdout, args, output, configuration)
+        }
         Command::History(question) => run_history(stdout, question, output, sources, configuration),
         Command::Config(ConfigCommand::Show(args)) if args.unit.is_some() => {
             let unit = args.unit.as_deref().unwrap_or_default();
@@ -453,6 +456,66 @@ fn run_refresh(
     Ok(delivered(write!(stdout, "{text}"), exit::WITHIN))
 }
 
+/// `history roll`: write a base push's rolling entry and say what it holds.
+fn run_roll(
+    stdout: &mut impl Write,
+    args: &cli::HistoryRollArgs,
+    output: Output,
+    configuration: &Configuration,
+) -> Result<i32, Error> {
+    if let Some(problem) = history::Unit::new(args.unit.clone()).problem() {
+        return Err(Error::Invocation {
+            message: format!("--unit: {problem}"),
+            next: "name a repository, such as --unit github.com/owner/name".into(),
+        });
+    }
+    let read = |path: &Path| {
+        std::fs::read(path)
+            .map_err(|error| error.to_string())
+            .and_then(|bytes| history::read_run(&bytes).map_err(|error| error.reason))
+            .map_err(|reason| Error::Invocation {
+                message: format!("cannot read the saved run {}: {reason}", path.display()),
+                next: "name a budget-run.json a base push saved".into(),
+            })
+    };
+    let run = read(&args.run)?;
+    let filled = args
+        .filled
+        .iter()
+        .map(|path| read(path))
+        .collect::<Result<Vec<_>, _>>()?;
+    let store = history_store(configuration)?;
+    let setup = configuration.history();
+    let rolled = store
+        .units(setup, std::slice::from_ref(&args.unit))
+        .and_then(|units| {
+            // Naming one unit gives that one.
+            let unit = &units[0];
+            let push = history::Push::in_checkout(&store, unit, run)?.filling(filled);
+            let rolled = history::roll(&store, unit, &push, setup.checkpoints.every())?;
+            rolled.save(&args.out)?;
+            Ok(rolled)
+        });
+    let rolled = match rolled {
+        Ok(rolled) => rolled,
+        Err(error) => {
+            eprintln!(
+                "onebudgetspec: history roll failed: {error}\nnext: fix what it names, then re-run; with no rolling entry saved, the next base push takes this one in from its results"
+            );
+            return Ok(exit::ERROR);
+        }
+    };
+    for note in &rolled.notes {
+        eprintln!("onebudgetspec: {note}");
+    }
+    let written = if output == Output::Json {
+        render::json(stdout, &rolled.update)
+    } else {
+        write!(stdout, "{}", render::rolled_line(&args.unit, &rolled))
+    };
+    Ok(delivered(written, exit::WITHIN))
+}
+
 /// A query's answer, or the error the command line exits with: 2 for a setting or a
 /// question naming nothing there is, 3 when the cache or the provider failed.
 fn answered<T>(answer: Result<T, history::QueryError>) -> Result<T, Unanswered> {
@@ -559,7 +622,7 @@ fn ask(
     reader: &history::Reader<'_>,
 ) -> Result<std::io::Result<()>, Unanswered> {
     Ok(match question {
-        HistoryCommand::Refresh(_) => unreachable_refresh(),
+        HistoryCommand::Refresh(_) | HistoryCommand::Roll(_) => unanswerable(),
         HistoryCommand::List(args) => {
             let mut query = history::ListQuery::new();
             query.units.clone_from(&args.units);
@@ -650,10 +713,10 @@ fn ask(
     })
 }
 
-/// `history refresh` is answered before [`run_history`] is reached.
-fn unreachable_refresh() -> std::io::Result<()> {
+/// `history refresh` and `history roll` are answered before [`run_history`] is reached.
+fn unanswerable() -> std::io::Result<()> {
     Err(std::io::Error::other(
-        "history refresh is answered by its own verb",
+        "history refresh and history roll are answered by their own verbs",
     ))
 }
 

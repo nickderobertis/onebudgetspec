@@ -121,14 +121,15 @@ def test_every_python_call_the_root_readme_lists_has_the_parameters_it_states() 
 def test_every_call_this_sdk_s_readme_lists_has_the_parameters_it_states(
     built_binary: Path,
 ) -> None:
-    """Every history question, with ``refresh`` stated once for all but the one named."""
+    """Every history question, with ``refresh`` stated once for all but the two named."""
     stated = re.search(
-        r"`refresh=False` \(look for\s+newer results first; not `(\w+)`\)", _sdk_readme()
+        r"`refresh=False` \(look for\s+newer results first; not `(\w+)` or `(\w+)`\)", _sdk_readme()
     )
-    assert stated is not None, "the README names the history call that takes no refresh"
-    without = stated.group(1)
-    assert without == "history_refresh"
-    assert "refresh" not in inspect.signature(onebudgetspec_sdk.history_refresh).parameters
+    assert stated is not None, "the README names the history calls that take no refresh"
+    without = stated.groups()
+    assert without == ("history_refresh", "history_roll")
+    for name in without:
+        assert "refresh" not in inspect.signature(getattr(onebudgetspec_sdk, name)).parameters
     calls = _sdk_calls()
     names = {call.name for call in calls}
     # A history call for each question the binary asks, each one listed.
@@ -146,9 +147,11 @@ def test_every_call_this_sdk_s_readme_lists_has_the_parameters_it_states(
     assert (
         _held(
             calls,
-            lambda name: {"refresh"} if name.startswith("history_") and name != without else set(),
+            lambda name: (
+                {"refresh"} if name.startswith("history_") and name not in without else set()
+            ),
         )
-        >= 8
+        >= 9
     )
 
 

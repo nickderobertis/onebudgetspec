@@ -19,6 +19,7 @@ import type { BudgetRow, HistoryList } from "./generated/history-list.ts";
 import type { HistoryShifts } from "./generated/history-shifts.ts";
 import type { HistoryTree } from "./generated/history-tree.ts";
 import type { HistoryUnavailable } from "./generated/history-unavailable.ts";
+import type { HistoryUpdate } from "./generated/history-update.ts";
 import type { ListReport } from "./generated/list-report.ts";
 import { BUNDLE_ROOTS, reportSchemas } from "./generated/schemas.ts";
 import type { Subjects } from "./generated/subjects.ts";
@@ -493,6 +494,7 @@ const historyShiftsReport = compiledOnUse<HistoryShifts>("history-shifts");
 const historyChangeReport = compiledOnUse<HistoryChange>("history-change");
 const historyIndexReport = compiledOnUse<HistoryIndex>("history-index");
 const historyUnavailableReport = compiledOnUse<HistoryUnavailable>("history-unavailable");
+const historyUpdateReport = compiledOnUse<HistoryUpdate>("history-update");
 
 /** `stdout` as the report `validator` accepts, or the reason it is not one. */
 function report<T>(validator: ValidateFunction<T>, root: string, stdout: string): T {
@@ -888,6 +890,21 @@ export type HistoryRefreshOptions = SettingsOptions & {
   /** Refresh only these repositories; every configured one when omitted. */
   units?: readonly string[] | undefined;
 };
+/** The base push whose rolling entry is written. */
+export type HistoryRollOptions = SettingsOptions & {
+  /** The push's checkout, whose commits the provider lists; the current one when omitted. */
+  cwd?: string | undefined;
+  /** The binary to run; see {@link resolveBinary}. */
+  binary?: string | undefined;
+  /** The repository. */
+  unit: string;
+  /** The push's own saved run, a `budget-run.json`. */
+  run: string;
+  /** The directory written. */
+  out: string;
+  /** Saved runs the push measured for base commits that had none, oldest first. */
+  filled?: readonly string[] | undefined;
+};
 /** A change an export holds: its repository and reference, and its head commit when named. */
 export type HistoryExportChange = readonly [string, string] | readonly [string, string, string];
 export type HistoryExportOptions = HistoryOptions & {
@@ -1123,6 +1140,24 @@ export async function historyRefresh(options: HistoryRefreshOptions = {}): Promi
     ...settings(options),
   ];
   return run(options.binary, args, options.cwd, undefined, ANSWERED);
+}
+
+/**
+ * Write a base push's rolling entry into `out`: `budget-run.json`, `history-update.json` and,
+ * once `checkpoints.every` base commits follow the newest checkpoint, a new one,
+ * `budget-history.json`: `onebudgetspec history roll`. The push's CI job saves them as one
+ * entry of the artifact `budget-history-rolling`. Resolves with the update it wrote. Rejects
+ * as {@link historyList} does, with status 2 for a run that does not read.
+ */
+export async function historyRoll(options: HistoryRollOptions): Promise<HistoryUpdate> {
+  const args = [
+    "roll",
+    `--unit=${requiredString("unit", options.unit)}`,
+    `--run=${requiredString("run", options.run)}`,
+    ...repeated("filled", "filled", options.filled),
+    `--out=${requiredString("out", options.out)}`,
+  ];
+  return history(historyUpdateReport(), "history-update", args, options);
 }
 
 /**

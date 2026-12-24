@@ -204,11 +204,12 @@ fn two_at_once(kind: CacheKind, programs: [Program; 2]) {
     }
     let setup = Setup::new(&host, kind, "");
 
-    // Each look lists the compact histories and the results once between them.
+    // Each look lists the rolling entries, the compact histories and the results once
+    // between them.
     together(&host, &setup, programs, "entries", "release-empty");
     assert_eq!(
         (host.count("entries"), host.count("entry")),
-        (2, 1),
+        (3, 1),
         "{:#?}",
         host.requests()
     );
@@ -218,7 +219,7 @@ fn two_at_once(kind: CacheKind, programs: [Program; 2]) {
     together(&host, &setup, programs, "entries", "release-new");
     assert_eq!(
         (host.count("entries"), host.count("entry")),
-        (4, 2),
+        (6, 2),
         "{:#?}",
         host.requests()
     );
@@ -227,7 +228,7 @@ fn two_at_once(kind: CacheKind, programs: [Program; 2]) {
     together(&host, &setup, programs, "entries", "release-quiet");
     assert_eq!(
         (host.count("entries"), host.count("entry")),
-        (6, 2),
+        (9, 2),
         "{:#?}",
         host.requests()
     );
@@ -331,16 +332,16 @@ fn renewal(kind: CacheKind) {
     }
     let setup = Setup::new(&host, kind, "");
     renewed_past_fifteen_seconds(&host, &setup, "entries", "release-listing");
-    assert_eq!((host.count("entries"), host.count("entry")), (2, 1));
-    // Then a download is held, with a fresh cache: the first lists both artifacts and
-    // downloads, and the second, starting after those listings, lists both again and waits
+    assert_eq!((host.count("entries"), host.count("entry")), (3, 1));
+    // Then a download is held, with a fresh cache: the first lists every artifact and
+    // downloads, and the second, starting after those listings, lists them again and waits
     // for the download.
     let fresh = Setup::new(&host, kind, "");
     let listed = host.count("entries");
     renewed_past_fifteen_seconds(&host, &fresh, "entry", "release-download");
     assert_eq!(
         (host.count("entries"), host.count("entry")),
-        (listed + 4, 2)
+        (listed + 6, 2)
     );
     holds_everything(&host, &setup, &history, 19);
     holds_everything(&host, &fresh, &history, 19);
@@ -376,9 +377,9 @@ fn killed_holder(kind: CacheKind, op: &str) {
     // The killed one's request was interrupted; the provider still holds it, and is let go.
     host.release("release-orphan");
     let after = (host.count("entries"), host.count("entry"));
-    // Listing again, the one waiting lists the results after it, as every look does.
+    // Listing again, the one waiting lists the two artifacts after it, as every look does.
     let expected = if op == "entries" {
-        (before.0 + 2, before.1 + 1)
+        (before.0 + 3, before.1 + 1)
     } else {
         (before.0, before.1 + 1)
     };
@@ -428,7 +429,7 @@ fn a_holder_whose_request_fails_leaves_the_one_waiting_to_ask_for_itself() {
     assert_eq!(status.code(), Some(3), "{stderr}");
     assert!(stderr.contains("the host refused entries"), "{stderr}");
     succeeded(second.finish());
-    assert_eq!((host.count("entries"), host.count("entry")), (3, 1));
+    assert_eq!((host.count("entries"), host.count("entry")), (4, 1));
     holds_everything(&host, &setup, &history, 9);
 }
 

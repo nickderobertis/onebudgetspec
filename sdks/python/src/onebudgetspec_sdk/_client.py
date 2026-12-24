@@ -31,6 +31,7 @@ from ._generated.history_list import BudgetState, HistoryList
 from ._generated.history_shifts import HistoryShifts
 from ._generated.history_tree import HistoryTree
 from ._generated.history_unavailable import HistoryUnavailable
+from ._generated.history_update import HistoryUpdate
 from ._generated.list_report import ListReport
 from ._generated.schemas import REPORT_SCHEMAS
 from ._generated.subjects import Subjects
@@ -868,6 +869,53 @@ def history_refresh(
         *_settings(config, set),
     ]
     return _run(binary, args, cwd, reported=_ANSWERED).decode("utf-8")
+
+
+def history_roll(
+    run: StrPath,
+    out: StrPath,
+    cwd: StrPath | None = None,
+    *,
+    unit: str,
+    filled: Sequence[StrPath] | None = None,
+    config: StrPath | None = None,
+    set: Mapping[str, JsonValue] | None = None,
+    binary: StrPath | None = None,
+) -> HistoryUpdate:
+    """Write a base push's rolling entry into ``out``: ``history roll``.
+
+    ``out`` gets ``budget-run.json``, ``history-update.json`` and, once
+    ``checkpoints.every`` base commits follow the newest checkpoint, a new one,
+    ``budget-history.json``. The push's CI job saves them as one entry of the artifact
+    ``budget-history-rolling``.
+
+    Args:
+        run: the push's own saved run, a ``budget-run.json``; relative to ``cwd``.
+        out: the directory written; relative to ``cwd``.
+        cwd: the push's checkout, whose commits the provider lists.
+        unit: the repository.
+        filled: saved runs the push measured for base commits that had none, oldest first.
+        config: as for :func:`check`.
+        set: as for :func:`check`.
+        binary: as for :func:`check`.
+
+    Returns:
+        The update it wrote to ``out/history-update.json``.
+
+    Raises:
+        OnebudgetspecError: as for :func:`history_list`; a run that does not read is exit
+            status 2.
+    """
+    if filled is not None and (isinstance(filled, str) or not isinstance(filled, Sequence)):
+        raise TypeError(f"filled must be a sequence of paths, not {filled!r}")
+    flags = [
+        *_options(unit=_text("unit", unit)),
+        f"--run={os.fspath(run)}",
+        *(f"--filled={os.fspath(path)}" for path in filled or ()),
+        f"--out={os.fspath(out)}",
+        *_settings(config, set),
+    ]
+    return _history(HistoryUpdate, "history-update", "roll", flags, cwd, binary)
 
 
 class ExportChange(NamedTuple):

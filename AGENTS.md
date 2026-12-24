@@ -120,7 +120,7 @@ as its `HistoryUnavailableError` where `history budget --json` printed `history-
   `onebudgetspec-cli==` the workspace version): `check`, `check_subjects`, `record`,
   `validate`, `list_budgets`, `config_show` (and its `unit`), `schema`, `compare`,
   `render_markdown`, `history_list`, `history_tree`, `history_budget`, `history_shifts`,
-  `history_change`, `history_refresh` and `history_export`, each taking `config` and `set`,
+  `history_change`, `history_refresh`, `history_roll` and `history_export`, each taking `config` and `set`,
   and `report`, which runs no binary. Binary: `binary=`, `ONEBUDGETSPEC_BIN`, the cli wheel's (`bin/onebudgetspec`,
   or `Scripts/onebudgetspec.exe` on Windows), `PATH`. Owes
   `sdks/python/tests/test_conformance.py` (every case), `test_binary.py` (resolution,
@@ -132,7 +132,7 @@ as its `HistoryUnavailableError` where `history budget --json` printed `history-
   `@onebudgetspec/cli` optional, `workspace:*` packed as the workspace version): `check`,
   `checkSubjects`, `record`, `validate`, `listBudgets`, `configShow` (and its `unit`),
   `schema`, `compare`, `renderMarkdown`, `historyList`, `historyTree`, `historyBudget`,
-  `historyShifts`, `historyChange`, `historyRefresh` and `historyExport`, each taking `config`
+  `historyShifts`, `historyChange`, `historyRefresh`, `historyRoll` and `historyExport`, each taking `config`
   and `set`, and `report`, which runs no binary. Binary: `binary`, `ONEBUDGETSPEC_BIN`, the resolved
   `@onebudgetspec/cli` launcher. Owes `sdks/typescript/tests/conformance.test.ts`,
   `binary.test.ts`, `errors.test.ts`, `generator.test.ts`, `report.test.ts`, `comparison.test.ts`, `subjects.test.ts`, `record.test.ts`, `config.test.ts`, `history.test.ts` (every history call over `conformance/history`), `readme.test.ts` (the README's TypeScript options), `build.test.ts` (a rebuild never empties `dist`) and the

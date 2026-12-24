@@ -32,8 +32,8 @@ use std::path::Path;
 
 use onebudgetspec_core::config;
 use onebudgetspec_core::history::{
-    self, AnalysisSettings, Base, HistoryPack, HistorySetup, PACK_FILE, ROLLING_FILE, RUN_FILE,
-    SavedRuns, Unit,
+    self, AnalysisSettings, Base, HistoryPack, HistorySetup, PACK_FILE, ROLLING_ARTIFACT,
+    ROLLING_FILE, RUN_FILE, SavedRuns, Unit,
 };
 use onebudgetspec_core::testing::{
     BudgetScenario, Generated, Scenario, derived_from_view, derived_view,
@@ -95,13 +95,13 @@ fn each_look_costs_what_the_contract_says_and_a_filled_cache_asks_nothing() {
     }
     let setup = Setup::new(&host, CacheKind::Host, "");
 
-    // The first load: the compact histories' listing, the results' listing, which holds no
-    // update after the newest, and one download, which holds every commit's details.
+    // The first load: the rolling entries' listing, which holds none, the compact histories',
+    // the results', which holds no update after the newest, and one download, which holds every commit's details.
     let first = refresh(&setup, &["--unit", REPOSITORY]);
     first.expect_status(0);
     assert!(
         first.stdout.contains(&format!(
-            "{REPOSITORY}: 39 base run(s) held; 3 request(s), 3 charged"
+            "{REPOSITORY}: 39 base run(s) held; 4 request(s), 4 charged"
         )),
         "{}",
         first.stdout
@@ -109,43 +109,51 @@ fn each_look_costs_what_the_contract_says_and_a_filled_cache_asks_nothing() {
     let requests = host.requests();
     assert_eq!(
         ops(&requests),
-        ["entries", "entries", "entry"],
+        ["entries", "entries", "entries", "entry"],
         "{requests:#?}"
     );
-    assert_eq!(requests[0]["artifact"], HISTORY);
-    assert_eq!(requests[1]["artifact"], RESULTS);
-    assert_eq!(requests[2]["key"], "h0038");
-    let revision = requests[0].get("revision").cloned();
-    assert!(revision.is_none(), "a first look hands back no revision");
+    let artifacts = requests[..3].iter().map(|request| &request["artifact"]);
+    assert!(artifacts.eq([ROLLING_ARTIFACT, HISTORY, RESULTS]));
+    assert_eq!(requests[0]["newest"], 100);
+    assert_eq!(requests[3]["key"], "h0038");
+    let handed = requests
+        .iter()
+        .any(|request| request.get("revision").is_some());
+    assert!(!handed, "a first look hands back no revision");
 
-    // Nothing new: both listings, each handed its revision, answered unchanged at no charge.
+    // Nothing new: the three listings, each handed its revision, answered unchanged at no charge.
     let quiet = refresh(&setup, &["--unit", REPOSITORY]);
     quiet.expect_status(0);
     assert!(
-        quiet.stdout.contains("2 request(s), 0 charged"),
+        quiet.stdout.contains("3 request(s), 0 charged"),
         "{}",
         quiet.stdout
     );
-    let look = requests_since(&host, 3);
-    assert_eq!(ops(&look), ["entries", "entries"]);
-    assert_eq!(look[0]["revision"], "h0038:39");
-    assert_eq!(look[0]["after"], "h0038");
-    assert!(look[1]["revision"].is_string(), "{look:#?}");
+    let look = requests_since(&host, 4);
+    assert_eq!(ops(&look), ["entries", "entries", "entries"]);
+    assert_eq!(look[1]["revision"], "h0038:39");
+    assert_eq!(look[1]["after"], "h0038");
+    assert!(look[0]["revision"].is_string(), "{look:#?}");
+    assert!(look[2]["revision"].is_string(), "{look:#?}");
     let answered = host.log();
     assert!(answered.iter().any(|line| line["answered"] == "entries"));
 
-    // One new base commit: both listings and one download, and no commits asked for.
+    // One new base commit: the listings and one download, and no commits asked for.
     save_history(&host, &history, 39);
     let after_new = refresh(&setup, &["--unit", REPOSITORY]);
     after_new.expect_status(0);
-    let since = requests_since(&host, 5);
-    assert_eq!(ops(&since), ["entries", "entries", "entry"], "{since:#?}");
-    assert_eq!(since[0]["after"], "h0038");
-    assert_eq!(since[2]["key"], "h0039");
+    let since = requests_since(&host, 7);
+    assert_eq!(
+        ops(&since),
+        ["entries", "entries", "entries", "entry"],
+        "{since:#?}"
+    );
+    assert_eq!(since[1]["after"], "h0038");
+    assert_eq!(since[3]["key"], "h0039");
     assert!(
         after_new
             .stdout
-            .contains("40 base run(s) held; 3 request(s), 2 charged"),
+            .contains("40 base run(s) held; 4 request(s), 2 charged"),
         "{}",
         after_new.stdout
     );
@@ -217,8 +225,8 @@ fn a_refresh_of_several_repositories_holds_and_prints_each_one_s_own_history_and
     assert_eq!(
         both.stdout,
         format!(
-            "{REPOSITORY}: 12 base run(s) held; 3 request(s), 3 charged\n\
-             {GADGETS}: 5 base run(s) held; 3 request(s), 3 charged\n"
+            "{REPOSITORY}: 12 base run(s) held; 4 request(s), 4 charged\n\
+             {GADGETS}: 5 base run(s) held; 4 request(s), 4 charged\n"
         )
     );
     let requests = host.requests();
@@ -236,7 +244,9 @@ fn a_refresh_of_several_repositories_holds_and_prints_each_one_s_own_history_and
         [
             (REPOSITORY, "entries"),
             (REPOSITORY, "entries"),
+            (REPOSITORY, "entries"),
             (REPOSITORY, "entry"),
+            (GADGETS, "entries"),
             (GADGETS, "entries"),
             (GADGETS, "entries"),
             (GADGETS, "entry"),
@@ -262,7 +272,7 @@ fn a_refresh_of_several_repositories_holds_and_prints_each_one_s_own_history_and
     );
     assert_eq!(
         host.requests().len(),
-        6,
+        8,
         "reading what is held asks nothing"
     );
 }
@@ -547,10 +557,10 @@ fn a_change_asked_about_before_its_result_is_found_by_a_later_refresh() {
         waiting.stdout
     );
     let looks = requests_since(&host, asked);
-    assert_eq!(ops(&looks), ["entries", "entries"], "{looks:#?}");
-    assert_eq!(looks[1]["artifact"], RESULTS);
+    assert_eq!(ops(&looks), ["entries", "entries", "entries"], "{looks:#?}");
+    assert_eq!(looks[2]["artifact"], RESULTS);
     assert!(
-        looks[1]["revision"].is_string(),
+        looks[2]["revision"].is_string(),
         "the look is conditional: {looks:#?}"
     );
 
@@ -576,8 +586,12 @@ fn a_change_asked_about_before_its_result_is_found_by_a_later_refresh() {
         found.stdout
     );
     let looks = requests_since(&host, asked);
-    assert_eq!(ops(&looks), ["entries", "entries", "entry"], "{looks:#?}");
-    assert_eq!(looks[2]["key"], "r-change");
+    assert_eq!(
+        ops(&looks),
+        ["entries", "entries", "entries", "entry"],
+        "{looks:#?}"
+    );
+    assert_eq!(looks[3]["key"], "r-change");
 
     let asked = host.requests().len();
     let result = history::change_result(&store, &unit(), change)
@@ -587,7 +601,7 @@ fn a_change_asked_about_before_its_result_is_found_by_a_later_refresh() {
     assert_eq!(host.requests().len(), asked, "it is held now");
     let quiet = refresh(&setup, &[]);
     assert!(
-        quiet.stdout.contains("2 request(s), 0 charged"),
+        quiet.stdout.contains("3 request(s), 0 charged"),
         "{}",
         quiet.stdout
     );
@@ -610,7 +624,7 @@ fn a_change_asked_about_before_its_result_is_found_by_a_later_refresh() {
         );
         assert_eq!(
             ops(&requests_since(&host, asked)),
-            ["entries", "entries"],
+            ["entries", "entries", "entries"],
             "{damaged}"
         );
     }
@@ -655,7 +669,7 @@ fn a_program_cache_replaces_the_host_directory_and_spares_an_empty_disk_every_do
     let asked = host.requests().len();
     refresh(&second, &["--unit", REPOSITORY]).expect_status(0);
     let looks = requests_since(&host, asked);
-    assert_eq!(ops(&looks), ["entries", "entries"], "{looks:#?}");
+    assert_eq!(ops(&looks), ["entries", "entries", "entries"], "{looks:#?}");
     let held = history::held(&second.store(&host), &unit()).expect("held");
     assert_eq!(held.commits().len(), 20);
 }
@@ -668,7 +682,7 @@ fn copy(from: &Path, to: &Path) {
 }
 
 #[test]
-fn a_repository_saving_only_results_loads_with_four_requests() {
+fn a_repository_saving_only_results_loads_with_five_requests() {
     let host = Host::new();
     let history = generated(53, 25);
     let runs: Vec<Value> = history.runs[5..]
@@ -700,22 +714,22 @@ fn a_repository_saving_only_results_loads_with_four_requests() {
     let requests = host.requests();
     assert_eq!(
         ops(&requests),
-        ["entries", "entries", "entry", "commits"],
+        ["entries", "entries", "entries", "entry", "commits"],
         "{requests:#?}"
     );
-    assert_eq!(requests[0]["artifact"], HISTORY);
-    assert_eq!(requests[1]["artifact"], RESULTS);
+    assert_eq!(requests[1]["artifact"], HISTORY);
+    assert_eq!(requests[2]["artifact"], RESULTS);
     assert!(
         loaded
             .stdout
-            .contains("20 base run(s) held; 4 request(s), 4 charged"),
+            .contains("20 base run(s) held; 5 request(s), 5 charged"),
         "{}",
         loaded.stdout
     );
     let store = setup.store(&host);
     let held = history::held(&store, &unit()).expect("held");
     assert_eq!(held.reach, history::Reach::Limited);
-    assert_eq!(host.requests().len(), 4);
+    assert_eq!(host.requests().len(), 5);
 
     // Its derived file carries no compact history, and still names its repository and
     // branch: one naming neither, or another branch, is rebuilt with no request. The file
@@ -741,7 +755,7 @@ fn a_repository_saving_only_results_loads_with_four_requests() {
     }
     assert_eq!(
         host.requests().len(),
-        4,
+        5,
         "a rebuild asks the provider nothing"
     );
 }
@@ -840,11 +854,11 @@ fn where_two_base_pushes_overlapped_one_more_download_fills_the_newest_file() {
     let since = requests_since(&host, asked);
     assert_eq!(
         ops(&since),
-        ["entries", "entries", "entry", "entry"],
+        ["entries", "entries", "entries", "entry", "entry"],
         "{since:#?}"
     );
     assert_eq!(
-        (since[2]["key"].as_str(), since[3]["key"].as_str()),
+        (since[3]["key"].as_str(), since[4]["key"].as_str()),
         (Some("h0018"), Some("h0019"))
     );
 
@@ -1163,7 +1177,7 @@ fn a_host_cache_that_cannot_be_written_is_named_by_its_directory() {
     );
     assert_eq!(
         ops(&requests_since(&host, before)),
-        ["entries", "entries", "entry"]
+        ["entries", "entries", "entries", "entry"]
     );
 
     // A file where the values should be: the claim is made, the answer cannot be kept.
@@ -1249,13 +1263,15 @@ fn a_filled_cache_answers_every_question_asking_nothing_from_any_program() {
         vec!["history", "export", "--out", &out, "--change", &change],
         vec!["config", "show", "--unit", WIDGETS],
     ];
-    // Every history question but `refresh`, whose asking is the point.
+    // Every history question but `refresh`, whose asking is the point, and `roll`, which
+    // writes a push's entry.
     let mut asked_each: std::collections::BTreeSet<String> = questions
         .iter()
         .filter(|question| question[0] == "history")
         .map(|question| question[1].to_owned())
         .collect();
     asked_each.insert("refresh".into());
+    asked_each.insert("roll".into());
     assert_eq!(asked_each, history_verbs());
     for question in questions {
         let mut args = question.clone();
@@ -1599,12 +1615,12 @@ fn a_checkpointed_unit_costs_one_download_a_push_and_one_more_at_a_new_checkpoin
     let quiet = refresh(&setup, &["--unit", REPOSITORY]);
     quiet.expect_status(0);
     assert!(
-        quiet.stdout.contains("2 request(s), 0 charged"),
+        quiet.stdout.contains("3 request(s), 0 charged"),
         "{}",
         quiet.stdout
     );
     let looks = requests_since(&host, asked_before);
-    assert_eq!(ops(&looks), ["entries", "entries"], "{looks:#?}");
+    assert_eq!(ops(&looks), ["entries", "entries", "entries"], "{looks:#?}");
     assert!(
         looks.iter().all(|look| look["revision"].is_string()),
         "{looks:#?}"
@@ -1617,9 +1633,9 @@ fn a_checkpointed_unit_costs_one_download_a_push_and_one_more_at_a_new_checkpoin
     let pushed = refresh(&setup, &["--unit", REPOSITORY]);
     pushed.expect_status(0);
     // The README's row: the results listing, one commit listing and that push's download,
-    // charged; the history listing answered unchanged.
+    // charged; the rolling and history listings answered unchanged.
     assert!(
-        pushed.stdout.contains("4 request(s), 3 charged"),
+        pushed.stdout.contains("5 request(s), 3 charged"),
         "{}",
         pushed.stdout
     );
@@ -1640,19 +1656,19 @@ fn a_checkpointed_unit_costs_one_download_a_push_and_one_more_at_a_new_checkpoin
     // The README's row: the two listings and the checkpoint's download, and no commit
     // listing, since the checkpoint covers every push listed.
     assert!(
-        crossed.stdout.contains("3 request(s), 3 charged"),
+        crossed.stdout.contains("4 request(s), 3 charged"),
         "{}",
         crossed.stdout
     );
     assert_eq!(
         ops(&requests_since(&host, asked_before)),
-        ["entries", "entries", "entry"]
+        ["entries", "entries", "entries", "entry"]
     );
     let readme = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../README.md"))
         .expect("the README");
     for row in [
-        "| A look after one new base push that wrote no checkpoint | 3: the results listing, one commit listing and the download of that push's results |",
-        "| A look after base pushes the last of which wrote a checkpoint | 3: the two listings and the checkpoint's one download; no push it covers is downloaded |",
+        "| The same, after one new base push that wrote no checkpoint | 3: the results listing, one commit listing and the download of that push's results |",
+        "| The same, after base pushes the last of which wrote a checkpoint | 3: those two listings and the checkpoint's one download; no push it covers is downloaded |",
     ] {
         assert!(readme.contains(row), "the README states {row:?}");
     }
@@ -1874,15 +1890,15 @@ fn unwritable_unavailable_exits_3(setup: &Setup) {
 #[test]
 fn past_the_fold_limit_no_update_is_downloaded_and_every_document_says_why() {
     let host = Host::new();
-    let history = generated(89, 40);
-    checkpointed(&host, &history, Some(10), 35, &[]);
+    let history = generated(89, 60);
+    checkpointed(&host, &history, Some(10), 55, &[]);
     let setup = Setup::new(&host, CacheKind::Host, "");
     refresh(&setup, &["--unit", REPOSITORY]).expect_status(0);
     assert_eq!(downloaded(&host, 0), ["h0010"], "the checkpoint alone");
     let checkpoint = history.commit(10);
     let marker = json!({
-        "after_checkpoint": 25,
-        "fold_limit": 20,
+        "after_checkpoint": 45,
+        "fold_limit": 40,
         "checkpoint": {"sha": checkpoint.sha, "committed_at": checkpoint.committed_at},
     });
     assert_unavailable(
@@ -1890,7 +1906,7 @@ fn past_the_fold_limit_no_update_is_downloaded_and_every_document_says_why() {
         "past_fold_limit",
         &marker,
         &format!(
-            "25 base commits follow its newest checkpoint, {}, more than the 20 a reader folds; the next base push writes a checkpoint",
+            "45 base commits follow its newest checkpoint, {}, more than the 40 a reader folds; the next base push writes a checkpoint",
             &checkpoint.sha[..12]
         ),
     );
@@ -1905,9 +1921,9 @@ fn past_the_fold_limit_no_update_is_downloaded_and_every_document_says_why() {
     refused.expect_status(2);
     assert!(refused.stdout.is_empty(), "{}", refused.stdout);
     for named in [
-        "25 base commits",
+        "45 base commits",
         &checkpoint.sha[..12],
-        "the 20 a reader folds",
+        "the 40 a reader folds",
         "next base push",
     ] {
         assert!(
@@ -1919,7 +1935,7 @@ fn past_the_fold_limit_no_update_is_downloaded_and_every_document_says_why() {
     #[cfg(target_os = "linux")]
     unwritable_unavailable_exits_3(&setup);
     // The library's reader holds the same cause, and nothing of the base's.
-    assert_held_past(&setup, &setup.store(&host), (25, 20, Some(checkpoint)));
+    assert_held_past(&setup, &setup.store(&host), (45, 40, Some(checkpoint)));
     assert_eq!(
         downloaded(&host, 0),
         ["h0010"],
@@ -1930,16 +1946,16 @@ fn past_the_fold_limit_no_update_is_downloaded_and_every_document_says_why() {
     let asked_before = host.requests().len();
     refresh(
         &setup,
-        &["--unit", REPOSITORY, "--set", "checkpoints.fold_limit=30"],
+        &["--unit", REPOSITORY, "--set", "checkpoints.fold_limit=50"],
     )
     .expect_status(0);
-    assert_eq!(downloaded(&host, asked_before).len(), 25);
+    assert_eq!(downloaded(&host, asked_before).len(), 45);
     let mut store = setup.store(&host);
-    store = store.with_fold_limit(std::num::NonZeroU32::new(30).expect("30"));
+    store = store.with_fold_limit(std::num::NonZeroU32::new(50).expect("50"));
     let held = history::held(&store, &unit()).expect("held");
     assert_eq!(
         held.analyse(None, &AnalysisSettings::default()),
-        expected(&history, 35)
+        expected(&history, 55)
     );
 }
 
@@ -1975,7 +1991,7 @@ fn saved_change(setup: &Setup, reference: &str, head: &str) -> (Value, Value) {
 #[test]
 fn a_filled_cache_past_its_fold_limit_holds_no_row_until_a_new_checkpoint_folds_it_again() {
     let host = Host::new();
-    let history = generated(101, 45);
+    let history = generated(101, 60);
     checkpointed(&host, &history, Some(10), 15, &[]);
     // A change CI measured, saved on its own branch.
     let change_head = "c0ffee0000000000000000000000000000000101";
@@ -2004,12 +2020,12 @@ fn a_filled_cache_past_its_fold_limit_holds_no_row_until_a_new_checkpoint_folds_
         assert_ne!(answered["totals"]["budgets"], 0, "{answered:#}");
     }
 
-    // Twenty more pushes and no checkpoint: 25 follow it, past the 20 a reader folds. The
+    // Forty more pushes and no checkpoint: 45 follow it, past the 40 a reader folds. The
     // filled cache's rows are held no longer, and no update is downloaded.
-    for at in 16..=35 {
+    for at in 16..=55 {
         save_push(&host, &history, at, &[]);
     }
-    branch_through(&host, &history, 35);
+    branch_through(&host, &history, 55);
     let asked_before = host.requests().len();
     refresh(&setup, &["--unit", REPOSITORY]).expect_status(0);
     assert_eq!(downloaded(&host, asked_before), Vec::<String>::new());
@@ -2018,12 +2034,12 @@ fn a_filled_cache_past_its_fold_limit_holds_no_row_until_a_new_checkpoint_folds_
         &setup,
         "past_fold_limit",
         &json!({
-            "after_checkpoint": 25,
-            "fold_limit": 20,
+            "after_checkpoint": 45,
+            "fold_limit": 40,
             "checkpoint": {"sha": checkpoint.sha, "committed_at": checkpoint.committed_at},
         }),
         &format!(
-            "25 base commits follow its newest checkpoint, {}, more than the 20 a reader folds; the next base push writes a checkpoint",
+            "45 base commits follow its newest checkpoint, {}, more than the 40 a reader folds; the next base push writes a checkpoint",
             &checkpoint.sha[..12]
         ),
     );
@@ -2041,22 +2057,22 @@ fn a_filled_cache_past_its_fold_limit_holds_no_row_until_a_new_checkpoint_folds_
         assert_eq!(answered["removed"], json!([]), "{answered:#}");
         let totals = answered["totals"].as_object().expect("totals");
         assert!(totals.values().all(|count| count == 0), "{answered:#}");
-        assert_eq!(answered["past_fold_limit"]["after_checkpoint"], 25);
+        assert_eq!(answered["past_fold_limit"]["after_checkpoint"], 45);
     }
 
     // The next push writes a checkpoint: it alone is downloaded, and every answer is a cold
     // read's again.
-    save_push(&host, &history, 36, &[]);
-    save_history(&host, &history, 36);
-    branch_through(&host, &history, 36);
+    save_push(&host, &history, 56, &[]);
+    save_history(&host, &history, 56);
+    branch_through(&host, &history, 56);
     let asked_before = host.requests().len();
     refresh(&setup, &["--unit", REPOSITORY]).expect_status(0);
-    assert_eq!(downloaded(&host, asked_before), ["h0036"]);
+    assert_eq!(downloaded(&host, asked_before), ["h0056"]);
     let held = history::held(&setup.store(&host), &unit()).expect("held");
     assert!(held.past_fold_limit().is_none() && held.listing_incomplete().is_none());
     assert_eq!(
         held.analyse(None, &AnalysisSettings::default()),
-        expected(&history, 36)
+        expected(&history, 56)
     );
     let landed = history.commit(30).sha.clone();
     let (cold_held, cold_documents) = cold(&host, "build-seconds", &landed);

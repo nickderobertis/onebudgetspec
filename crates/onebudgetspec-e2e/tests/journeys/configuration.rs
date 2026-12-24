@@ -419,8 +419,8 @@ fn config_show_text_names_each_key_its_value_and_where_it_came_from() {
          analysis.min_measurements = 6 (user: config.yaml)\n\
          analysis.min_measurements_after = 3 (default)\n\
          analysis.noise_floor_percent = 2 (environment: ONEBUDGETSPEC_ANALYSIS__NOISE_FLOOR_PERCENT)\n\
-         checkpoints.every = 10 (default)\n\
-         checkpoints.fold_limit = 20 (default)\n\
+         checkpoints.every = 20 (default)\n\
+         checkpoints.fold_limit = 40 (default)\n\
          repositories = [] (default)\n\
          provider = [\"onebudgetspec-provider\"] (default)\n\
          cache = {\"from\":\"host\"} (default)\n"
@@ -921,8 +921,8 @@ fn each_repository_is_judged_by_its_own_saved_settings_wherever_it_is_read() {
 /// Each `checkpoints` key, and the value each layer states for it, highest layer first, then
 /// its default: every layer keeps `fold_limit` at or above `every`.
 const CHECKPOINT_KEYS: [(&str, [u32; 4], u32); 2] = [
-    ("every", [5, 4, 3, 2], 10),
-    ("fold_limit", [25, 24, 23, 22], 20),
+    ("every", [5, 4, 3, 2], 20),
+    ("fold_limit", [25, 24, 23, 22], 40),
 ];
 
 fn checkpoint_variable(key: &str) -> String {

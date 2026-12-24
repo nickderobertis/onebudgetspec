@@ -1,7 +1,7 @@
 // The root README's table of TypeScript calls, and this SDK's README, name each call's
 // options as the SDK types them: every key listed, with those each README states once for
 // every call (`config`, `set` and `binary`; in the root's, `check`'s `saveResults` beside
-// it; in this one's, `cwd` for every history question and `refresh` for each but the one
+// it; in this one's, `cwd` for every history question and `refresh` for each but the two
 // that README names), is every key of the call's options type. Each record below is keyed by its
 // type's every key, so the type check fails when a key is added or removed until the
 // record, and so this comparison, sees it.
@@ -17,6 +17,7 @@ import type {
   HistoryExportOptions,
   HistoryListOptions,
   HistoryRefreshOptions,
+  HistoryRollOptions,
   HistoryShiftsOptions,
   HistoryTreeOptions,
   ListOptions,
@@ -170,6 +171,16 @@ const historyRefresh: Keys<HistoryRefreshOptions> = {
   set: true,
   units: true,
 };
+const historyRoll: Keys<HistoryRollOptions> = {
+  cwd: true,
+  binary: true,
+  config: true,
+  set: true,
+  unit: true,
+  run: true,
+  out: true,
+  filled: true,
+};
 const historyExport: Keys<HistoryExportOptions> = {
   cwd: true,
   binary: true,
@@ -187,6 +198,7 @@ const HISTORY: Record<string, Record<string, true>> = {
   historyShifts,
   historyChange,
   historyRefresh,
+  historyRoll,
   historyExport,
 };
 
@@ -235,16 +247,18 @@ test("every call this SDK's README lists names its options type's every key", ()
   expect(listed.map(([name]) => name).toSorted()).toEqual(Object.keys(typed).toSorted());
   const [config, set] = stated(readme, /Every call above also takes `(\w+)` \([^)]*\) and `(\w+)`/);
   const [binary] = stated(readme, /the `(\w+)` option every call takes/);
-  // The one history call the README says takes no `refresh`, which its type lacks too.
-  const [cwd, refresh, without] = stated(
+  // The history calls the README says take no `refresh`, which their types lack too.
+  const [cwd, refresh, ...without] = stated(
     readme,
-    /Each also takes `(\w+)` and `(\w+)` \(look for newer results\s+first; not `(\w+)`/,
+    /Each also takes `(\w+)` and `(\w+)` \(look for newer results\s+first; not `(\w+)` or `(\w+)`/,
   );
-  expect(without).toBe("historyRefresh");
-  expect(Object.keys(historyRefresh)).not.toContain(refresh);
+  expect(without).toEqual(["historyRefresh", "historyRoll"]);
+  for (const call of [historyRefresh, historyRoll]) {
+    expect(Object.keys(call)).not.toContain(refresh);
+  }
   for (const [name, keys] of listed) {
     const history = name.startsWith("history") ? [cwd ?? ""] : [];
-    const refreshed = name.startsWith("history") && name !== without ? [refresh ?? ""] : [];
+    const refreshed = name.startsWith("history") && !without.includes(name) ? [refresh ?? ""] : [];
     const all = [...keys, binary ?? "", config ?? "", set ?? "", ...history, ...refreshed];
     expect({ name, keys: all.toSorted() }).toEqual({
       name,

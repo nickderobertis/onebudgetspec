@@ -1022,6 +1022,16 @@ fn a_blank_repository_reference_or_commit_is_refused_naming_it() {
         vec!["history", "shifts", "--unit", ""],
         vec!["history", "change", "pull/7", "--unit", ""],
         vec!["history", "export", "--out", &out_text, "--unit", ""],
+        vec![
+            "history",
+            "roll",
+            "--run",
+            "none.json",
+            "--out",
+            &out_text,
+            "--unit",
+            "",
+        ],
     ];
     // Every question that takes a unit, which is every one but `refresh`, whose own refusal
     // is the text it prints.

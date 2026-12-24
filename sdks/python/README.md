@@ -43,7 +43,7 @@ bundle = schema()  # the JSON Schema bundle, as a dict
 
 The history calls ask the saved results of the configured `repositories`, read through the
 `provider` program into the host's cache. Each takes `cwd=None`, `refresh=False` (look for
-newer results first; not `history_refresh`) and the options of its `onebudgetspec history`
+newer results first; not `history_refresh` or `history_roll`) and the options of its `onebudgetspec history`
 verb as keywords. `since` and `until` are a timezone-aware `datetime` (a naive one raises
 `ValueError`) or the CLI's text, `2026-12-01` or an RFC 3339 time:
 
@@ -72,6 +72,9 @@ story = history_budget("build-seconds", unit="github.com/owner/repo")
   `(unit, reference, head)`; returns the `index.json` it wrote
 - `history_refresh(cwd=None, *, units=None) -> str`: looks for newer results and returns
   the text the binary printed, one line per repository
+- `history_roll(run, out, cwd=None, *, unit, filled=None) -> HistoryUpdate`: writes a base
+  push's rolling entry into `out` from its saved `run`, for its CI job to save as the
+  artifact `budget-history-rolling`; `cwd` is the push's checkout
 
 Every call above also takes `config=` (a settings file read in place of the project and
 user files) and `set=` (settings by dotted path, as `{"analysis.min_noise_ratio": 4}`).
