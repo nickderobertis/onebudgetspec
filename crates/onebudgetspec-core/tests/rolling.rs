@@ -77,6 +77,15 @@ impl Ci {
         listed.retain(|entry| entry.key != key);
     }
 
+    /// Expire entry `key`: it is still listed, as expired, and its files are gone.
+    fn expire(&self, artifact: &str, key: &str) {
+        let mut saved = self.saved();
+        saved.files.remove(key).expect("an entry saved");
+        let listed = saved.entries.get_mut(artifact).unwrap();
+        let entry = listed.iter_mut().find(|entry| entry.key == key).unwrap();
+        entry.expired = true;
+    }
+
     /// What was asked since the last call.
     fn asked(&self) -> Vec<String> {
         std::mem::take(&mut self.saved().asked)
@@ -104,9 +113,10 @@ impl Provider for Ci {
             .cloned()
             .unwrap_or_default();
         let revision = format!(
-            "{}:{}",
+            "{}:{}:{}",
             all.first().map_or("none", |entry| &entry.key),
-            all.len()
+            all.len(),
+            all.iter().filter(|entry| entry.expired).count()
         );
         let of = query
             .newest
@@ -1342,6 +1352,63 @@ fn a_shallow_checkout_is_rolled_forward_only_from_a_checkpoint_it_holds() {
     );
 }
 
+/// Eight pushes, the fifth's entry holding a checkpoint, and the newest's update.
+fn eight_pushes() -> (Branch, Value) {
+    let mut branch = Branch::new(12, 5, 10);
+    for at in 0..8 {
+        branch.push(at);
+    }
+    let update = serde_json::from_slice(&branch.rolling.saved().files["b0007"][1].1).unwrap();
+    (branch, update)
+}
+
+/// Assert that `update`, saved in place of the newest of [`eight_pushes`], is refused saying
+/// `problem` by a program folding it, read past by a reader and not rolled forward by a push.
+fn assert_refused(branch: &mut Branch, update: &Value, problem: &str) {
+    let bytes = serde_json::to_vec(update).unwrap();
+    let update: HistoryUpdate = serde_json::from_slice(&bytes).unwrap();
+    let said = update.problem().expect(problem);
+    assert!(said.contains(problem), "{said}");
+    let checkpoint = branch.checkpoint_of("b0004");
+    let refused = history::fold_rolled(Some(&checkpoint), &update).unwrap_err();
+    assert!(refused.to_string().contains(problem), "{refused}");
+    branch.rolling.saved().files.get_mut("b0007").unwrap()[1].1 = bytes;
+    let asked = branch.assert_read(problem);
+    assert!(asked.iter().any(|line| line.contains(RESULTS)), "{asked:?}");
+    // Nothing of it is rolled forward.
+    branch.commits.push(branch.generated.commit(8).clone());
+    let next = branch.rolled(&branch.run(8), Vec::new());
+    assert!(next.checkpoint.is_some(), "{problem}");
+    branch.commits.pop();
+}
+
+/// An entry or commit an update names by a blank reference is never looked up or downloaded.
+#[test]
+fn an_update_naming_an_entry_or_a_commit_by_a_blank_reference_is_refused() {
+    let (mut branch, sound) = eight_pushes();
+    let unplaced =
+        |entry: &str, head_sha: &str| serde_json::json!([{"entry": entry, "head_sha": head_sha}]);
+    for (at, blank) in [
+        ("/checkpoint/entry", " ".into()),
+        ("/checkpoint/sha", "".into()),
+        ("/listed/rolling", "".into()),
+        ("/listed/results", " ".into()),
+        ("/accounted/0", "".into()),
+        ("/unplaced", unplaced(" ", "abc")),
+        ("/unplaced", unplaced("r0008", "")),
+        (
+            "/commits/0/push",
+            serde_json::json!({"saved": "skipped", "entry": "", "reason": "it does not read"}),
+        ),
+    ] {
+        let mut update = sound.clone();
+        // Left out where there are none.
+        update["rolled"]["unplaced"] = serde_json::json!([]);
+        *update["rolled"].pointer_mut(at).expect(at) = blank;
+        assert_refused(&mut branch, &update, "by a blank reference");
+    }
+}
+
 /// What an update's problem says, and what gives it that problem.
 type Break<'a> = (&'a str, Box<dyn Fn(&mut Value) + 'a>);
 
@@ -1349,16 +1416,7 @@ type Break<'a> = (&'a str, Box<dyn Fn(&mut Value) + 'a>);
 /// a folding program alike, the history is read whole, and the next push starts again from it.
 #[test]
 fn an_update_that_does_not_hold_together_is_read_whole_and_never_folded() {
-    let mut branch = Branch::new(12, 5, 10);
-    for at in 0..8 {
-        branch.push(at);
-    }
-    let sound: HistoryUpdate = {
-        let saved = branch.rolling.saved();
-        serde_json::from_slice(&saved.files["b0007"][1].1).unwrap()
-    };
-    let checkpoint = branch.checkpoint_of("b0004");
-    let sound = serde_json::to_value(&sound).unwrap();
+    let (mut branch, sound) = eight_pushes();
     let this_bundle = serde_json::json!({
         "in": "this_bundle",
         "sha": branch.commits[4].sha,
@@ -1411,25 +1469,7 @@ fn an_update_that_does_not_hold_together_is_read_whole_and_never_folded() {
     for (problem, broken) in breaks {
         let mut update = sound.clone();
         broken(&mut update);
-        let bytes = serde_json::to_vec(&update).unwrap();
-        let update: HistoryUpdate = serde_json::from_slice(&bytes).unwrap();
-        let said = update.problem().expect(problem);
-        assert!(said.contains(problem), "{said}");
-        let refused = history::fold_rolled(Some(&checkpoint), &update).unwrap_err();
-        assert!(refused.to_string().contains(problem), "{refused}");
-        branch.rolling.saved().files.get_mut("b0007").unwrap()[1].1 = bytes;
-        let asked = branch.assert_read(problem);
-        assert!(asked.iter().any(|line| line.contains(RESULTS)), "{asked:?}");
-        // Nothing of it is rolled forward.
-        branch.commits.push(branch.generated.commit(8).clone());
-        assert!(
-            branch
-                .rolled(&branch.run(8), Vec::new())
-                .checkpoint
-                .is_some(),
-            "{problem}"
-        );
-        branch.commits.pop();
+        assert_refused(&mut branch, &update, problem);
     }
 }
 
@@ -1472,6 +1512,11 @@ fn a_program_folds_a_rolling_update_as_the_same_pushes_results_are_folded() {
     assert!(refused(Some(&checkpoint), &updates[3]).contains("it follows no checkpoint"));
     let filled = HistoryUpdate::new("owner/repo", "main", "abc", Vec::new());
     assert!(refused(None, &filled).contains("rolls nothing forward"));
+    // Sound, but its one push saved nothing a history holds and there is none before it.
+    let mut empty = updates[0].clone();
+    empty.rolled.as_mut().unwrap().commits[0].push = None;
+    assert_eq!(empty.problem(), None);
+    assert!(refused(None, &empty).contains("it holds no run and names no checkpoint"));
 
     let listing = branch.rolling.listing(ROLLING_ARTIFACT).entries;
     assert!(newest.covers("b0007", &listing, true));
@@ -1486,6 +1531,92 @@ fn a_program_folds_a_rolling_update_as_the_same_pushes_results_are_folded() {
     assert_eq!((past.after_checkpoint, past.fold_limit), (2, 1));
     assert_eq!(past.checkpoint.unwrap().sha, branch.commits[4].sha);
     assert_eq!(filled.past_fold_limit(1), None);
+}
+
+/// Rolling entries the host has expired: a reader holding them reads on from them, and one that
+/// does not, or a push that would roll them forward, reads the history whole, none of them
+/// downloading one.
+#[test]
+fn an_expired_rolling_entry_is_read_only_where_it_is_held() {
+    let mut branch = Branch::new(9, 5, 10);
+    for at in 0..8 {
+        branch.push(at);
+    }
+    let cache = Memory::default();
+    let before = answers(&branch.store(&branch.rolling, &cache));
+    branch.rolling.expire(ROLLING_ARTIFACT, "b0007");
+    let asked = branch.assert_read("the newest entry expired, never held");
+    assert!(asked.iter().any(|line| line.contains(RESULTS)), "{asked:?}");
+    assert!(!asked.contains(&"entry b0007".to_owned()), "{asked:?}");
+    let next = branch.rolled(&branch.run(7), Vec::new());
+    assert!(next.checkpoint.is_some(), "nothing to roll forward");
+
+    branch.rolling.expire(ROLLING_ARTIFACT, "b0004");
+    branch.rolling.asked();
+    let held = answers(&branch.store(&branch.rolling, &cache));
+    assert_same(&held, &before, "expired once held");
+    assert_eq!(branch.rolling.asked(), [LOOK]);
+}
+
+/// The newest checkpoint does not read, in the newest rolling entry and then named by later
+/// ones: it is named as an earlier release names it, and the history is read from the one
+/// before it.
+#[test]
+fn a_rolling_checkpoint_that_does_not_read_is_named_and_the_one_before_it_read() {
+    let mut branch = Branch::new(12, 5, 10);
+    let damaged = |branch: &Branch, what: &str| {
+        let mut sound = Vec::new();
+        for (ci, key) in [
+            (&branch.rolling, "b0009"),
+            (&branch.whole, "checkpoint-b0009"),
+        ] {
+            let mut saved = ci.saved();
+            let files = saved.files.get_mut(key).unwrap();
+            let (_, bytes) = files
+                .iter_mut()
+                .find(|(name, _)| name == PACK_FILE)
+                .unwrap();
+            sound.push((ci, key, std::mem::replace(bytes, b"{".to_vec())));
+        }
+        branch.rolling.asked();
+        let refresh = |ci: &Ci| {
+            let store = branch.store(ci, &Memory::default());
+            let read = answers(&store);
+            let skipped = history::held(&store, &unit()).unwrap().rejected;
+            (read, format!("{skipped:?}").replace("checkpoint-b", "b"))
+        };
+        let (read, skipped) = refresh(&branch.rolling);
+        let asked = branch.rolling.asked();
+        assert!(
+            asked.contains(&"entry b0004".to_owned()),
+            "{what}: {asked:?}"
+        );
+        assert!(skipped.contains("b0009"), "{what}: {skipped}");
+        let (whole, named) = refresh(&branch.whole);
+        assert_eq!(skipped, named, "{what}");
+        let whole: Vec<String> = whole
+            .iter()
+            .map(|answer| answer.replace("checkpoint-b", "b"))
+            .collect();
+        assert_same(&read, &whole, what);
+        for (ci, key, bytes) in sound {
+            let mut saved = ci.saved();
+            let files = saved.files.get_mut(key).unwrap();
+            files
+                .iter_mut()
+                .find(|(name, _)| name == PACK_FILE)
+                .unwrap()
+                .1 = bytes;
+        }
+    };
+    for at in 0..12 {
+        branch.push(at);
+        match at {
+            9 => damaged(&branch, "in the newest entry"),
+            11 => damaged(&branch, "named by the newest entry"),
+            _ => {}
+        }
+    }
 }
 
 /// What was worked out from entries still held is worked out again from them, whatever became

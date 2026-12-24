@@ -141,6 +141,34 @@ pub struct UnplacedEntry {
 }
 // llmlint: ignore-end[invalid_states_unrepresentable]
 
+impl Rolled {
+    /// Each entry key it states, and each commit it names outside [`Rolled::commits`]: what a
+    /// reader downloads, looks up or lists back to.
+    fn references(&self) -> impl Iterator<Item = &str> {
+        let checkpoint = self.checkpoint.iter().flat_map(|checkpoint| {
+            let entry = match checkpoint {
+                RolledCheckpoint::ThisBundle { .. } => None,
+                RolledCheckpoint::Entry { entry, .. } => Some(entry.as_str()),
+            };
+            entry.into_iter().chain([checkpoint.sha()])
+        });
+        let skipped = self.commits.iter().filter_map(|commit| match &commit.push {
+            Some(BasePush::Skipped { entry, .. }) => Some(entry.as_str()),
+            _ => None,
+        });
+        let unplaced = self
+            .unplaced
+            .iter()
+            .flat_map(|entry| [entry.entry.as_str(), entry.head_sha.as_str()]);
+        let listed = [&self.listed.rolling, &self.listed.results];
+        checkpoint
+            .chain(skipped)
+            .chain(unplaced)
+            .chain(listed.into_iter().flatten().map(String::as_str))
+            .chain(self.accounted.iter().map(String::as_str))
+    }
+}
+
 impl RolledCheckpoint {
     /// Its newest commit's hash.
     #[must_use]
@@ -215,6 +243,9 @@ impl HistoryUpdate {
                 "it rolls forward under schema_version {}, not {UPDATE_SCHEMA_VERSION}",
                 self.schema_version
             ));
+        }
+        if rolled.references().any(|named| named.trim().is_empty()) {
+            return Some("it names an entry or a commit by a blank reference".into());
         }
         let mut seen: HashSet<&str> = rolled
             .checkpoint

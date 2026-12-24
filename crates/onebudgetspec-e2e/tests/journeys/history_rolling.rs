@@ -5,8 +5,9 @@
 //! push one listing and one download, a new checkpoint's included, as the README charges them,
 //! each document the one the same pushes give saved as results and compact histories. The
 //! writer prints what it wrote, removes an earlier push's files from its directory, reads
-//! `checkpoints.every` from the settings, takes a filled run in, and refuses a file that is
-//! no run with 2 and a host that fails, a checkout too shallow to hold the checkpoint and a
+//! `checkpoints.every` from the settings, takes a filled run in, says on stderr that a due
+//! checkpoint was put off where the one before cannot be downloaded, and refuses a file that
+//! is no valid run with 2 and a host that fails, a checkout too shallow to hold the checkpoint and a
 //! directory it cannot make with 3, writing nothing.
 
 use std::fs;
@@ -258,8 +259,16 @@ fn history_roll_says_what_it_wrote_and_writes_nothing_where_it_cannot() {
     // A run that is none, or a file that is missing, is refused before anything is asked.
     let from = host.requests().len();
     fs::write(failing.path().join("not-a-run.json"), "{}").expect("written");
+    // It reads as a run, of a version this release does not know.
+    let mut unknown = json!(history.run_at(at).expect("a measured commit"));
+    unknown["schema_version"] = json!(99);
+    fs::write(failing.path().join("unknown.json"), unknown.to_string()).expect("written");
     for (file, reason) in [
         ("not-a-run.json", "it is not a saved run"),
+        (
+            "unknown.json",
+            "it is not a valid run: unsupported schema_version",
+        ),
         ("missing.json", "missing.json"),
     ] {
         let refused = roll(&failing, &history, at, &[], &["--filled", file]);
@@ -321,6 +330,27 @@ fn history_roll_refuses_a_checkout_too_shallow_and_a_directory_it_cannot_make() 
     let (rolled, whole) = update(None);
     rolled.expect_status(0);
     assert!(whole.is_some());
+    // A checkpoint is due, and the one before it cannot be downloaded: the push is saved without
+    // one, which is said beside the JSON and not in it.
+    host.fail_entry("b0005");
+    let checkout = Setup::new(&host, CacheKind::Host, "");
+    let put_off = roll(
+        &checkout,
+        &history,
+        at,
+        &[],
+        &["--json", "--set", "checkpoints.every=2"],
+    );
+    put_off.expect_status(0);
+    assert!(
+        put_off.stderr.contains(
+            "onebudgetspec: No checkpoint was written, though 2 base commits follow the last one"
+        ),
+        "{}",
+        put_off.stderr
+    );
+    assert_eq!(put_off.json()["rolled"]["checkpoint"]["entry"], "b0005");
+    assert_eq!(written(&checkout), [RUN_FILE, UPDATE_FILE]);
     // The checkpoint's commit is the third newest: with it, what a whole checkout writes.
     let (rolled, saved) = update(Some(3));
     rolled.expect_status(0);
