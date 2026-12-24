@@ -8,12 +8,17 @@
 //! `checkpoints.every` from the settings, takes a filled run in, says on stderr that a due
 //! checkpoint was put off where the one before cannot be downloaded, and refuses a file that
 //! is no valid run with 2 and a host that fails, a checkout too shallow to hold the checkpoint and a
-//! directory it cannot make with 3, writing nothing.
+//! directory it cannot make with 3, writing nothing. After a force push that abandoned a
+//! checkpoint, a rolling one or an earlier release's compact history, the next one is built on
+//! the newest still on the branch, or on the results saved where there is none, and read as the
+//! current branch's saved runs are.
 
 use std::fs;
 use std::path::Path;
 
-use onebudgetspec_core::history::{PACK_FILE, ROLLING_ARTIFACT, RUN_FILE, UPDATE_FILE};
+use onebudgetspec_core::history::{
+    Commit, HistoryPack, PACK_FILE, ROLLING_ARTIFACT, RUN_FILE, UPDATE_FILE,
+};
 use onebudgetspec_core::testing::Generated;
 use onebudgetspec_e2e::history::{
     CacheKind, Host, REPOSITORY, Setup, generated, save_history, saved_at,
@@ -198,6 +203,186 @@ fn a_history_rolled_by_each_base_push_is_read_from_the_newest_entry_as_the_readm
         &["b0016"],
     );
     same(&reader, 12);
+}
+
+/// A base branch force-pushed over, a checkpoint due every four commits.
+struct Rewritten {
+    host: Host,
+    history: Generated,
+    /// The commits on the branch now, oldest first.
+    branch: Vec<usize>,
+}
+
+impl Rewritten {
+    fn new() -> Self {
+        Self {
+            host: Host::new(),
+            history: generated(131, 11),
+            branch: Vec::new(),
+        }
+    }
+
+    fn commits(&self) -> Vec<Commit> {
+        let commit = |at: &usize| self.history.commit(*at).clone();
+        self.branch.iter().map(commit).collect()
+    }
+
+    fn list_commits(&self, host: &Host) {
+        let newest_first: Vec<Commit> = self.commits().into_iter().rev().collect();
+        host.set_commits(&newest_first);
+    }
+
+    /// Commit `at` pushed by a job that saves its results alone, as an earlier release's.
+    fn save(&mut self, at: usize) {
+        self.branch.push(at);
+        save_push(&self.host, &self.history, at, &[]);
+        self.list_commits(&self.host);
+    }
+
+    /// Commit `at` pushed and rolled: the checkpoint written, if any, and what was asked.
+    fn push(&mut self, at: usize) -> (Option<HistoryPack>, Vec<String>) {
+        self.save(at);
+        let from = self.host.requests().len();
+        let checkout = Setup::new(&self.host, CacheKind::Host, "");
+        let every = ["--json", "--set", "checkpoints.every=4"];
+        roll(&checkout, &self.history, at, &[], &every).expect_status(0);
+        let asked = asked_since(&self.host, from);
+        publish(&self.host, &checkout, &self.history, at);
+        let checkpoint = fs::read(checkout.path().join("rolling").join(PACK_FILE)).ok();
+        let read = |bytes: Vec<u8>| serde_json::from_slice(&bytes).expect("a checkpoint");
+        (checkpoint.map(read), asked)
+    }
+
+    /// `checkpoint` holds the current branch's commits and their runs, and no other.
+    fn assert_holds_the_branch(&self, checkpoint: &HistoryPack) {
+        let held: Vec<Commit> = checkpoint
+            .earlier()
+            .into_iter()
+            .chain(checkpoint.commits())
+            .collect();
+        assert_eq!(held, self.commits());
+        let measured: Vec<String> = checkpoint
+            .runs()
+            .into_iter()
+            .map(|run| run.run.head_sha)
+            .collect();
+        let shas: Vec<String> = held.into_iter().map(|commit| commit.sha).collect();
+        assert_eq!(measured, shas);
+    }
+
+    /// A first load costs the rolling listing and the downloads of `entries`, and
+    /// answers as a host holding only the current branch's saved runs does.
+    fn assert_read(&self, entries: &[&str]) {
+        // The same repository had it never seen the abandoned pushes.
+        let current = Host::new();
+        for at in &self.branch {
+            save_push(&current, &self.history, *at, &[]);
+        }
+        self.list_commits(&current);
+        let landed = &self.history.commit(self.branch[self.branch.len() - 2]).sha;
+        let runs = format!("{} base run(s) held", self.branch.len());
+        let read = |host: &Host, said: &str| {
+            let reader = Setup::new(host, CacheKind::Host, "");
+            let refreshed = refresh(&reader, &["--unit", REPOSITORY]);
+            refreshed.expect_status(0);
+            assert!(refreshed.stdout.contains(said), "{}", refreshed.stdout);
+            documents(&reader, "build-seconds", landed)
+        };
+        let from = self.host.requests().len();
+        let requests = entries.len() + 1;
+        let cost = format!("{runs}; {requests} request(s), {requests} charged");
+        let rolled = read(&self.host, &cost);
+        let expected: Vec<String> = std::iter::once(format!("entries {ROLLING_ARTIFACT}"))
+            .chain(entries.iter().map(|key| format!("entry {key}")))
+            .collect();
+        assert_eq!(asked_since(&self.host, from)[..requests], expected);
+        for marker in ["past_fold_limit", "listing_incomplete"] {
+            assert_eq!(rolled[0]["units"][0].get(marker), None, "{marker}");
+        }
+        assert_eq!(rolled, read(&current, &runs));
+    }
+}
+
+#[test]
+fn a_checkpoint_after_a_force_push_holds_only_the_current_branch() {
+    let mut rewritten = Rewritten::new();
+    let checkpoints: Vec<usize> = (0..9)
+        .filter(|at| rewritten.push(*at).0.is_some())
+        .collect();
+    assert_eq!(checkpoints, [3, 7]);
+
+    // Reset to the seventh push's commit, abandoning the second checkpoint's.
+    rewritten.branch.truncate(7);
+    let (checkpoint, _) = rewritten.push(9);
+    let checkpoint = checkpoint.expect("the fourth commit after the kept checkpoint");
+    rewritten.assert_holds_the_branch(&checkpoint);
+    assert!(rewritten.push(10).0.is_none());
+    rewritten.assert_read(&["b0010", "b0009"]);
+}
+
+#[test]
+fn a_force_push_that_abandoned_every_checkpoint_starts_from_the_saved_results() {
+    let mut rewritten = Rewritten::new();
+    let checkpoints: Vec<usize> = (0..5)
+        .filter(|at| rewritten.push(*at).0.is_some())
+        .collect();
+    assert_eq!(checkpoints, [3]);
+
+    rewritten.branch.truncate(2);
+    // Three commits are too few for a checkpoint; the fourth's holds the branch from its start.
+    assert!(rewritten.push(5).0.is_none());
+    let (checkpoint, _) = rewritten.push(6);
+    rewritten.assert_holds_the_branch(&checkpoint.expect("the branch's fourth commit"));
+    rewritten.assert_read(&["b0006"]);
+}
+
+#[test]
+fn a_kept_checkpoint_past_the_newest_page_is_built_on_after_a_force_push() {
+    let mut rewritten = Rewritten::new();
+    for at in 0..9 {
+        rewritten.push(at);
+    }
+    // A page of other branches' entries, all newer than the base branch's.
+    for other in 0..100 {
+        rewritten.host.save(
+            ROLLING_ARTIFACT,
+            &format!("other-{other}"),
+            "feature/other",
+            &format!("{other:040}"),
+            saved_at(&rewritten.history, 8),
+            &[],
+        );
+    }
+    rewritten.branch.truncate(7);
+    let (checkpoint, asked) = rewritten.push(9);
+    assert!(asked.contains(&"entry b0003".to_owned()), "{asked:?}");
+    rewritten.assert_holds_the_branch(&checkpoint.expect("a history read whole is saved as one"));
+    rewritten.assert_read(&["b0009"]);
+}
+
+#[test]
+fn a_compact_history_a_force_push_abandoned_is_never_built_on() {
+    for kept in [Some(3), None] {
+        let mut rewritten = Rewritten::new();
+        for at in 0..9 {
+            rewritten.save(at);
+        }
+        // An earlier release's, the newest of a commit the force push abandons.
+        for at in kept.into_iter().chain([7]) {
+            save_history(&rewritten.host, &rewritten.history, at);
+        }
+        rewritten.branch.truncate(7);
+        let (checkpoint, asked) = rewritten.push(9);
+        let checkpoint = checkpoint.expect("a history read whole is saved as one");
+        rewritten.assert_holds_the_branch(&checkpoint);
+        // What the kept one covers is read from it, and from the results where none is kept.
+        let from = |key: &str| asked.contains(&format!("entry {key}"));
+        assert_eq!(from("h0003"), kept.is_some(), "{asked:?}");
+        assert_eq!(from("r0000"), kept.is_none(), "{asked:?}");
+        rewritten.assert_read(&["b0009"]);
+        assert!(rewritten.push(10).0.is_none());
+        rewritten.assert_read(&["b0010", "b0009"]);
+    }
 }
 
 #[test]

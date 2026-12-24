@@ -291,13 +291,14 @@ impl Reader<'_> {
 
     /// `history`, the listing of compact histories, with the rolling entries that hold a
     /// checkpoint among them, newest first: what a history read whole chooses its checkpoints
-    /// from.
+    /// from. Only entries of `eligible` commits are searched.
     pub(super) fn with_rolling(
         &self,
         mut history: StoredListing,
         newest: &StoredListing,
+        eligible: impl Fn(&str) -> bool,
     ) -> Result<StoredListing, HistoryError> {
-        let rolling = self.rolling_checkpoints(newest)?;
+        let rolling = self.rolling_checkpoints(newest, eligible)?;
         if rolling.is_empty() {
             return Ok(history);
         }
@@ -317,17 +318,19 @@ impl Reader<'_> {
 
     /// The rolling entries holding a checkpoint a history read whole may need, newest first:
     /// the newest that reads, any newer one that does not, so that it is named, and each
-    /// other among the entries no update accounts for.
+    /// other among the entries no update accounts for. An entry of a commit not `eligible` is
+    /// passed over, so that its update hides none it accounts for.
     fn rolling_checkpoints(
         &self,
         newest: &StoredListing,
+        eligible: impl Fn(&str) -> bool,
     ) -> Result<Vec<ListedEntry>, HistoryError> {
         let mut search = CheckpointSearch::default();
-        search.through(self, newest, &newest.entries)?;
+        search.through(self, newest, &newest.entries, &eligible)?;
         let mut order: Vec<ListedEntry> = newest.entries.clone();
         if !search.read && !newest.complete.is_whole() {
             let whole = self.look(ROLLING_ARTIFACT, newest.made_at.unwrap_or_default())?;
-            search.through(self, newest, &whole.entries)?;
+            search.through(self, newest, &whole.entries, &eligible)?;
             order = whole.entries;
         }
         // One the listing does not hold lies past it.
@@ -445,10 +448,11 @@ impl CheckpointSearch {
         reader: &Reader<'_>,
         newest: &StoredListing,
         entries: &[ListedEntry],
+        eligible: impl Fn(&str) -> bool,
     ) -> Result<(), HistoryError> {
         for entry in entries
             .iter()
-            .filter(|entry| entry.branch == reader.unit.base_ref)
+            .filter(|entry| entry.branch == reader.unit.base_ref && eligible(&entry.head_sha))
         {
             // Past the newest entries, only a checkpoint that reads is still wanted.
             let past = !newest.entries.iter().any(|held| held.key == entry.key);
