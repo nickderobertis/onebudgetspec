@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.3](https://github.com/nickderobertis/onebudgetspec/compare/v0.4.2...v0.4.3) - 2026-12-24
+
+### Fixed
+
+- *(history)* roll only onto a checkpoint whose commit is on the push's branch ([#128](https://github.com/nickderobertis/onebudgetspec/pull/128))
+
 ## [0.4.2](https://github.com/nickderobertis/onebudgetspec/compare/v0.4.1...v0.4.2) - 2026-12-24
 
 ### Added
