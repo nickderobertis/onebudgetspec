@@ -1332,6 +1332,14 @@ fn a_shallow_checkout_is_rolled_forward_only_from_a_checkpoint_it_holds() {
         }
         branch.publish(&format!("b{at:04}"), &whole);
     }
+    // A program that lists its own commits says that they stop short.
+    let store = branch.store(&branch.rolling, &Memory::default());
+    let push = Push::new(branch.run(11), branch.commits[10..].to_vec()).shallow();
+    let refused = history::roll(&store, &unit(), &push, count(5)).unwrap_err();
+    assert!(
+        refused.reason.contains("only the newest 2 commits"),
+        "{refused}"
+    );
 }
 
 /// What an update's problem says, and what gives it that problem.

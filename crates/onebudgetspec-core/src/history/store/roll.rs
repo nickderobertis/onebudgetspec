@@ -33,9 +33,8 @@ pub struct Push {
     /// The base branch's commits as its own checkout lists them, oldest first; any after its
     /// own commit are left out.
     pub commits: Vec<Commit>,
-    /// Whether `commits` go back to the branch's start. Where they do not, as in a shallow
-    /// checkout, the push is rolled forward only from a checkpoint they hold.
-    pub complete: bool,
+    /// How far back `commits` go: see [`Push::shallow`].
+    reach: Reach,
 }
 
 impl Push {
@@ -47,7 +46,17 @@ impl Push {
             run,
             filled: Vec::new(),
             commits,
-            complete: true,
+            reach: Reach::Whole,
+        }
+    }
+
+    /// The same push, in a checkout whose commits stop short of the branch's start: it is rolled
+    /// forward only from a checkpoint they hold.
+    #[must_use]
+    pub fn shallow(self) -> Self {
+        Self {
+            reach: Reach::CutShort,
+            ..self
         }
     }
 
@@ -68,7 +77,7 @@ impl Push {
             .collect();
         commits.reverse();
         Ok(Self {
-            complete: listing.complete,
+            reach: Reach::from(listing.complete),
             ..Self::new(run, commits)
         })
     }
@@ -403,7 +412,7 @@ impl<'a> Roller<'a> {
             let on_branch = rolled
                 .checkpoint
                 .as_ref()
-                .map_or(self.push.complete, |checkpoint| {
+                .map_or(self.push.reach.is_whole(), |checkpoint| {
                     self.place.contains_key(checkpoint.sha())
                 });
             on_branch.then(|| Before {
@@ -794,7 +803,7 @@ impl<'a> Roller<'a> {
         let Measurements::Ci { history, .. } = &reader.unit.measurements else {
             return Err(HistoryError::new("no base push rolls a folder forward"));
         };
-        if !self.push.complete {
+        if !self.push.reach.is_whole() {
             return Err(HistoryError::new(format!(
                 "the push's checkout lists only the newest {} commits of {}, which do not reach a checkpoint to roll forward from: fetch the branch's whole history",
                 self.commits.len(),

@@ -322,10 +322,10 @@ fn history_roll_refuses_a_checkout_too_shallow_and_a_directory_it_cannot_make() 
     rolled.expect_status(0);
     assert!(whole.is_some());
     // The checkpoint's commit is the third newest: with it, what a whole checkout writes.
-    let (rolled, written) = update(Some(3));
+    let (rolled, saved) = update(Some(3));
     rolled.expect_status(0);
-    assert_eq!(written, whole);
-    let (refused, written) = update(Some(2));
+    assert_eq!(saved, whole);
+    let (refused, saved) = update(Some(2));
     refused.expect_status(3);
     assert!(
         refused
@@ -334,7 +334,7 @@ fn history_roll_refuses_a_checkout_too_shallow_and_a_directory_it_cannot_make() 
         "{}",
         refused.stderr
     );
-    assert_eq!(written, None);
+    assert_eq!(saved, None);
 
     // A file is where the directory would be: it is named, and left as it is.
     host.shallow(3);
@@ -349,4 +349,42 @@ fn history_roll_refuses_a_checkout_too_shallow_and_a_directory_it_cannot_make() 
         refused.stderr
     );
     assert_eq!(fs::read(&out).expect("still a file"), b"mine");
+
+    // An earlier push's checkpoint that cannot be removed, a directory being there: it is
+    // named, and nothing of this push is written beside it.
+    fs::remove_file(&out).expect("removed");
+    fs::create_dir_all(out.join(PACK_FILE)).expect("a directory");
+    let refused = roll(&checkout, &history, at, &[], &[]);
+    refused.expect_status(3);
+    assert!(refused.stderr.contains(PACK_FILE), "{}", refused.stderr);
+    assert_eq!(written(&checkout), [PACK_FILE]);
+}
+
+// Unix only: a directory's mode is what keeps a file from being made in it.
+#[cfg(unix)]
+#[test]
+fn history_roll_into_a_directory_it_cannot_write_to_exits_3() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let (host, earlier) = (Host::new(), Host::new());
+    let history = generated(127, 2);
+    push(&host, &earlier, &history, 0, &[]);
+    branch_through(&host, &history, 1);
+    let checkout = Setup::new(&host, CacheKind::Host, "");
+    let out = checkout.path().join("rolling");
+    fs::create_dir(&out).expect("a directory");
+    fs::set_permissions(&out, fs::Permissions::from_mode(0o555)).expect("read-only");
+    let refused = roll(&checkout, &history, 1, &[], &["--json"]);
+    fs::set_permissions(&out, fs::Permissions::from_mode(0o755)).expect("writable");
+    refused.expect_status(3);
+    assert!(refused.stdout.is_empty(), "{}", refused.stdout);
+    assert!(
+        refused.stderr.contains("cannot write") && refused.stderr.contains(RUN_FILE),
+        "{}",
+        refused.stderr
+    );
+    assert_eq!(written(&checkout), Vec::<String>::new());
+    // Writable again, the same push is saved.
+    roll(&checkout, &history, 1, &[], &[]).expect_status(0);
+    assert_eq!(written(&checkout), [RUN_FILE, UPDATE_FILE]);
 }
