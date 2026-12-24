@@ -542,8 +542,8 @@ fn a_shown_configuration_reads_back_checkpoints_only_in_range_and_as_the_default
         ),
         (
             "every",
-            flag("every", serde_json::json!(30)),
-            "checkpoints.fold_limit 20 is below checkpoints.every 30",
+            flag("every", serde_json::json!(41)),
+            "checkpoints.fold_limit 40 is below checkpoints.every 41",
         ),
     ];
     let beyond_the_schema = cases.len() - 1;

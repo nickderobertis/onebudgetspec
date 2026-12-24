@@ -8,7 +8,8 @@ use chrono::{DateTime, Duration, Utc};
 use onebudgetspec_core::history::cache::{HostCache, Program, ProgramCache};
 use onebudgetspec_core::history::provider::ProgramProvider;
 use onebudgetspec_core::history::{
-    Commit, HistoryUpdate, PACK_FILE, RUN_FILE, Store, UPDATE_FILE, Unit, pack_append,
+    Commit, HistoryUpdate, PACK_FILE, ROLLING_ARTIFACT, RUN_FILE, Store, UPDATE_FILE, Unit,
+    pack_append,
 };
 use onebudgetspec_core::measured::MeasuredRun;
 use onebudgetspec_core::testing::{BudgetScenario, Event, Generated, Scenario};
@@ -143,7 +144,7 @@ impl Host {
     /// When the state cannot be written.
     pub fn expire_everything(&self) {
         let _ = fs::remove_dir_all(self.state().join("files"));
-        for artifact in [HISTORY, RESULTS] {
+        for artifact in [HISTORY, RESULTS, ROLLING_ARTIFACT] {
             let listing = format!("artifacts/{artifact}.json");
             let mut entries = self.read(&listing).as_array().cloned().unwrap_or_default();
             for entry in &mut entries {
@@ -167,6 +168,11 @@ impl Host {
             })
             .collect();
         self.write("commits.json", &Value::Array(listed));
+    }
+
+    /// List only the newest `count` commits, as a shallow checkout holds them.
+    pub fn shallow(&self, count: usize) {
+        self.write("shallow.json", &json!(count));
     }
 
     /// The checkout `workspace` describes.

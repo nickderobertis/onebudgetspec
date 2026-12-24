@@ -320,8 +320,8 @@ class ConfigShow(BaseModel):
     """
     checkpoints: Checkpoints = Field(
         {
-            "every": {"layer": "default", "value": 10},
-            "fold_limit": {"layer": "default", "value": 20},
+            "every": {"layer": "default", "value": 20},
+            "fold_limit": {"layer": "default", "value": 40},
         },
         validate_default=True,
     )

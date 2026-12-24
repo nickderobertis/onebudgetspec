@@ -2,7 +2,7 @@
 // Do not edit: re-run the generator. The client validates every report against these.
 
 /** The version of the schema bundle these types were generated from. */
-export const SCHEMA_BUNDLE_VERSION = 12;
+export const SCHEMA_BUNDLE_VERSION = 13;
 
 /** Every root the schema bundle carries, which the client requires of one. */
 export const BUNDLE_ROOTS: readonly string[] = [
@@ -4040,8 +4040,8 @@ export const reportSchemas = {
       checkpoints: {
         $ref: "#/$defs/Checkpoints",
         default: {
-          every: { layer: "default", value: 10 },
-          fold_limit: { layer: "default", value: 20 },
+          every: { layer: "default", value: 20 },
+          fold_limit: { layer: "default", value: 40 },
         },
         description: "How a base branch's history is written and read as checkpoints.",
       },
@@ -8842,6 +8842,600 @@ export const reportSchemas = {
     },
     required: ["schema_version", "unit", "reason"],
     title: "history-unavailable",
+    type: "object",
+  },
+  "history-update": {
+    $defs: {
+      BasePush: {
+        description: "What one base push saved.",
+        oneOf: [
+          {
+            additionalProperties: false,
+            description: "A run.",
+            properties: {
+              filled: {
+                description:
+                  "The runs it filled in, oldest first; the newest push's are its update's `filled`.",
+                items: { $ref: "#/$defs/BudgetRun" },
+                type: "array",
+              },
+              run: { $ref: "#/$defs/BudgetRun", description: "Its run." },
+              saved: { const: "run", type: "string" },
+            },
+            required: ["saved", "run"],
+            type: "object",
+          },
+          {
+            additionalProperties: false,
+            description: "A result no history holds.",
+            properties: {
+              entry: { description: "The entry it is in.", type: "string" },
+              reason: { description: "Why it is left out.", type: "string" },
+              saved: { const: "skipped", type: "string" },
+            },
+            required: ["saved", "entry", "reason"],
+            type: "object",
+          },
+        ],
+      },
+      BudgetRun: {
+        additionalProperties: false,
+        description: "The saved `BudgetRun` wire contract.",
+        properties: {
+          analysis: {
+            anyOf: [{ $ref: "#/$defs/SavedAnalysis" }, { type: "null" }],
+            description:
+              "The `analysis` settings the project file stated when this run measured; absent when\nit stated none. A flag, a variable and the user file are never saved.",
+          },
+          attempt: {
+            description: "Positive host attempt number; the latest completed attempt wins.",
+            format: "uint32",
+            minimum: 1,
+            type: "integer",
+          },
+          base_ref: {
+            description: "Base branch reference used to select the history.",
+            type: "string",
+          },
+          catalog: {
+            description: "Every discovered production budget, including unavailable measurements.",
+            items: { $ref: "#/$defs/ListedBudget" },
+            type: "array",
+          },
+          completed_at: {
+            description: "Completion timestamp in RFC 3339.",
+            format: "date-time",
+            type: "string",
+          },
+          enforcement_exclude_labels: {
+            description: "Saved generic selection: matching catalog labels render as report-only.",
+            items: { type: "string" },
+            type: "array",
+          },
+          head_sha: {
+            description: "Commit measured by this run; never substituted with another head.",
+            type: "string",
+          },
+          repository: {
+            description: "Repository identity recorded by the producer.",
+            type: "string",
+          },
+          result_notes: {
+            description:
+              "One short note per catalog row, shown at the end of that row's report status.",
+            items: { $ref: "#/$defs/ResultNote" },
+            type: "array",
+          },
+          results: {
+            $ref: "#/$defs/CheckReport",
+            description: "Unmodified ordinary check results from completed measurements.",
+          },
+          run_id: { description: "Host workflow run identity.", type: "string" },
+          run_url: {
+            description: "Host run holding the complete summary and artifacts; links may expire.",
+            type: "string",
+          },
+          schema_version: { const: 1, description: "Always `1`.", type: "integer" },
+          unavailable: {
+            description: "Explicit missing-data reasons; no values are inferred.",
+            items: { $ref: "#/$defs/UnavailableBudget" },
+            type: "array",
+          },
+        },
+        required: [
+          "schema_version",
+          "repository",
+          "head_sha",
+          "base_ref",
+          "run_id",
+          "run_url",
+          "attempt",
+          "completed_at",
+          "catalog",
+          "results",
+          "unavailable",
+        ],
+        type: "object",
+      },
+      CheckReport: {
+        additionalProperties: false,
+        description:
+          "What `check` answers with: one result per selected budget, in measurement order.",
+        properties: {
+          results: {
+            description: "One result per selected budget.",
+            items: { $ref: "#/$defs/CheckResult" },
+            type: "array",
+          },
+          schema_version: { const: 1, description: "Always `1`.", type: "integer" },
+        },
+        required: ["schema_version", "results"],
+        title: "check-report",
+        type: "object",
+      },
+      CheckResult: {
+        additionalProperties: false,
+        description: "One budget's measurement.",
+        properties: {
+          actual: {
+            description: "The measured value; null on an error.",
+            format: "double",
+            type: ["number", "null"],
+          },
+          detail: {
+            description: "The `detail` a `reported` command wrote; null when it wrote none.",
+            type: ["string", "null"],
+          },
+          direction: { $ref: "#/$defs/Direction", description: "The budget's direction." },
+          ended_at: {
+            description: "When the measurement ended (RFC 3339), never before `started_at`.",
+            format: "date-time",
+            type: "string",
+          },
+          error: {
+            description: "Why the measurement failed; null unless `verdict` is `error`.",
+            type: ["string", "null"],
+          },
+          file: { description: "The budgets file's path, as discovered or given.", type: "string" },
+          headroom: {
+            description:
+              "`threshold - actual` under `max`, `actual - threshold` under `min`; negative when\nover, null on an error.",
+            format: "double",
+            type: ["number", "null"],
+          },
+          headroom_percent: {
+            description:
+              "`headroom / threshold * 100`; null on an error or when the threshold is 0.",
+            format: "double",
+            type: ["number", "null"],
+          },
+          host: {
+            $ref: "#/$defs/Host",
+            description: "The host conditions recorded beside this result.",
+          },
+          id: { description: "The budget's id.", type: "string" },
+          labels: {
+            description: "The budget's labels, empty when it has none.",
+            items: { type: "string" },
+            type: "array",
+          },
+          link: {
+            anyOf: [{ $ref: "#/$defs/Link" }, { type: "null" }],
+            description:
+              "A link of this measurement's own, which wins over the budget's; absent when it gave\nnone.",
+          },
+          measured_at: {
+            description:
+              "When the figure was really taken (RFC 3339), as the measurement stated it; absent\nwhen it stated none.",
+            format: "date-time",
+            type: ["string", "null"],
+          },
+          samples: {
+            description:
+              "Every sample the measurement took, in the order it gave them; absent when it gave\nnone. `actual` stays the one figure judged, whatever the samples say.",
+            items: { format: "double", type: "number" },
+            type: "array",
+          },
+          started_at: {
+            description: "When the measurement started (RFC 3339).",
+            format: "date-time",
+            type: "string",
+          },
+          threshold: { description: "The budget's threshold.", format: "double", type: "number" },
+          unit: { description: "The budget's unit.", type: "string" },
+          verdict: { $ref: "#/$defs/Verdict", description: "`within`, `over` or `error`." },
+        },
+        required: [
+          "actual",
+          "detail",
+          "direction",
+          "ended_at",
+          "error",
+          "file",
+          "headroom",
+          "headroom_percent",
+          "host",
+          "id",
+          "labels",
+          "started_at",
+          "threshold",
+          "unit",
+          "verdict",
+        ],
+        type: "object",
+      },
+      Direction: {
+        description: "Which side of the threshold is within.",
+        oneOf: [
+          { const: "max", description: "Within when `actual <= threshold`.", type: "string" },
+          { const: "min", description: "Within when `actual >= threshold`.", type: "string" },
+        ],
+      },
+      Host: {
+        additionalProperties: false,
+        description: "The host conditions recorded beside a result.",
+        properties: {
+          conditions: {
+            additionalProperties: { type: "string" },
+            description:
+              "Each condition the file declares, and for a `reported` result each condition its\ncommand returned, by name.",
+            type: "object",
+          },
+          cpus: {
+            description: "The CPUs available to this process.",
+            format: "uint32",
+            minimum: 0,
+            type: "integer",
+          },
+          load1: {
+            description: "The 1-minute load average; null where unreadable.",
+            format: "double",
+            type: ["number", "null"],
+          },
+          mem_available_mib: {
+            description: "Available memory in MiB; null where unreadable.",
+            format: "uint64",
+            minimum: 0,
+            type: ["integer", "null"],
+          },
+        },
+        required: ["conditions", "cpus", "load1", "mem_available_mib"],
+        type: "object",
+      },
+      Link: {
+        additionalProperties: false,
+        description:
+          "Something to open other than the commit and time, such as a dashboard: an http or https `url` and a short `label`.",
+        properties: {
+          label: {
+            description: "What the link is shown as, at most 40 characters.",
+            maxLength: 40,
+            pattern:
+              "^[^\\u0000-\\u001F\\u007F-\\u009F]*[^\\s\\u0000-\\u001F\\u007F-\\u009F][^\\u0000-\\u001F\\u007F-\\u009F]*$",
+            type: "string",
+          },
+          url: {
+            description: "An http or https address, at most 2,048 characters.",
+            maxLength: 2048,
+            pattern:
+              "^[Hh][Tt][Tt][Pp][Ss]?://(?:[^/?#@\\s\\u0000-\\u001F\\u007F-\\u009F]*@)?(?:\\[[^\\[\\]/?#@\\s\\u0000-\\u001F\\u007F-\\u009F]+\\]|[^\\[\\]/?#@:\\s\\u0000-\\u001F\\u007F-\\u009F]+)(?::[0-9]*)?(?:[/?#][^\\s\\u0000-\\u001F\\u007F-\\u009F]*)?$",
+            type: "string",
+          },
+        },
+        required: ["url", "label"],
+        type: "object",
+      },
+      ListedBudget: {
+        additionalProperties: false,
+        description: "One budget as `list` reports it: every field the file gives, plus the file.",
+        properties: {
+          command: {
+            description: "The argv that measures it.",
+            items: { type: "string" },
+            type: "array",
+          },
+          commit_related: {
+            description:
+              "`false` for a figure commits do not cause, such as free cache space; absent when\ntrue, the default.",
+            type: "boolean",
+          },
+          description: {
+            description: "The budget's description; null when it has none.",
+            type: ["string", "null"],
+          },
+          direction: { $ref: "#/$defs/Direction", description: "The budget's direction." },
+          file: { description: "The budgets file's path, as discovered or given.", type: "string" },
+          id: { description: "The budget's id.", type: "string" },
+          labels: {
+            description: "The budget's labels, empty when it has none.",
+            items: { type: "string" },
+            type: "array",
+          },
+          link: {
+            anyOf: [{ $ref: "#/$defs/Link" }, { type: "null" }],
+            description: "The budget's own link, such as a dashboard; absent when it has none.",
+          },
+          measure: { $ref: "#/$defs/Measure", description: "How the value is measured." },
+          threshold: { description: "The budget's threshold.", format: "double", type: "number" },
+          timeout_seconds: {
+            description: "The budget's timeout; null when it has none.",
+            format: "uint64",
+            minimum: 0,
+            type: ["integer", "null"],
+          },
+          unit: { description: "The budget's unit.", type: "string" },
+        },
+        required: [
+          "command",
+          "description",
+          "direction",
+          "file",
+          "id",
+          "labels",
+          "measure",
+          "threshold",
+          "timeout_seconds",
+          "unit",
+        ],
+        type: "object",
+      },
+      Measure: {
+        description: "How a budget's value is measured.",
+        oneOf: [
+          {
+            const: "elapsed",
+            description: "The command's wall clock, in seconds; a non-zero exit is an error.",
+            type: "string",
+          },
+          {
+            const: "reported",
+            description: "The value the command writes to the file `ONEBUDGETSPEC_RESULT` names.",
+            type: "string",
+          },
+        ],
+      },
+      ResultNote: {
+        additionalProperties: false,
+        description: "The saved `ResultNote` wire contract.",
+        properties: {
+          file: {
+            description: "Normalized repository-relative budgets file path.",
+            type: "string",
+          },
+          id: { description: "Budget id within its file.", type: "string" },
+          note: {
+            description: "The text the report appends to this row's status.",
+            type: "string",
+          },
+        },
+        required: ["file", "id", "note"],
+        type: "object",
+      },
+      Rolled: {
+        additionalProperties: false,
+        description: "What a base push's update rolls forward.",
+        properties: {
+          accounted: {
+            description:
+              "The rolling entries this update accounts for: each one's run is in it, is in its\ncheckpoint, or is of a commit no longer on the branch.",
+            items: { type: "string" },
+            type: "array",
+          },
+          checkpoint: {
+            anyOf: [{ $ref: "#/$defs/RolledCheckpoint" }, { type: "null" }],
+            description: "The checkpoint `commits` follow; `null` where the branch has none yet.",
+          },
+          commits: {
+            description:
+              "Every base commit after the checkpoint, oldest first, through the push's own.",
+            items: { $ref: "#/$defs/RolledCommit" },
+            type: "array",
+          },
+          listed: {
+            $ref: "#/$defs/RolledListed",
+            description: "How far the push's own listings reached.",
+          },
+          unplaced: {
+            description:
+              "Base results entries of commits the push's checkout did not hold, for a later push to\ntake in once its own does.",
+            items: { $ref: "#/$defs/UnplacedEntry" },
+            type: "array",
+          },
+        },
+        required: ["commits", "listed", "accounted"],
+        type: "object",
+      },
+      RolledCheckpoint: {
+        description: "A checkpoint as an update names it: where it is, and its newest commit.",
+        oneOf: [
+          {
+            additionalProperties: false,
+            description:
+              "In the rolling entry this update was read from, whose key the host gives only once it\nis uploaded.",
+            properties: {
+              committed_at: {
+                description: "When that commit was committed.",
+                format: "date-time",
+                type: "string",
+              },
+              in: { const: "this_bundle", type: "string" },
+              sha: { description: "Its newest commit, the push's own.", type: "string" },
+            },
+            required: ["in", "sha", "committed_at"],
+            type: "object",
+          },
+          {
+            additionalProperties: false,
+            description: "In another rolling entry.",
+            properties: {
+              committed_at: {
+                description: "When that commit was committed.",
+                format: "date-time",
+                type: "string",
+              },
+              entry: { description: "That entry's key.", type: "string" },
+              in: { const: "entry", type: "string" },
+              sha: { description: "The checkpoint's newest commit.", type: "string" },
+            },
+            required: ["in", "entry", "sha", "committed_at"],
+            type: "object",
+          },
+        ],
+      },
+      RolledCommit: {
+        additionalProperties: false,
+        description: "A base commit after the checkpoint, and what its push saved.",
+        properties: {
+          author: { description: "Who wrote it.", type: "string" },
+          committed_at: {
+            description: "When it was committed.",
+            format: "date-time",
+            type: "string",
+          },
+          push: {
+            anyOf: [{ $ref: "#/$defs/BasePush" }, { type: "null" }],
+            description: "What its push saved; `null` where its job saved nothing.",
+          },
+          sha: { description: "Its full hash.", type: "string" },
+          summary: { description: "The first line of its message.", type: "string" },
+          url: {
+            description: "Where its host shows it, when it has one.",
+            type: ["string", "null"],
+          },
+        },
+        required: ["sha", "summary", "author", "committed_at"],
+        type: "object",
+      },
+      RolledListed: {
+        additionalProperties: false,
+        description:
+          "The newest entries a push's own listings held, the point a later push lists back to.",
+        properties: {
+          results: {
+            description:
+              "The newest results entry listed, of any branch; `null` where there was none.",
+            type: ["string", "null"],
+          },
+          rolling: {
+            description:
+              "The newest rolling entry such that the update accounts for it and every older one after\nthe checkpoint; `null` where there was none.",
+            type: ["string", "null"],
+          },
+        },
+        type: "object",
+      },
+      SavedAnalysis: {
+        additionalProperties: false,
+        description:
+          "The `analysis` settings a project file states, saved with a run: only the keys it\nstates, each `None` where it states none. A saved run is read back only with every\nstated value in the range the configuration accepts.",
+        properties: {
+          confidence: {
+            description: "The confidence of the expected range.",
+            exclusiveMaximum: 1,
+            exclusiveMinimum: 0,
+            format: "double",
+            type: ["number", "null"],
+          },
+          min_measurements: {
+            description: "Distinct measurements before a budget has a baseline.",
+            format: "uint32",
+            minimum: 2,
+            type: ["integer", "null"],
+          },
+          min_measurements_after: {
+            description: "Distinct measurements on the new side of a shift.",
+            format: "uint32",
+            minimum: 2,
+            type: ["integer", "null"],
+          },
+          min_noise_ratio: {
+            description: "The smallest shift, in multiples of noise.",
+            exclusiveMinimum: 0,
+            format: "double",
+            type: ["number", "null"],
+          },
+          noise_floor_percent: {
+            description: "The least noise, as a percentage of the mean.",
+            exclusiveMinimum: 0,
+            format: "double",
+            type: ["number", "null"],
+          },
+        },
+        type: "object",
+      },
+      UnavailableBudget: {
+        additionalProperties: false,
+        description: "The saved `UnavailableBudget` wire contract.",
+        properties: {
+          file: {
+            description: "Normalized repository-relative budgets file path.",
+            type: "string",
+          },
+          id: { description: "Budget id within its file.", type: "string" },
+          reason: {
+            description: "Why the command could not supply an ordinary result.",
+            type: "string",
+          },
+        },
+        required: ["file", "id", "reason"],
+        type: "object",
+      },
+      UnplacedEntry: {
+        additionalProperties: false,
+        description: "A results entry whose commit a push's checkout did not hold.",
+        properties: {
+          entry: { description: "Its key.", type: "string" },
+          head_sha: { description: "The commit it measured.", type: "string" },
+        },
+        required: ["entry", "head_sha"],
+        type: "object",
+      },
+      Verdict: {
+        description: "A result's verdict.",
+        oneOf: [
+          {
+            const: "within",
+            description: "The actual value is on the budget's side of the threshold.",
+            type: "string",
+          },
+          { const: "over", description: "The actual value is past the threshold.", type: "string" },
+          {
+            const: "error",
+            description: "No value was measured; `error` says why.",
+            type: "string",
+          },
+        ],
+      },
+    },
+    $schema: "https://json-schema.org/draft/2020-12/schema",
+    description:
+      "The `history-update` document a base push saves beside its own run as [`UPDATE_FILE`].",
+    properties: {
+      base_ref: { description: "The base branch it was pushed to.", type: "string" },
+      filled: {
+        description:
+          "The runs it measured for base commits missing from the history it read, oldest\nfirst.",
+        items: { $ref: "#/$defs/BudgetRun" },
+        type: "array",
+      },
+      head_sha: { description: "The commit the push measured, its own run's.", type: "string" },
+      repository: {
+        description: "The repository, as the push's own run names it.",
+        type: "string",
+      },
+      rolled: {
+        anyOf: [{ $ref: "#/$defs/Rolled" }, { type: "null" }],
+        description:
+          "Every base commit since the newest checkpoint, the push's own last; absent from a\nresults entry's update.",
+      },
+      schema_version: {
+        description: "`2` with `rolled`, `1` without.",
+        enum: [1, 2],
+        type: "integer",
+      },
+    },
+    required: ["schema_version", "repository", "base_ref", "head_sha", "filled"],
+    title: "history-update",
     type: "object",
   },
 };

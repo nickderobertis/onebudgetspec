@@ -20,9 +20,9 @@ pub const DEFAULT_HISTORY_ARTIFACT: &str = "budget-history";
 /// The artifact holding each run's results and the 20-commit file.
 pub const DEFAULT_RESULTS_ARTIFACT: &str = "budget-results";
 /// How many base pushes apart a repository writes a checkpoint, `checkpoints.every`.
-pub const DEFAULT_CHECKPOINT_EVERY: u32 = 10;
+pub const DEFAULT_CHECKPOINT_EVERY: u32 = 20;
 /// The most updates after its newest checkpoint a reader folds, `checkpoints.fold_limit`.
-pub const DEFAULT_FOLD_LIMIT: u32 = 20;
+pub const DEFAULT_FOLD_LIMIT: u32 = 40;
 
 /// How a base branch's history is saved and read as checkpoints and the updates after them.
 /// Its `fold_limit` is never below its `every`, so a repository writing checkpoints at its

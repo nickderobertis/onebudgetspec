@@ -3,7 +3,7 @@
 //!
 //! ```text
 //! {op:"workspace", directory}                             -> {repository, head_sha, head_ref, clean}
-//! {op:"entries", repository, artifact, after?, revision?} -> {entries:[{key, ref, head_sha, created_at, expires_at?, expired}], complete, revision?, unchanged, cost}
+//! {op:"entries", repository, artifact, after?, revision?, newest?} -> {entries:[{key, ref, head_sha, created_at, expires_at?, expired}], complete, revision?, unchanged, cost}
 //! {op:"entry", repository, key, output}                   -> {files:[name], cost}
 //! {op:"commits", repository, base_ref, after?, since?, directory?} -> {commits:[{sha, summary, author, committed_at, url?, parents}], complete, cost}
 //! ```
@@ -11,11 +11,15 @@
 //! Entries are immutable and come in the host's own listing order, newest key first; a look
 //! for newer ones stops at the key it already holds (`after`). `revision` marks a listing:
 //! handed back, it lets the provider answer `unchanged: true` with no entries, at no charge.
+//! With `newest` the answer holds at most that many of the newest entries, reading no more of
+//! the host's listing than that needs, and is `complete` only where it holds every one; its
+//! `revision` marks those entries.
 //! `entry` writes the saved files into the directory `output`. Commits come newest first.
 //! The provider knows hosts and version control; this library knows the files' names and
 //! their meaning.
 
 use std::fmt;
+use std::num::NonZeroU32;
 use std::ops::Add;
 use std::path::{Path, PathBuf};
 
@@ -290,6 +294,8 @@ pub struct EntriesQuery {
     pub after: Option<String>,
     /// The mark of the listing held, so an unchanged one costs nothing.
     pub revision: Option<String>,
+    /// At most this many of the newest entries; every one when absent.
+    pub newest: Option<NonZeroU32>,
 }
 
 impl EntriesQuery {
@@ -301,7 +307,15 @@ impl EntriesQuery {
             artifact: artifact.into(),
             after: None,
             revision: None,
+            newest: None,
         }
+    }
+
+    /// This query for at most the `newest` newest entries.
+    #[must_use]
+    pub fn at_most(mut self, newest: NonZeroU32) -> Self {
+        self.newest = Some(newest);
+        self
     }
 }
 
@@ -456,6 +470,8 @@ enum ProviderRequest<'a> {
         after: Option<&'a str>,
         #[serde(skip_serializing_if = "Option::is_none")]
         revision: Option<&'a str>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        newest: Option<NonZeroU32>,
     },
     Entry {
         repository: &'a str,
@@ -551,12 +567,25 @@ impl Provider for ProgramProvider {
     }
 
     fn entries(&self, query: &EntriesQuery) -> Result<Listing, ProviderError> {
-        let wire: ListingWire = self.ask(&ProviderRequest::Entries {
-            repository: &query.repository,
-            artifact: &query.artifact,
-            after: query.after.as_deref(),
-            revision: query.revision.as_deref(),
-        })?;
+        let ask = |newest| {
+            self.ask::<ListingWire>(&ProviderRequest::Entries {
+                repository: &query.repository,
+                artifact: &query.artifact,
+                after: query.after.as_deref(),
+                revision: query.revision.as_deref(),
+                newest,
+            })
+        };
+        // A provider program written before `newest` may refuse a member it does not know;
+        // asked without it, it lists every entry, which holds the newest ones.
+        let wire = match ask(query.newest) {
+            Err(error)
+                if query.newest.is_some() && error.reason.contains("unknown field `newest`") =>
+            {
+                ask(None)?
+            }
+            answer => answer?,
+        };
         if wire.unchanged && !wire.entries.is_empty() {
             return Err(ProviderError::new(format!(
                 "the provider program {} answered entries unchanged yet listed entries",

@@ -135,11 +135,22 @@ pub enum HistoryCommand {
     ///
     /// The repositories are the `repositories` setting's, or the repository of the working
     /// directory when it lists none; the `provider` program answers every version control
-    /// and CI question. A repository whose CI saves compact histories costs nothing when
+    /// and CI question. A repository whose base pushes save rolling entries costs nothing when
     /// nothing is new and two requests when something is. A change asked about that has no
     /// result yet is looked for again. Prints one line per repository: the runs held, the
     /// requests made, and the changes found and still waiting.
     Refresh(RefreshArgs),
+    /// Write a base push's rolling entry, for its CI job to save as the artifact
+    /// `budget-history-rolling`.
+    ///
+    /// Run it in the push's own checkout, after its results are saved. It takes the entry the
+    /// push before saved, takes in every base push that one missed, and writes into --out
+    /// `budget-run.json`, `history-update.json` (every base commit since the newest checkpoint)
+    /// and, once `checkpoints.every` base commits follow that checkpoint, a new one,
+    /// `budget-history.json`; files of those names already there are removed first. The
+    /// `provider` lists the artifacts and the checkout's commits. Prints the update with
+    /// --json, else one line.
+    Roll(HistoryRollArgs),
     /// Every budget's row across the repositories, ranked by its change in standard
     /// deviations (`--sort name` for alphabetical), a page at a time, with the totals in
     /// each state and notes on each saved run left out.
@@ -167,6 +178,25 @@ pub struct RefreshArgs {
     #[arg(long = "unit", value_name = "REPOSITORY")]
     pub units: Vec<String>,
 }
+
+// llmlint: ignore-block[invalid_states_unrepresentable] The repository is opaque here: the library refuses one that names nothing with status 2 before anything is read.
+#[derive(Debug, Args)]
+pub struct HistoryRollArgs {
+    /// The repository.
+    #[arg(long, value_name = "REPOSITORY")]
+    pub unit: String,
+    /// The push's own saved run, `budget-run.json`.
+    #[arg(long, value_name = "FILE")]
+    pub run: PathBuf,
+    /// A saved run the push filled in for a base commit that had none, oldest first
+    /// (repeatable).
+    #[arg(long = "filled", value_name = "FILE")]
+    pub filled: Vec<PathBuf>,
+    /// The directory written.
+    #[arg(long, value_name = "DIR")]
+    pub out: PathBuf,
+}
+// llmlint: ignore-end[invalid_states_unrepresentable]
 
 /// The window a question answers over.
 #[derive(Debug, Args)]

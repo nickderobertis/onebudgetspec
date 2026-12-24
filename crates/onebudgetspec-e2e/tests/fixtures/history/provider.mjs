@@ -15,10 +15,17 @@
 //                                 fails
 //   cuts.json                     [{artifact, count}]: the first listing of `artifact`
 //                                 answers only its first `count` entries, as incomplete
+//   shallow.json                  how many of the newest commits a checkout lists, where it
+//                                 does not hold them all
 //   repositories.json             {repository: directory}: a repository named here has its
 //                                 artifacts, files and commits answered from that state
 //                                 directory instead, found from this one when relative,
 //                                 its requests still logged here
+//
+// Asked for the `newest` entries, it answers at most that many, reading its listing in pages
+// of 100 as a host does and logging each page it read as {page, artifact}; `complete` then says
+// whether they are every one. A listing of every entry past the one asked after reads as many
+// pages as hold it.
 //
 // A listing's revision is its newest key and length; handed back unchanged, the listing is
 // answered `unchanged` at no charge, as a host's conditional request is.
@@ -104,7 +111,10 @@ switch (request.op) {
       break;
     }
     const stop = all.findIndex((entry) => entry.key === request.after);
-    const entries = stop >= 0 ? all.slice(0, stop) : all;
+    const newer = stop >= 0 ? all.slice(0, stop) : all;
+    const entries = newer.slice(0, request.newest ?? newer.length);
+    const pages = Math.max(1, Math.ceil(entries.length / 100));
+    for (let page = 1; page <= pages; page += 1) log({ page, artifact: request.artifact });
     const cuts = read("cuts.json", []);
     const cut = first(
       cuts.map((rule) => ({ op: rule.artifact === request.artifact ? "entries" : "" })),
@@ -112,10 +122,10 @@ switch (request.op) {
     );
     answer({
       entries: cut >= 0 ? entries.slice(0, cuts[cut].count) : entries,
-      complete: cut < 0,
+      complete: cut < 0 && entries.length === newer.length,
       revision: cut >= 0 ? undefined : revision,
       unchanged: false,
-      cost: { requests: 1, charged: 1 },
+      cost: { requests: pages, charged: pages },
     });
     break;
   }
@@ -134,11 +144,12 @@ switch (request.op) {
     break;
   }
   case "commits": {
-    const all = readServed("commits.json", []);
+    const branch = readServed("commits.json", []);
+    const all = branch.slice(0, readServed("shallow.json", branch.length));
     const stop = all.findIndex((commit) => commit.sha === request.after);
     answer({
       commits: stop >= 0 ? all.slice(0, stop) : all,
-      complete: true,
+      complete: stop >= 0 || all.length === branch.length,
       cost: { requests: 1, charged: 1 },
     });
     break;

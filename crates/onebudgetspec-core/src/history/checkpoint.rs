@@ -9,6 +9,9 @@
 //! them the compact file the newest of those pushes would have saved had it written one: a
 //! reader folds at most its `checkpoints.fold_limit` of them, and past it answers that the
 //! history is unavailable ([`PastFoldLimit`]) rather than from part of them.
+//!
+//! A base push also saves its *rolling* update, everything since the newest checkpoint in one
+//! file, as [`super::rolling`] says.
 
 use std::collections::HashMap;
 
@@ -18,23 +21,29 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use super::pack::{PACK_LIMIT_BYTES, PackError, Packed, pack_append_shrinking_toward, refused};
 use super::provider::ListedEntry;
+use super::rolling::Rolled;
 use super::{Commit, HistoryPack};
 use crate::measured::MeasuredRun;
 
-/// The file of a base push's results entry naming the runs it filled in.
+/// The file a base push saves beside its own run: in its results entry, the runs it filled
+/// in; in its rolling entry, also every base push since the newest checkpoint.
 pub const UPDATE_FILE: &str = "history-update.json";
 
-/// The version of [`HistoryUpdate`] this release writes and reads.
-pub const UPDATE_SCHEMA_VERSION: u32 = 1;
+/// The version of a [`HistoryUpdate`] that rolls the history forward from a checkpoint.
+pub const UPDATE_SCHEMA_VERSION: u32 = 2;
 
-// llmlint: ignore-block[invalid_states_unrepresentable] `{schema_version, repository, base_ref, head_sha, filled}` is the `history-update` shape the checkpoint contract fixes for the plugin and the action, which import this type; the repository, branch and commit are as the push's own `budget-run.json` names them, and a reader holds `schema_version` and `head_sha` to the entry it came from before folding it.
+/// The version of a [`HistoryUpdate`] naming only the runs its push filled in: what a results
+/// entry holds, and all an earlier release wrote.
+pub const FILLED_SCHEMA_VERSION: u32 = 1;
+
+// llmlint: ignore-block[invalid_states_unrepresentable] `{schema_version, repository, base_ref, head_sha, filled}` is the `history-update` shape the checkpoint contract fixes for the plugin and the action, which import this type; the repository, branch and commit are as the push's own `budget-run.json` names them, and a reader holds `schema_version` and `head_sha` to the entry it came from, and all of it to `HistoryUpdate::problem`, before folding it.
 /// The `history-update` document a base push saves beside its own run as [`UPDATE_FILE`].
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[schemars(title = "history-update")]
 pub struct HistoryUpdate {
-    /// Always `1`.
-    #[schemars(schema_with = "crate::model::schema_version_schema")]
+    /// `2` with `rolled`, `1` without.
+    #[schemars(schema_with = "update_version_schema")]
     pub schema_version: u32,
     /// The repository, as the push's own run names it.
     pub repository: String,
@@ -45,8 +54,19 @@ pub struct HistoryUpdate {
     /// The runs it measured for base commits missing from the history it read, oldest
     /// first.
     pub filled: Vec<MeasuredRun>,
+    /// Every base commit since the newest checkpoint, the push's own last; absent from a
+    /// results entry's update.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rolled: Option<Rolled>,
 }
 // llmlint: ignore-end[invalid_states_unrepresentable]
+
+fn update_version_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    schemars::json_schema!({
+        "type": "integer",
+        "enum": [FILLED_SCHEMA_VERSION, UPDATE_SCHEMA_VERSION]
+    })
+}
 
 impl HistoryUpdate {
     /// The update of a push of `repository`'s `base_ref` at `head_sha` that filled in `filled`,
@@ -59,12 +79,21 @@ impl HistoryUpdate {
         filled: Vec<MeasuredRun>,
     ) -> Self {
         Self {
-            schema_version: UPDATE_SCHEMA_VERSION,
+            schema_version: FILLED_SCHEMA_VERSION,
             repository: repository.into(),
             base_ref: base_ref.into(),
             head_sha: head_sha.into(),
             filled,
+            rolled: None,
         }
+    }
+
+    /// This update, rolling the history forward as `rolled` says.
+    #[must_use]
+    pub fn rolling(mut self, rolled: Rolled) -> Self {
+        self.schema_version = UPDATE_SCHEMA_VERSION;
+        self.rolled = Some(rolled);
+        self
     }
 }
 
@@ -208,6 +237,20 @@ pub(crate) fn fold_shrinking_toward(
         packed,
         folded: updates.len(),
     })
+}
+
+/// `update` folded onto `pack` over `commits`, oldest first: without its filled runs when
+/// they cannot be folded, and `None` when its own cannot be either.
+pub(super) fn fold_push(
+    pack: Option<&HistoryPack>,
+    update: &Update,
+    commits: &[Commit],
+) -> Option<Packed> {
+    let alone = Update::new(update.run.clone(), Vec::new());
+    fold(pack, std::slice::from_ref(update), commits)
+        .or_else(|_| fold(pack, std::slice::from_ref(&alone), commits))
+        .ok()
+        .map(|folded| folded.packed)
 }
 
 /// A checkpoint as a history document names it: its newest commit's hash and time.

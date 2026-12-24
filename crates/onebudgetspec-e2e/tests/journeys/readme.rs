@@ -12,7 +12,8 @@ use std::path::Path;
 
 use onebudgetspec_core::config;
 use onebudgetspec_core::history::{
-    DEFAULT_HISTORY_ARTIFACT, DEFAULT_RESULTS_ARTIFACT, PACK_FILE, ROLLING_FILE, RUN_FILE, Sort,
+    DEFAULT_HISTORY_ARTIFACT, DEFAULT_RESULTS_ARTIFACT, PACK_FILE, ROLLING_ARTIFACT, ROLLING_FILE,
+    RUN_FILE, Sort,
 };
 use serde_json::Value;
 
@@ -193,8 +194,8 @@ fn the_schema_roots_they_name_are_the_bundle_s() {
         .expect("what schema prints");
     let answers: BTreeSet<String> = history
         .iter()
-        // The files CI saves, which no question answers with.
-        .filter(|root| *root != "history-pack" && *root != "history-update")
+        // The checkpoint CI saves, which no question answers with.
+        .filter(|root| *root != "history-pack")
         .cloned()
         .collect();
     assert_eq!(roots_named(printed), answers, "the history's answers");
@@ -283,6 +284,7 @@ fn what_a_repository_provides_is_what_the_library_reads() {
     let provide = section(&readme, "### What a repository has to provide");
     let named: Vec<&str> = provide.split('`').skip(1).step_by(2).collect();
     for name in [
+        ROLLING_ARTIFACT,
         PACK_FILE,
         DEFAULT_HISTORY_ARTIFACT,
         RUN_FILE,
@@ -300,6 +302,8 @@ fn what_a_repository_provides_is_what_the_library_reads() {
     assert_eq!(
         stated,
         [
+            "history roll",
+            ROLLING_ARTIFACT,
             PACK_FILE,
             DEFAULT_HISTORY_ARTIFACT,
             RUN_FILE,

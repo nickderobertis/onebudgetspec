@@ -33,6 +33,7 @@ from ._client import (
     history_export,
     history_list,
     history_refresh,
+    history_roll,
     history_shifts,
     history_tree,
     list_budgets,
@@ -70,6 +71,7 @@ from ._generated.history_unavailable import (
     ListingIncomplete,
     PastFoldLimit,
 )
+from ._generated.history_update import HistoryUpdate
 from ._generated.list_report import ListedBudget, ListReport, Measure
 from ._generated.publish_request import HistoricalFlag, PublishRequest
 from ._generated.report_history import HistoryEntry, ReportHistory
@@ -91,6 +93,7 @@ __all__ = [
     "HistoryTree",
     "HistoryUnavailable",
     "HistoryUnavailableError",
+    "HistoryUpdate",
     "CheckpointCommit",
     "ListingIncomplete",
     "PastFoldLimit",
@@ -151,6 +154,7 @@ __all__ = [
     "history_export",
     "history_list",
     "history_refresh",
+    "history_roll",
     "history_shifts",
     "history_tree",
     "list_budgets",

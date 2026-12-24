@@ -697,8 +697,8 @@ fn a_held_history_shows_each_budget_s_distinct_measurements_replays_and_stretche
     assert_eq!(measurements.last().unwrap().measured_as.unit, "ms");
     assert!(held.budget("budgets.yaml", "none").is_none());
     let refreshed = history::refresh(&store, &[unit]).unwrap();
-    // The compact histories' listing and the results' listing, which holds no update.
-    assert_eq!(refreshed[0].cost, Cost::new(2, 2).unwrap());
+    // The rolling, compact histories' and results' listings, none of which holds an update.
+    assert_eq!(refreshed[0].cost, Cost::new(3, 3).unwrap());
     assert_eq!(refreshed[0].runs, 40);
 }
 
@@ -961,8 +961,8 @@ fn a_renewal_that_fails_leaves_the_fetch_to_finish_and_store_its_answer() {
     let refreshed = history::refresh(&store, &[Unit::new("owner/repo")]).unwrap();
     assert_eq!(
         refreshed[0].cost,
-        Cost::new(2, 2).unwrap(),
-        "the history and results listings"
+        Cost::new(3, 3).unwrap(),
+        "the rolling, history and results listings"
     );
     assert!(*renewals.lock().unwrap() >= 1, "a renewal was tried");
     let asked = store.spent();
@@ -1486,8 +1486,8 @@ fn a_damaged_listing_summary_or_list_of_changes_is_recovered_without_downloading
     let spent = store.spent();
     assert_eq!(
         spent,
-        Cost::new(3, 3).unwrap(),
-        "the two listings and one download"
+        Cost::new(4, 4).unwrap(),
+        "the three listings and one download"
     );
 
     // A damaged summary is worked out again from the entry held, asking nothing.
@@ -1500,7 +1500,7 @@ fn a_damaged_listing_summary_or_list_of_changes_is_recovered_without_downloading
     memory.damage("v1/listing/owner/repo/budget-history");
     assert_eq!(history::held(&store, &unit).unwrap(), held);
     let relisted = store.spent().since(spent);
-    assert_eq!((relisted.requests(), relisted.charged()), (2, 2));
+    assert_eq!((relisted.requests(), relisted.charged()), (3, 3));
 
     // A damaged list of changes waiting for a result is forgotten, as a cache that lost it
     // would: the change is remembered again the next time it is asked about.
@@ -1576,8 +1576,8 @@ fn a_stored_listing_summary_or_derived_file_that_reads_but_does_not_hold_togethe
     );
     assert_eq!(
         store.spent().since(spent).requests(),
-        2,
-        "the refresh's two listings alone"
+        3,
+        "the refresh's three listings alone"
     );
 
     // A listing naming an entry with no key is listed again, whole, and the entry held is not
@@ -1592,11 +1592,11 @@ fn a_stored_listing_summary_or_derived_file_that_reads_but_does_not_hold_togethe
         serde_json::from_slice(&memory.value(listing_key).unwrap()).unwrap();
     assert_eq!(relisted["entries"][0]["key"], "only", "listed again");
     let relisted = store.spent().since(before);
-    assert_eq!((relisted.requests(), relisted.charged()), (2, 2));
+    assert_eq!((relisted.requests(), relisted.charged()), (3, 3));
     assert_eq!(
         store.spent().since(spent).requests(),
-        4,
-        "the refresh's two listings and these two alone"
+        6,
+        "the refresh's three listings and these three alone"
     );
 }
 
@@ -1791,6 +1791,9 @@ fn provider_and_cache_programs_receive_each_request_whole_as_their_protocols_sta
     entries.after = Some("key-9".into());
     entries.revision = Some("rev-1".into());
     provider.entries(&entries).unwrap();
+    let newest = EntriesQuery::new("owner/repo", "budget-history-rolling");
+    let newest = newest.at_most(std::num::NonZeroU32::new(100).unwrap());
+    provider.entries(&newest).unwrap();
     let output = dir.path().join("entry");
     provider.entry("owner/repo", "key-9", &output).unwrap();
     let mut commits = CommitsQuery::new("owner/repo", "trunk");
@@ -1822,6 +1825,10 @@ fn provider_and_cache_programs_receive_each_request_whole_as_their_protocols_sta
             "op": "entries", "repository": "owner/repo", "artifact": "budget-results",
             "after": "key-9", "revision": "rev-1",
         }),
+        serde_json::json!({
+            "op": "entries", "repository": "owner/repo", "artifact": "budget-history-rolling",
+            "newest": 100,
+        }),
         serde_json::json!({"op": "entry", "repository": "owner/repo", "key": "key-9", "output": text(&output)}),
         serde_json::json!({"op": "commits", "repository": "owner/repo", "base_ref": "trunk"}),
         serde_json::json!({
@@ -1835,6 +1842,42 @@ fn provider_and_cache_programs_receive_each_request_whole_as_their_protocols_sta
         serde_json::json!({"op": "release", "key": "k", "claim": "m"}),
     ];
     assert_eq!(recorded, expected);
+}
+
+/// A program written for an earlier release, which refuses a request field it does not know
+/// as `serde`'s `deny_unknown_fields` does.
+const BEFORE_NEWEST: &str = r#"
+let body = "";
+process.stdin.on("data", (chunk) => (body += chunk));
+process.stdin.on("end", () => {
+  const request = JSON.parse(body);
+  if (request.artifact === "broken" || "newest" in request) {
+    const what = request.artifact === "broken" ? "the host is down" : "unknown field `newest`, expected one of `op`, `repository`";
+    process.stderr.write(what);
+    process.exit(1);
+  }
+  const entries = ["b", "a"].map((key) => ({ key, ref: "main", head_sha: key, created_at: "2026-01-01T00:00:00Z" }));
+  process.stdout.write(JSON.stringify({ entries, complete: true, cost: { requests: 1, charged: 1 } }));
+});
+"#;
+
+#[test]
+fn a_provider_that_knows_no_newest_is_asked_for_the_whole_listing_and_any_other_refusal_stands() {
+    let dir = tempfile::tempdir().unwrap();
+    let script = dir.path().join("before-newest.mjs");
+    fs::write(&script, BEFORE_NEWEST).unwrap();
+    let command = Program::new(vec!["node".into(), script.to_string_lossy().into_owned()]);
+    let provider = ProgramProvider::new(command.unwrap());
+    let newest = |artifact: &str| {
+        let query = EntriesQuery::new("owner/repo", artifact);
+        provider.entries(&query.at_most(std::num::NonZeroU32::new(1).unwrap()))
+    };
+    let listing = newest("budget-history-rolling").unwrap();
+    assert!(listing.complete);
+    let keys: Vec<&str> = listing.entries.iter().map(|e| e.key.as_str()).collect();
+    assert_eq!(keys, ["b", "a"]);
+    let error = newest("broken").unwrap_err();
+    assert!(error.to_string().contains("the host is down"), "{error}");
 }
 
 #[test]
@@ -2083,7 +2126,11 @@ fn an_expired_entry_never_held_is_passed_over_for_histories_and_results_alike() 
     let store = Store::new(results, Memory::default());
     let held = history::held(&store, &Unit::new("owner/repo")).unwrap();
     assert!(held.budgets.is_empty(), "the expired run is not downloaded");
-    assert_eq!(store.spent().requests(), 2, "the two listings, no download");
+    assert_eq!(
+        store.spent().requests(),
+        3,
+        "the three listings, no download"
+    );
 }
 
 #[test]
@@ -2108,8 +2155,8 @@ fn a_compact_history_held_before_its_entry_expired_is_still_read_and_never_downl
     let refreshed = history::refresh(&store, std::slice::from_ref(&unit)).unwrap();
     assert_eq!(
         refreshed[0].cost.requests(),
-        2,
-        "the two listings, no download"
+        3,
+        "the three listings, no download"
     );
     assert_eq!(history::held(&store, &unit).unwrap(), before);
 }
@@ -2219,8 +2266,8 @@ fn a_compact_history_saved_before_the_newest_one_s_oldest_run_is_never_downloade
     assert_eq!(held.rejected, []);
     assert_eq!(
         store.spent().requests(),
-        3,
-        "the two listings and one download"
+        4,
+        "the three listings and one download"
     );
 }
 

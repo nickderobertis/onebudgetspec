@@ -140,6 +140,7 @@ mod pack;
 pub mod provider;
 pub mod query;
 mod regressions;
+pub mod rolling;
 mod rows;
 pub(crate) mod setup;
 mod steps;
@@ -150,8 +151,8 @@ pub use change::{ChangeQuery, ChangeState, HistoryChange, RemovedBudget, change}
 pub(crate) use change::{Judgement, judge_change};
 pub(crate) use checkpoint::Unavailable;
 pub use checkpoint::{
-    Folded, HistoryUpdate, ListingIncomplete, PastFoldLimit, UPDATE_FILE, UPDATE_SCHEMA_VERSION,
-    Update, fold, updates_after,
+    FILLED_SCHEMA_VERSION, Folded, HistoryUpdate, ListingIncomplete, PastFoldLimit, UPDATE_FILE,
+    UPDATE_SCHEMA_VERSION, Update, fold, updates_after,
 };
 pub use derived::{Held, HeldBudget, Measurement, NewestRun};
 #[cfg(any(test, feature = "testing"))]
@@ -173,13 +174,15 @@ pub use query::{
     BudgetQuery, ChangeRowsQuery, Cursor, ExportChange, ExportQuery, Filter, ListQuery, PAGE_ROWS,
     QueryError, Reader, ShiftsQuery, Sort, TreeQuery, budget, export, list, shifts, tree,
 };
+pub use rolling::{ROLLING_ARTIFACT, fold_rolled};
 pub use setup::{
     CacheChoice, CheckpointSetup, DEFAULT_BASE_REF, DEFAULT_CHECKPOINT_EVERY, DEFAULT_FOLD_LIMIT,
     DEFAULT_HISTORY_ARTIFACT, DEFAULT_RESULTS_ARTIFACT, HistorySetup, Measurements, Unit,
 };
 pub use store::{
-    HistoryError, KEY_LAYOUT, RENEW_EVERY, ROLLING_FILE, RUN_FILE, Refreshed, Store, change_result,
-    held, held_branch_head, held_change_result, refresh, refreshed_at,
+    HistoryError, KEY_LAYOUT, Push, PushListings, RENEW_EVERY, ROLLING_FILE, RUN_FILE, Refreshed,
+    RolledPush, Store, change_result, held, held_branch_head, held_change_result, read_run,
+    refresh, refreshed_at, roll, roll_listed,
 };
 
 pub use regressions::{

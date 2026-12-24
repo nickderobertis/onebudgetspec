@@ -43,7 +43,7 @@ const bundle = await schema(); // the JSON Schema bundle
 
 The history calls ask the saved history the `provider` and `cache` settings read, as
 `onebudgetspec history` does. Each also takes `cwd` and `refresh` (look for newer results
-first; not `historyRefresh`, which only looks); `since` and `until` are a `Date`, an RFC 3339
+first; not `historyRefresh` or `historyRoll`); `since` and `until` are a `Date`, an RFC 3339
 date-time with an offset, or a date such as `2026-12-01`:
 
 - `historyList({units, path, labels, search, states, sort, limit, cursor, since, until})` →
@@ -56,6 +56,9 @@ date-time with an offset, or a date such as `2026-12-01`:
 - `historyChange(reference, {unit, head, commit, search, states, sort, limit, cursor})` →
   `Promise<HistoryChange>`
 - `historyRefresh({units})` → `Promise<string>`: the text it printed, a line per repository
+- `historyRoll({unit, run, out, filled})` → `Promise<HistoryUpdate>`: writes a base push's
+  rolling entry into `out` from its saved `run`, for its CI job to save as the artifact
+  `budget-history-rolling`; `cwd` is the push's checkout
 - `historyExport({out, units, changes})` → `Promise<HistoryIndex>`: writes the static files
   under `out`, each of `changes` a `[unit, reference]` or `[unit, reference, head]` held as
   `historyChange` answers it (with no head, the newest result of the branch `reference`

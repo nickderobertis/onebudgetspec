@@ -205,6 +205,7 @@ onebudgetspec check --subjects FILE|- [--id ID]... [--label LABEL]... [--exclude
 onebudgetspec report --input FILE [--reporter PROGRAM --destination D --key K]
 onebudgetspec record [PATH]... [--recursive] --figures FILE|- [--save-results FILE] [--record]
 onebudgetspec history refresh [--unit REPOSITORY]...
+onebudgetspec history roll --unit REPOSITORY --run FILE [--filled FILE]... --out DIR
 onebudgetspec history list [--unit REPOSITORY]... [--path PATH] [--label LABEL]... [--search TEXT] [--state STATE]... [--sort change|name] [--limit N] [--cursor C] [--since DATE] [--until DATE] [--refresh]
 onebudgetspec history tree --unit REPOSITORY [--path PATH] [--label LABEL]... [--search TEXT] [--since DATE] [--until DATE] [--refresh]
 onebudgetspec history budget --unit REPOSITORY ID [--file FILE] [--since DATE] [--until DATE] [--refresh]
@@ -224,8 +225,8 @@ With no PATH, `./budgets.yaml` is read. `--recursive` searches a directory for f
 `budgets.yaml`, honouring `.gitignore`. Every verb but `history refresh` takes
 `--output text|json` (`--json` for short); `history refresh` prints text only and refuses
 `--json` and `--output json` with exit 2. `schema` prints the JSON Schema bundle for the budgets file, the reports, the
-subjects document and its answer, the figures document, `config show`'s answer and the
-history's answers (`history-list`, `history-tree`, `history-budget`, `history-shifts`,
+subjects document and its answer, the figures document, `config show`'s answer, the update a base push
+saves (`history-update`, which `history roll --json` prints) and the history's answers (`history-list`, `history-tree`, `history-budget`, `history-shifts`,
 `history-change`, `history-index` and `history-unavailable`, which `history budget --json`
 prints, exiting 2, for a repository whose history is unavailable).
 
@@ -404,7 +405,7 @@ standing comment adds a collapsed *Flags on earlier heads* section after Details
 | 0 | every selected budget is within |
 | 1 | at least one is over, and none errored |
 | 2 | the invocation or a file is invalid; nothing was run (the reason is on stderr) |
-| 3 | at least one measurement errored (its reason is that result's `error`, in the report), or the report could not be written, the `--save-results` file could not be saved or the `--record` run could not be recorded, or `history refresh` or a `history` question could not fetch (that reason is on stderr) |
+| 3 | at least one measurement errored (its reason is that result's `error`, in the report), or the report could not be written, the `--save-results` file could not be saved or the `--record` run could not be recorded, `history roll` could not list, fetch or write, or `history refresh` or a `history` question could not fetch (that reason is on stderr) |
 | 4 | `--when-load-below` waited as long as `--wait-at-most` allows and the load never fell; nothing was measured or recorded (the load is on stderr) |
 
 The npm launcher adds three of its own, each with the reason on stderr: `64` on a platform
@@ -454,8 +455,8 @@ analysis.confidence = 0.997 (default)
 analysis.min_measurements = 8 (flag: analysis.min_measurements)
 analysis.min_measurements_after = 3 (default)
 analysis.noise_floor_percent = 1 (default)
-checkpoints.every = 10 (default)
-checkpoints.fold_limit = 20 (default)
+checkpoints.every = 20 (default)
+checkpoints.fold_limit = 40 (default)
 repositories = [] (default)
 provider = ["onebudgetspec-provider"] (default)
 cache = {"from":"host"} (default)
@@ -479,8 +480,8 @@ what set them.
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `every` | 10 | how many base pushes apart a checkpoint is written; at least 1; the action reads it |
-| `fold_limit` | 20 | the most base pushes after the newest checkpoint a reader folds; at least 1 and never below `every` |
+| `every` | 20 | how many base commits apart a checkpoint is written; at least 1; `history roll` reads it |
+| `fold_limit` | 40 | the most base pushes after the newest checkpoint a reader folds; at least 1 and never below `every` |
 
 ## History
 
@@ -489,9 +490,10 @@ a consistent system, such as a pinned CI runner: every measurement has its own n
 steady machine keeps it small, so a real change stands out from it sooner. There are two
 places to keep them.
 
-- **CI**, the default: each base commit's run saves a compact history of up to 200 commits
-  (`budget-history.json`) as one artifact, and every run saves its own results
-  (`budget-run.json`, beside the 20-commit `rolling-history.json`) as another.
+- **CI**, the default: every run saves its own results (`budget-run.json`, beside the
+  20-commit `rolling-history.json`) as one artifact, and each base push's saves what the
+  branch's history has gained since its last checkpoint as another,
+  `budget-history-rolling` (see [Checkpoints](#checkpoints)).
 - **A folder on one quiet host**, for somebody with no CI: `check --record` (or
   `record --record`) appends each finished run to the folder, and `--when-load-below N`
   measures only once the host's 1-minute load is under `N`.
@@ -521,11 +523,21 @@ held. What it asks of a host, for each repository, however many programs ask at 
 | Moment | Charged requests |
 | --- | --- |
 | Any query on a filled cache | 0 |
-| A look when nothing is new | 0: the two listings, each answered as unchanged |
-| A look after one new base push that wrote no checkpoint | 3: the results listing, one commit listing and the download of that push's results |
-| A look after base pushes the last of which wrote a checkpoint | 3: the two listings and the checkpoint's one download; no push it covers is downloaded |
-| The first load | 3: the two listings and the checkpoint's download, which holds up to 200 commits and their details; with base pushes after the checkpoint, one commit listing and one download each, at most `checkpoints.fold_limit` of them |
-| The first load of a repository saving only results | 4: the empty history listing, the results listing, the newest file, one commit listing |
+| A look when nothing is new | 0: one listing, answered as unchanged |
+| A look after new base pushes, however many and whether or not one wrote a checkpoint | 2: the listing of the newest 100 rolling entries and the newest one's download; one more download where a push between them wrote the checkpoint |
+| The first load | 3: that listing, the newest rolling entry and the checkpoint it names, which holds up to 200 commits and their details; 2 where the entry holds the checkpoint itself |
+| A change asked about, held already or not | 2 more at most: the results listing and its result's download |
+
+A repository whose base pushes save no rolling entry is read whole instead, at one more
+listing, the empty rolling one, than its other artifacts cost:
+
+| Moment | Charged requests |
+| --- | --- |
+| A look when nothing is new | 0: the three listings, each answered as unchanged |
+| The same, after one new base push that wrote no checkpoint | 3: the results listing, one commit listing and the download of that push's results |
+| The same, after base pushes the last of which wrote a checkpoint | 3: those two listings and the checkpoint's one download; no push it covers is downloaded |
+| The first load | 4: the three listings and the checkpoint's download; with base pushes after the checkpoint, one commit listing and one download each, at most `checkpoints.fold_limit` of them |
+| The first load of a repository saving only results | 5: the empty rolling and history listings, the results listing, the newest file, one commit listing |
 
 A change asked about before it has a result is remembered, and every refresh of its
 repository looks for it again, so a result saved long after is found; "no result" is never
@@ -533,12 +545,45 @@ kept as an answer. Nothing looks on a timer.
 
 ### Checkpoints
 
-A repository need not save the compact history on every base push. It saves it now and then,
-every `checkpoints.every` base pushes, as a *checkpoint*; every other base push saves only its
-own results (`budget-run.json`), and beside them, when it measured base commits the history it
-read was missing, `history-update.json` (the `history-update` root, its `filled` runs oldest
-first). A reader holds the newest checkpoint and folds onto it, oldest first, each base push
-saved after it (`history::updates_after` chooses them, `history::fold` folds them), so it holds
+A base branch's history is a *checkpoint*, the compact history of up to 200 commits
+(`budget-history.json`), and what each base push after it added. Every base push saves one
+entry of the artifact `budget-history-rolling`, holding its own run (`budget-run.json`) and
+`history-update.json` (the `history-update` root, `schema_version` 2): which checkpoint it
+rolls forward from, then every base commit after it through the push's own, oldest first, each
+with its details and its saved run or none. So a reader needs the newest entry and its
+checkpoint alone, whatever was pushed since it last looked.
+
+`history roll` writes that entry. Run it in the push's checkout once its results are saved,
+then save the directory it writes as the entry:
+
+```sh
+onebudgetspec history roll --unit github.com/owner/name --run budget-run.json --out rolling
+```
+
+It takes the entry the push before saved, adds this push, and takes in every base push that
+entry misses: one saved by a push racing it, or one whose results were saved and whose rolling
+entry was not. `--filled FILE` adds a run the push measured for a base commit that had none.
+Once `checkpoints.every` base commits follow the checkpoint, the entry holds a new checkpoint
+instead, and the ones after it name that; where the one before cannot be downloaded, or cannot
+take this push's run, the entry is written without one, saying so on stderr. With a repository's first entry it starts from the
+history already saved. It downloads the entry before it, the checkpoint where it writes the
+next one, and each entry it takes in. Its `provider` lists the checkout's commits, which must
+go back to the checkpoint's, or for a first entry to the branch's start: a shallower checkout
+is refused with 3. Rust's `history::roll` is the same over a `Push`, and
+`history::roll_listed` over listings a program already has.
+
+A base commit whose job saved nothing, or whose rolling entry failed to upload, is not seen
+until a later base push saves one: that one records the commit as a gap, or holds the run its
+results entry saved.
+
+A reader looks at the newest 100 rolling entries. Where the newest one does not account for
+every other there, names a checkpoint no longer found, or is an earlier release's, the reader
+takes nothing from it alone and reads the repository whole: every compact history and results
+entry listed. That is also how a repository with no rolling entry is read, one whose base
+pushes save only their results, with `history-update.json` of `schema_version` 1 beside them
+where they filled in other commits' runs (its `filled`, oldest first). Such a reader holds
+the newest checkpoint and folds onto it, oldest first, each base push saved after it
+(`history::updates_after` chooses them, `history::fold` folds them). Either way it holds
 exactly the compact file the newest of those pushes would have saved writing one per push. A
 compact file an earlier release saved on every push is a checkpoint like any other, and a
 repository with no compact file and a 20-commit file is read from that file as before; one
@@ -546,7 +591,7 @@ with neither folds every base push listed.
 
 A reader folds at most `checkpoints.fold_limit` pushes. With more after the newest
 checkpoint, or while the host's listing of base pushes stops short of them, it downloads none
-of them, and the repository's history is unavailable rather than partial: every history
+of them but a newest rolling entry that says how many there are, and the repository's history is unavailable rather than partial: every history
 document holds no rows of it and carries `past_fold_limit` (`{after_checkpoint, fold_limit,
 checkpoint}`) or `listing_incomplete` (`{checkpoint}`), the checkpoint as its newest commit's
 `{sha, committed_at}` or `null`; text says so in one line, and `history budget` refuses with 2,
@@ -558,9 +603,10 @@ gap in the history, never a reason it is unavailable.
 
 - **A budgets file**, as in [The budgets file](#the-budgets-file).
 - **One CI job** that checks it and saves the standard artifacts on pull requests and on
-  pushes to the base branch: on the base, the compact history (`budget-history.json`,
-  artifact `budget-history`); on every run, its own results (`budget-run.json` beside
-  `rolling-history.json`, artifact `budget-results`). The GitHub action's example workflow
+  pushes to the base branch: on the base, the directory `history roll` writes (artifact
+  `budget-history-rolling`; a compact history, `budget-history.json`, that an earlier release
+  saved as artifact `budget-history` is still read); on every run, its own results
+  (`budget-run.json` beside `rolling-history.json`, artifact `budget-results`). The GitHub action's example workflow
   is such a job; any CI that saves those artifacts under those names, or under the names
   `measurements` states, serves.
 
@@ -572,8 +618,8 @@ measurements: {from: folder, path: /srv/budget-results}}]`, and that host runs
 
 ### Asking the history
 
-Every question but `refresh` answers from the cache every program of the host shares and
-asks nothing remote, except that a repository the cache never held is fetched once first.
+Every question but `refresh` and `roll` answers from the cache every program of the host
+shares and asks nothing remote, except that a repository the cache never held is fetched once first.
 `--refresh` looks for newer results before answering. `list`, `tree`, `budget` and
 `shifts` answer over a window, the last 7 days unless `--since` and `--until` (`2026-12-01`
 or `2026-12-01T09:00:00Z`) say otherwise; the window limits what is shown and counted,
@@ -590,6 +636,7 @@ it could not fetch.
 | `history change --unit R REF` | one change's result judged against its base, and followed after it lands |
 | `history export --out DIR` | every answer above as static files |
 | `history refresh` | nothing: it looks for newer results and stores them |
+| `history roll --unit R --run FILE --out DIR` | nothing: it writes a base push's rolling entry (see [Checkpoints](#checkpoints)) |
 
 A row's state is the first of `worse`, `fixed`, `accepted`, `better`, `normal`,
 `learning` and `unmeasured` that holds. Rows are ranked by their change in standard
@@ -657,10 +704,10 @@ stretch's baseline, as a row whose latest it is does, and `result_link`, its res
 link, apart from `link`, which falls back to its budget's.
 
 The SDKs ask the same questions: Python's `history_list`, `history_tree`,
-`history_budget`, `history_shifts`, `history_change`, `history_export` and
-`history_refresh`, TypeScript's `historyList`, `historyTree`, `historyBudget`,
-`historyShifts`, `historyChange`, `historyExport` and `historyRefresh`, and in Rust `onebudgetspec_core::history::{list, tree, budget, shifts,
-export}`, `history::query::change` and `history::refresh`.
+`history_budget`, `history_shifts`, `history_change`, `history_export`,
+`history_refresh` and `history_roll`, TypeScript's `historyList`, `historyTree`, `historyBudget`,
+`historyShifts`, `historyChange`, `historyExport`, `historyRefresh` and `historyRoll`, and in Rust `onebudgetspec_core::history::{list, tree, budget, shifts,
+export}`, `history::query::change`, `history::refresh` and `history::roll`.
 
 ### Whose settings
 
@@ -863,7 +910,7 @@ from it.
 | --- | --- | --- | --- |
 | Package | `onebudgetspec-core` (crates.io) | `onebudgetspec-sdk` (PyPI), imported as `onebudgetspec_sdk` | `@onebudgetspec/sdk` (npm) |
 | Install | `cargo add onebudgetspec-core` | `pip install onebudgetspec-sdk`, which installs `onebudgetspec-cli` at the same version | `npm install @onebudgetspec/sdk`, which installs its optional dependency `@onebudgetspec/cli` at the same version |
-| Calls | `load(paths, recursive)`, then `.select(&Selection)` and `.check()` or `.list_report()`, or `.all().list_report()` to validate; `Subjects::from_json(bytes)`, then `check_subjects(&subjects, &Selection, recursive) -> SubjectsReport`; `.check_with(CommandOutput)` and `check_subjects_with(..., CommandOutput)` to capture commands' output as the CLI does, returning the tails kept beside the report (`.check()` and `check_subjects` stream it); `.check_measured(CommandOutput)` and `.list_measured()`, which keep what results and budgets carry beyond today's types (`onebudgetspec_core::measured`: `MeasuredReport`, `MeasuredList`, `MeasuredRun`), and `.record_measured(&[Figure])`; `config::resolve(&Sources)`; `compare`, `render_text` and `render_markdown` over saved comparisons, flagging one SD from the last 20 commits as 0.3.0 did, and `measured::compare`, `measured::render_markdown` and `measured::render_text`, which flag by the history's expected range as the command line does, over a `MeasuredInput` saved by `MeasuredInput::from_history`; `history::change`, one change's `history-change` document; `history::{list, tree, budget, shifts, export}`, `history::query::change` and `history::refresh` (see [Asking the history](#asking-the-history)); `schema_bundle()`; `report(value, detail)` and `Report` | `check(paths=None, ids=None, labels=None, exclude_labels=None, recursive=False, cwd=None) -> CheckReport`, `check_subjects(subjects, ids=None, labels=None, exclude_labels=None, recursive=False, over_only=False, cwd=None) -> SubjectsReport`, `validate(paths=None, recursive=False, cwd=None) -> ListReport`, `list_budgets(...)` with `check`'s arguments `-> ListReport`, `record(figures, paths=None, recursive=False, cwd=None, *, save_results=None) -> CheckReport`, `config_show(cwd=None, *, unit=None) -> ConfigShow`, `history_list`, `history_tree`, `history_budget`, `history_shifts`, `history_change`, `history_export` and `history_refresh` (see [Asking the history](#asking-the-history)), `schema() -> dict`, each also taking `config=` and `set=` (a mapping of dotted paths to values), and `check` `save_results=`; `report(value, detail=None, *, samples=None, measured_at=None, link=None) -> bool`, which runs no binary | `check({paths, ids, labels, excludeLabels, recursive, cwd})`, `checkSubjects({subjects, ids, labels, excludeLabels, recursive, overOnly, cwd})`, `validate({paths, recursive, cwd})`, `listBudgets({paths, ids, labels, excludeLabels, recursive, cwd})`, `record({figures, paths, recursive, cwd, saveResults})`, `configShow({cwd, unit})`, `historyList`, `historyTree`, `historyBudget`, `historyShifts`, `historyChange`, `historyExport` and `historyRefresh`, `schema()`, each a promise of the generated type and each also taking `config` and `set`, and `check` `saveResults`; `report(value, detail, {samples, measuredAt, link})`, synchronous, which runs no binary |
+| Calls | `load(paths, recursive)`, then `.select(&Selection)` and `.check()` or `.list_report()`, or `.all().list_report()` to validate; `Subjects::from_json(bytes)`, then `check_subjects(&subjects, &Selection, recursive) -> SubjectsReport`; `.check_with(CommandOutput)` and `check_subjects_with(..., CommandOutput)` to capture commands' output as the CLI does, returning the tails kept beside the report (`.check()` and `check_subjects` stream it); `.check_measured(CommandOutput)` and `.list_measured()`, which keep what results and budgets carry beyond today's types (`onebudgetspec_core::measured`: `MeasuredReport`, `MeasuredList`, `MeasuredRun`), and `.record_measured(&[Figure])`; `config::resolve(&Sources)`; `compare`, `render_text` and `render_markdown` over saved comparisons, flagging one SD from the last 20 commits as 0.3.0 did, and `measured::compare`, `measured::render_markdown` and `measured::render_text`, which flag by the history's expected range as the command line does, over a `MeasuredInput` saved by `MeasuredInput::from_history`; `history::change`, one change's `history-change` document; `history::{list, tree, budget, shifts, export}`, `history::query::change`, `history::refresh` and `history::roll` (see [Asking the history](#asking-the-history)); `schema_bundle()`; `report(value, detail)` and `Report` | `check(paths=None, ids=None, labels=None, exclude_labels=None, recursive=False, cwd=None) -> CheckReport`, `check_subjects(subjects, ids=None, labels=None, exclude_labels=None, recursive=False, over_only=False, cwd=None) -> SubjectsReport`, `validate(paths=None, recursive=False, cwd=None) -> ListReport`, `list_budgets(...)` with `check`'s arguments `-> ListReport`, `record(figures, paths=None, recursive=False, cwd=None, *, save_results=None) -> CheckReport`, `config_show(cwd=None, *, unit=None) -> ConfigShow`, `history_list`, `history_tree`, `history_budget`, `history_shifts`, `history_change`, `history_export`, `history_refresh` and `history_roll` (see [Asking the history](#asking-the-history)), `schema() -> dict`, each also taking `config=` and `set=` (a mapping of dotted paths to values), and `check` `save_results=`; `report(value, detail=None, *, samples=None, measured_at=None, link=None) -> bool`, which runs no binary | `check({paths, ids, labels, excludeLabels, recursive, cwd})`, `checkSubjects({subjects, ids, labels, excludeLabels, recursive, overOnly, cwd})`, `validate({paths, recursive, cwd})`, `listBudgets({paths, ids, labels, excludeLabels, recursive, cwd})`, `record({figures, paths, recursive, cwd, saveResults})`, `configShow({cwd, unit})`, `historyList`, `historyTree`, `historyBudget`, `historyShifts`, `historyChange`, `historyExport`, `historyRefresh` and `historyRoll`, `schema()`, each a promise of the generated type and each also taking `config` and `set`, and `check` `saveResults`; `report(value, detail, {samples, measuredAt, link})`, synchronous, which runs no binary |
 | Binary | none: it measures in process | the `binary=` argument, then `ONEBUDGETSPEC_BIN`, then the `onebudgetspec` the `onebudgetspec-cli` wheel installed (`Scripts\onebudgetspec.exe` on Windows), then `onebudgetspec` on `PATH` (`onebudgetspec.exe` on Windows) | the `binary` option, then `ONEBUDGETSPEC_BIN`, then the launcher of the resolved `@onebudgetspec/cli` package |
 | Tests and journeys it owes | `crates/onebudgetspec-core/tests/api.rs`, `crates/onebudgetspec-core/tests/schema.rs`, `crates/onebudgetspec-core/tests/subjects.rs` (`check_subjects`), `crates/onebudgetspec-core/tests/render_text.rs` (`render_text`), `crates/onebudgetspec-core/tests/measured.rs`, `crates/onebudgetspec-core/tests/config.rs`, `crates/onebudgetspec-core/tests/history_change.rs` (`history::change`) and `crates/onebudgetspec-core/tests/measured_comparison.rs` (`measured::compare`), and every CLI journey and conformance case, which drive it through the binary; `crates/onebudgetspec-e2e/tests/journeys/rust_report.rs` (`report`), `sample_reporting.rs` (`Report`), `record.rs` (`record_measured`), `configuration.rs` (`config::resolve`), `comparison.rs` (`measured::compare`, `MeasuredInput::from_history` and `history::change`) and `compatibility.rs` (a 0.3.0 program built against this tree) | `sdks/python/tests/test_conformance.py` (every conformance case through `check`, `list_budgets` and `validate`), `sdks/python/tests/test_binary.py` (resolution order and refusals), `sdks/python/tests/test_generate.py` (the model generator), `sdks/python/tests/test_report.py` (`report`), `sdks/python/tests/test_subjects.py` (`check_subjects`), `sdks/python/tests/test_record.py` (`record`), `sdks/python/tests/test_config.py` (`config_show`), `sdks/python/tests/test_comparison.py` (`compare` and `render_markdown` over saved comparisons), and the packaging journey `crates/onebudgetspec-packaging-e2e/tests/packaging/sdk_python.rs` | `sdks/typescript/tests/conformance.test.ts`, `sdks/typescript/tests/binary.test.ts`, `sdks/typescript/tests/errors.test.ts`, `sdks/typescript/tests/generator.test.ts`, `sdks/typescript/tests/report.test.ts`, `sdks/typescript/tests/subjects.test.ts`, `sdks/typescript/tests/record.test.ts`, `sdks/typescript/tests/config.test.ts` and `sdks/typescript/tests/comparison.test.ts` (the same concerns), and the packaging journey `crates/onebudgetspec-packaging-e2e/tests/packaging/sdk_typescript.rs` |
 

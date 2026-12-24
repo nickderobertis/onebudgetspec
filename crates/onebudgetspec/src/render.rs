@@ -479,6 +479,27 @@ pub fn refreshed_line(unit: &onebudgetspec_core::history::Refreshed) -> String {
     line
 }
 
+/// What a base push's rolling entry holds, in one line.
+pub fn rolled_line(unit: &str, rolled: &onebudgetspec_core::history::RolledPush) -> String {
+    let head = rolled
+        .update
+        .head_sha
+        .get(..12)
+        .unwrap_or(&rolled.update.head_sha);
+    if rolled.checkpoint.is_some() {
+        return format!("{unit}: a new checkpoint at {head}\n");
+    }
+    let commits = rolled
+        .update
+        .rolled
+        .as_ref()
+        .map_or(0, |rolled| rolled.commits.len());
+    format!(
+        "{unit}: {commits} base commit(s) since the newest checkpoint, through {head}, {} with saved results\n",
+        rolled.update.pushes()
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
