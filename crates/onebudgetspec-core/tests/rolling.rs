@@ -850,6 +850,52 @@ fn a_checkpoint_a_force_push_abandoned_is_never_built_on() {
     }
 }
 
+/// The same where the checkpoints are an earlier release's compact histories: the first rolling
+/// entry after the force push builds on the compact history still on the branch, or on the
+/// results saved where there is none, though the host still lists the abandoned one.
+#[test]
+fn a_compact_history_a_force_push_abandoned_is_never_built_on() {
+    for kept_checkpoint in [true, false] {
+        let what = format!("a compact history still on the branch: {kept_checkpoint}");
+        let mut branch = Branch::new(12, 4, 8);
+        for at in 0..9 {
+            branch.commit(at);
+            branch.save_run(&format!("r{at:04}"), &branch.run(at), Vec::new());
+        }
+        if kept_checkpoint {
+            save_earlier_checkpoint(&branch, 3);
+        }
+        save_earlier_checkpoint(&branch, 7);
+        if kept_checkpoint {
+            // Only the kept compact history still holds these runs.
+            for at in 0..4 {
+                for ci in [&branch.rolling, &branch.whole] {
+                    ci.remove(RESULTS, &format!("r{at:04}"));
+                }
+            }
+        }
+        // The other host never saw the abandoned pushes; the one rolled on still lists them.
+        branch.whole.remove(HISTORY, "h0007");
+        for at in 7..9 {
+            branch.whole.remove(RESULTS, &format!("r{at:04}"));
+        }
+        branch.commits.truncate(7);
+
+        // `publish` holds the checkpoint to the one the other host's pushes fold to.
+        let first = branch.push(9);
+        let checkpoint = first.checkpoint.expect("the first rolling entry's");
+        let held = checkpoint.earlier().into_iter().chain(checkpoint.commits());
+        assert!(held.eq(branch.commits.iter().cloned()), "{what}");
+        let measured = checkpoint.runs().into_iter().map(|run| run.run.head_sha);
+        let shas = branch.commits.iter().map(|commit| commit.sha.clone());
+        assert!(measured.eq(shas), "{what}");
+        assert_eq!(branch.assert_read(&what), [LOOK, "entry b0009"], "{what}");
+        branch.push(10);
+        let next = [LOOK, "entry b0010", "entry b0009"];
+        assert_eq!(branch.assert_read(&what), next, "{what}");
+    }
+}
+
 #[test]
 fn a_base_commit_whose_job_saved_nothing_is_a_gap_once_the_next_push_records_it() {
     let mut branch = Branch::new(12, 10, 20);
