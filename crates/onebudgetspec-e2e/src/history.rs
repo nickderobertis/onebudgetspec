@@ -170,6 +170,11 @@ impl Host {
         self.write("commits.json", &Value::Array(listed));
     }
 
+    /// List only the newest `count` commits, as a shallow checkout holds them.
+    pub fn shallow(&self, count: usize) {
+        self.write("shallow.json", &json!(count));
+    }
+
     /// The checkout `workspace` describes.
     pub fn set_workspace(&self, repository: &str, head_sha: &str, head_ref: &str, clean: bool) {
         self.write(

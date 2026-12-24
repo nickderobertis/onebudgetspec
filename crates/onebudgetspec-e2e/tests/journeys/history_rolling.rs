@@ -6,7 +6,8 @@
 //! each document the one the same pushes give saved as results and compact histories. The
 //! writer prints what it wrote, removes an earlier push's files from its directory, reads
 //! `checkpoints.every` from the settings, takes a filled run in, and refuses a file that is
-//! no run with 2 and a host that fails with 3, writing nothing.
+//! no run with 2 and a host that fails, a checkout too shallow to hold the checkpoint and a
+//! directory it cannot make with 3, writing nothing.
 
 use std::fs;
 use std::path::Path;
@@ -297,4 +298,55 @@ fn history_roll_says_what_it_wrote_and_writes_nothing_where_it_cannot() {
         refused.stderr
     );
     assert_eq!(json!(written(&failing)), json!([]));
+}
+
+#[test]
+fn history_roll_refuses_a_checkout_too_shallow_and_a_directory_it_cannot_make() {
+    let (host, earlier) = (Host::new(), Host::new());
+    let history = generated(127, EVERY + 2);
+    for at in 0..=EVERY {
+        push(&host, &earlier, &history, at, &[]);
+    }
+    let at = EVERY + 1;
+    branch_through(&host, &history, at);
+    let update = |shallow: Option<usize>| {
+        if let Some(count) = shallow {
+            host.shallow(count);
+        }
+        let checkout = Setup::new(&host, CacheKind::Host, "");
+        let rolled = roll(&checkout, &history, at, &[], &[]);
+        let update = fs::read(checkout.path().join("rolling").join(UPDATE_FILE));
+        (rolled, update.ok())
+    };
+    let (rolled, whole) = update(None);
+    rolled.expect_status(0);
+    assert!(whole.is_some());
+    // The checkpoint's commit is the third newest: with it, what a whole checkout writes.
+    let (rolled, written) = update(Some(3));
+    rolled.expect_status(0);
+    assert_eq!(written, whole);
+    let (refused, written) = update(Some(2));
+    refused.expect_status(3);
+    assert!(
+        refused
+            .stderr
+            .contains("lists only the newest 2 commits of main"),
+        "{}",
+        refused.stderr
+    );
+    assert_eq!(written, None);
+
+    // A file is where the directory would be: it is named, and left as it is.
+    host.shallow(3);
+    let checkout = Setup::new(&host, CacheKind::Host, "");
+    let out = checkout.path().join("rolling");
+    fs::write(&out, "mine").expect("written");
+    let refused = roll(&checkout, &history, at, &[], &[]);
+    refused.expect_status(3);
+    assert!(
+        refused.stderr.contains("cannot write rolling"),
+        "{}",
+        refused.stderr
+    );
+    assert_eq!(fs::read(&out).expect("still a file"), b"mine");
 }

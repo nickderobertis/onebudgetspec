@@ -33,17 +33,21 @@ pub struct Push {
     /// The base branch's commits as its own checkout lists them, oldest first; any after its
     /// own commit are left out.
     pub commits: Vec<Commit>,
+    /// Whether `commits` go back to the branch's start. Where they do not, as in a shallow
+    /// checkout, the push is rolled forward only from a checkpoint they hold.
+    pub complete: bool,
 }
 
 impl Push {
     /// The push that saved `run`, in a checkout whose base branch holds `commits`, oldest
-    /// first.
+    /// first, from the branch's start.
     #[must_use]
     pub fn new(run: MeasuredRun, commits: Vec<Commit>) -> Self {
         Self {
             run,
             filled: Vec::new(),
             commits,
+            complete: true,
         }
     }
 
@@ -63,7 +67,10 @@ impl Push {
             .map(|listed| listed.commit)
             .collect();
         commits.reverse();
-        Ok(Self::new(run, commits))
+        Ok(Self {
+            complete: listing.complete,
+            ..Self::new(run, commits)
+        })
     }
 
     /// This push, having filled in `filled`, oldest first.
@@ -183,7 +190,8 @@ impl RolledPush {
 /// # Errors
 /// When `unit` names nothing or keeps its measurements in a folder; `push`'s run is not a
 /// valid run of a commit its checkout lists; the provider or the cache fails; or the history
-/// has to be read whole and its listings are incomplete, so that no checkpoint would be exact.
+/// has to be read whole and its listings, or `push`'s commits, are incomplete, so that no
+/// checkpoint would be exact.
 pub fn roll(
     store: &Store,
     unit: &Unit,
@@ -250,6 +258,7 @@ struct Listed {
 /// The push before: its entry's key and its update.
 struct Before {
     key: String,
+    created_at: DateTime<Utc>,
     head_sha: String,
     filled: Vec<MeasuredRun>,
     rolled: Rolled,
@@ -261,8 +270,8 @@ struct Seen {
     /// The base pushes since the checkpoint, by commit.
     pushes: HashMap<String, BasePush>,
     accounted: Vec<String>,
-    /// How many entries taken in are of each commit.
-    taken: HashMap<String, usize>,
+    /// How many entries taken in are of each commit, and when the newest was saved.
+    taken: HashMap<String, (usize, DateTime<Utc>)>,
     /// The oldest entry of a push later than this one, which its own update cannot take in.
     later: Option<String>,
 }
@@ -379,6 +388,7 @@ impl<'a> Roller<'a> {
 
     /// The newest of `entries` whose commit is this push's or one before it, when its update
     /// can be rolled forward: it reads, and its checkpoint is of a commit still on the branch.
+    /// One with no checkpoint starts at the branch's start, which the push must then list.
     fn before(&self, entries: &[ListedEntry]) -> Result<Option<Before>, HistoryError> {
         let Some(entry) = self
             .on_base(entries)
@@ -393,9 +403,12 @@ impl<'a> Roller<'a> {
             let on_branch = rolled
                 .checkpoint
                 .as_ref()
-                .is_none_or(|checkpoint| self.place.contains_key(checkpoint.sha()));
+                .map_or(self.push.complete, |checkpoint| {
+                    self.place.contains_key(checkpoint.sha())
+                });
             on_branch.then(|| Before {
                 key: entry.key.clone(),
+                created_at: entry.created_at,
                 head_sha: update.head_sha,
                 filled: update.filled,
                 rolled,
@@ -489,7 +502,8 @@ impl<'a> Roller<'a> {
             seen.pushes.insert(commit.sha.clone(), push);
         }
         seen.accounted.push(before.key.clone());
-        seen.taken.insert(before.head_sha.clone(), 1);
+        seen.taken
+            .insert(before.head_sha.clone(), (1, before.created_at));
         if !self.take_rolling(&mut seen, start, &listed.rolling)? {
             return self.afresh(&listed.rolling);
         }
@@ -573,8 +587,8 @@ impl<'a> Roller<'a> {
 
     /// Take in the rolling entries `seen` does not account for: of a commit after the
     /// checkpoint, its run; of one the checkpoint covers, or no longer on the branch, nothing.
-    /// False where one holds a checkpoint this push's own does not follow, which only a history
-    /// read whole takes in.
+    /// False where one holds a checkpoint other than the one this push follows, a newer one or
+    /// one of a commit no longer on the branch: only a history read whole says which to follow.
     fn take_rolling(
         &self,
         seen: &mut Seen,
@@ -592,10 +606,12 @@ impl<'a> Roller<'a> {
             if !own && self.readable(entry) {
                 let bundle = self.bundle(&entry.key)?;
                 match place {
-                    Some(at) if at >= start => {
+                    Some(at) if at >= start && bundle.file(PACK_FILE).is_none() => {
                         let push = self.push_in(&entry.key, &entry.head_sha, &bundle);
                         seen.take(&entry.head_sha, push);
-                        *seen.taken.entry(entry.head_sha.clone()).or_default() += 1;
+                        let taken = seen.taken.entry(entry.head_sha.clone());
+                        let taken = taken.or_insert((0, entry.created_at));
+                        *taken = (taken.0 + 1, taken.1.max(entry.created_at));
                     }
                     None if self.is_later(entry, rolling)? => {
                         seen.later.get_or_insert_with(|| entry.key.clone());
@@ -620,30 +636,42 @@ impl<'a> Roller<'a> {
         entries: &[ListedEntry],
         unplaced: &mut Vec<UnplacedEntry>,
     ) -> Result<(), HistoryError> {
-        // The newest entry of each commit, and how many there are.
-        let mut newest: Vec<(&str, &str, usize)> = Vec::new();
+        // The newest entry of each commit, when it was saved, and how many there are.
+        let mut newest: Vec<(&str, &str, Option<DateTime<Utc>>, usize)> = Vec::new();
         let listed = self
             .on_base(entries)
             .filter(|entry| self.readable(entry))
-            .map(|entry| (entry.key.as_str(), entry.head_sha.as_str()));
+            .map(|entry| {
+                (
+                    entry.key.as_str(),
+                    entry.head_sha.as_str(),
+                    Some(entry.created_at),
+                )
+            });
         let carried = carried
             .iter()
-            .map(|entry| (entry.entry.as_str(), entry.head_sha.as_str()));
-        for (key, head_sha) in listed.chain(carried) {
-            match newest.iter_mut().find(|(_, head, _)| *head == head_sha) {
-                Some((_, _, count)) => *count += 1,
-                None => newest.push((key, head_sha, 1)),
+            .map(|entry| (entry.entry.as_str(), entry.head_sha.as_str(), None));
+        for (key, head_sha, created_at) in listed.chain(carried) {
+            match newest.iter_mut().find(|(_, head, ..)| *head == head_sha) {
+                Some((.., count)) => *count += 1,
+                None => newest.push((key, head_sha, created_at, 1)),
             }
         }
-        for (key, head_sha, count) in newest {
+        for (key, head_sha, created_at, count) in newest {
             match self.place.get(head_sha) {
                 None => unplaced.push(UnplacedEntry {
                     entry: key.to_owned(),
                     head_sha: head_sha.to_owned(),
                 }),
                 Some(at) if *at >= start && head_sha != self.own().sha => {
-                    // A rolling entry taken in beside each results entry carries its run.
-                    if count > seen.taken.get(head_sha).copied().unwrap_or_default() {
+                    // A push saves its results, then the rolling entry that carries them: the
+                    // ones saved after a commit's last rolling entry, or beyond as many, are in
+                    // none.
+                    let carried = seen
+                        .taken
+                        .get(head_sha)
+                        .is_some_and(|(taken, last)| count <= *taken && created_at <= Some(*last));
+                    if !carried {
                         let bundle = self.reader.update_entry(key)?;
                         let push = self.push_in(key, head_sha, &bundle);
                         seen.take(head_sha, push);
@@ -766,6 +794,13 @@ impl<'a> Roller<'a> {
         let Measurements::Ci { history, .. } = &reader.unit.measurements else {
             return Err(HistoryError::new("no base push rolls a folder forward"));
         };
+        if !self.push.complete {
+            return Err(HistoryError::new(format!(
+                "the push's checkout lists only the newest {} commits of {}, which do not reach a checkpoint to roll forward from: fetch the branch's whole history",
+                self.commits.len(),
+                reader.unit.base_ref
+            )));
+        }
         let started = Utc::now();
         let mut seen = self.not_later(rolling)?;
         // Listed for this push alone: a reader sharing the cache has yet to look for itself.
@@ -955,15 +990,16 @@ impl Seen {
         entries.get(from).map(|entry| entry.key.clone())
     }
 
-    /// Hold `push` as what `head_sha`'s push saved, unless a newer attempt of it is held.
+    /// Hold `push` as what `head_sha`'s push saved, unless one that ended later is held: the
+    /// last saved is the one a history read whole takes.
     fn take(&mut self, head_sha: &str, push: BasePush) {
-        fn attempt(push: &BasePush) -> Option<(u32, Option<DateTime<Utc>>, &str)> {
+        fn saved(push: &BasePush) -> Option<(Option<DateTime<Utc>>, u32, &str)> {
             match push {
                 BasePush::Run { run, .. } => Some((
-                    run.run.attempt,
                     DateTime::parse_from_rfc3339(&run.run.completed_at)
                         .ok()
                         .map(|time| time.with_timezone(&Utc)),
+                    run.run.attempt,
                     &run.run.run_id,
                 )),
                 BasePush::Skipped { .. } => None,
@@ -972,7 +1008,7 @@ impl Seen {
         let newer = self
             .pushes
             .get(head_sha)
-            .is_none_or(|held| attempt(&push) > attempt(held));
+            .is_none_or(|held| saved(&push) > saved(held));
         if newer {
             self.pushes.insert(head_sha.to_owned(), push);
         }

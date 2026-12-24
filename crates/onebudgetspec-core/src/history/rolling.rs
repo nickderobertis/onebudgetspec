@@ -18,7 +18,9 @@ use chrono::{DateTime, Utc};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::checkpoint::{HistoryUpdate, PastFoldLimit, UPDATE_SCHEMA_VERSION, Update, fold_push};
+use super::checkpoint::{
+    FILLED_SCHEMA_VERSION, HistoryUpdate, PastFoldLimit, UPDATE_SCHEMA_VERSION, Update, fold_push,
+};
 use super::pack::{PackError, refused};
 use super::provider::ListedEntry;
 use super::{Commit, Folded, HistoryPack};
@@ -201,8 +203,12 @@ impl HistoryUpdate {
     #[must_use]
     pub fn problem(&self) -> Option<String> {
         let Some(rolled) = &self.rolled else {
-            return (self.schema_version == UPDATE_SCHEMA_VERSION)
-                .then(|| "it is of schema_version 2 and rolls nothing forward".into());
+            return (self.schema_version != FILLED_SCHEMA_VERSION).then(|| {
+                format!(
+                    "it rolls nothing forward under schema_version {}, not {FILLED_SCHEMA_VERSION}",
+                    self.schema_version
+                )
+            });
         };
         if self.schema_version != UPDATE_SCHEMA_VERSION {
             return Some(format!(
@@ -232,8 +238,27 @@ impl HistoryUpdate {
             .last()
             .map(|commit| commit.sha.as_str())
             .or(rolled.checkpoint.as_ref().map(RolledCheckpoint::sha));
-        (last != Some(self.head_sha.as_str()))
-            .then(|| format!("it does not end at its own commit, {}", self.head_sha))
+        if last != Some(self.head_sha.as_str()) {
+            return Some(format!(
+                "it does not end at its own commit, {}",
+                self.head_sha
+            ));
+        }
+        let own = rolled
+            .commits
+            .last()
+            .and_then(|commit| commit.push.as_ref());
+        match own {
+            Some(BasePush::Run { run, .. })
+                if run.run.repository != self.repository || run.run.base_ref != self.base_ref =>
+            {
+                Some(format!(
+                    "it is of {} {}, and its own run of {} {}",
+                    self.repository, self.base_ref, run.run.repository, run.run.base_ref
+                ))
+            }
+            _ => None,
+        }
     }
 
     /// The base pushes it rolls forward that saved a result: what a reader's
@@ -281,7 +306,8 @@ impl HistoryUpdate {
     }
 
     /// The pushes it rolls forward, oldest first, each as [`fold`](super::fold) folds it, but
-    /// one whose run is not a valid run of its commit, which no history holds.
+    /// one whose run is not a valid run of its commit, which no history holds. A run of
+    /// another repository or branch than the checkpoint's is left out by the fold itself.
     pub(super) fn updates(&self) -> Vec<Update> {
         let commits = self
             .rolled
@@ -293,6 +319,7 @@ impl HistoryUpdate {
                 let Some(BasePush::Run { run, filled }) = &commit.push else {
                     return None;
                 };
+                // llmlint: ignore[boundary_inputs_validated] An earlier push's run is not held to this update's repository name, which is the newest push's own: a repository renamed between two pushes saved both, and a history read whole folds the first and leaves out what does not follow it, which this gives alike. The push's own run is held to it by `problem`.
                 let valid = run.run.head_sha == commit.sha
                     && crate::comparison::validate_run(&run.run).is_ok();
                 let filled = if commit.sha == self.head_sha {
@@ -336,14 +363,30 @@ pub(super) fn covers(
 /// folded is folded without them, and one whose own run cannot be, not at all.
 ///
 /// # Errors
-/// When `update` does not hold together ([`HistoryUpdate::problem`]), or nothing could be
-/// folded and there is no checkpoint.
+/// When `update` does not hold together ([`HistoryUpdate::problem`]), rolls nothing forward,
+/// or names a checkpoint `checkpoint` is not; or nothing could be folded and there is no
+/// checkpoint.
 pub fn fold_rolled(
     checkpoint: Option<&HistoryPack>,
     update: &HistoryUpdate,
 ) -> Result<Folded, PackError> {
     if let Some(problem) = update.problem() {
         return Err(refused(problem));
+    }
+    let Some(rolled) = &update.rolled else {
+        return Err(refused("it rolls nothing forward"));
+    };
+    let named = rolled.checkpoint.as_ref().map(RolledCheckpoint::sha);
+    let given = checkpoint.map(HistoryPack::commits);
+    let given = given.as_ref().and_then(|commits| commits.last());
+    if given.map(|commit| commit.sha.as_str()) != named {
+        return Err(refused(format!(
+            "it follows {}, not {}",
+            named.map_or("no checkpoint".into(), |sha| format!(
+                "the checkpoint of {sha}"
+            )),
+            given.map_or("none".into(), |commit| format!("that of {}", commit.sha)),
+        )));
     }
     let commits = update.commits();
     let mut packed = None;

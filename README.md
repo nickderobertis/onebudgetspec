@@ -566,9 +566,10 @@ entry was not. `--filled FILE` adds a run the push measured for a base commit th
 Once `checkpoints.every` base commits follow the checkpoint, the entry holds a new checkpoint
 instead, and the ones after it name that. With a repository's first entry it starts from the
 history already saved. It downloads the entry before it, the checkpoint where it writes the
-next one, and each entry it takes in; its `provider` lists the checkout's commits. Rust's
-`history::roll` is the same over a `Push`, and `history::roll_listed` over listings a program
-already has.
+next one, and each entry it takes in. Its `provider` lists the checkout's commits, which must
+go back to the checkpoint's, or for a first entry to the branch's start: a shallower checkout
+is refused with 3. Rust's `history::roll` is the same over a `Push`, and
+`history::roll_listed` over listings a program already has.
 
 A base commit whose job saved nothing, or whose rolling entry failed to upload, is not seen
 until a later base push saves one: that one records the commit as a gap, or holds the run its

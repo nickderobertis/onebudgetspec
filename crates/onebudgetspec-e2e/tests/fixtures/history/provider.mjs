@@ -15,6 +15,8 @@
 //                                 fails
 //   cuts.json                     [{artifact, count}]: the first listing of `artifact`
 //                                 answers only its first `count` entries, as incomplete
+//   shallow.json                  how many of the newest commits a checkout lists, where it
+//                                 does not hold them all
 //   repositories.json             {repository: directory}: a repository named here has its
 //                                 artifacts, files and commits answered from that state
 //                                 directory instead, found from this one when relative,
@@ -142,11 +144,12 @@ switch (request.op) {
     break;
   }
   case "commits": {
-    const all = readServed("commits.json", []);
+    const branch = readServed("commits.json", []);
+    const all = branch.slice(0, readServed("shallow.json", branch.length));
     const stop = all.findIndex((commit) => commit.sha === request.after);
     answer({
       commits: stop >= 0 ? all.slice(0, stop) : all,
-      complete: true,
+      complete: stop >= 0 || all.length === branch.length,
       cost: { requests: 1, charged: 1 },
     });
     break;

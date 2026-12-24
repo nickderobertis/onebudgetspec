@@ -21,6 +21,7 @@ from pydantic import BaseModel, ConfigDict, JsonValue, field_validator
 
 from onebudgetspec_sdk import (
     BudgetRow,
+    BudgetRun,
     BudgetState,
     ExportChange,
     HistoryBudget,
@@ -48,6 +49,29 @@ GADGETS = "example.test/owner/gadgets"
 #: A window holding the whole fixture's history.
 SINCE, UNTIL = "2026-01-01T00:00:00Z", "2026-01-04T00:00:00Z"
 STATES: tuple[BudgetState, ...] = get_args(BudgetState.__value__)
+
+
+@dataclass(frozen=True)
+class HostCommit:
+    """One base commit as the stand-in provider's ``commits.json`` holds it."""
+
+    sha: str
+    summary: str
+    author: str
+    committed_at: str
+    url: str | None
+    parents: list[str]
+
+
+@dataclass(frozen=True)
+class ListedEntry:
+    """One entry as the stand-in provider's ``artifacts/<artifact>.json`` lists it."""
+
+    key: str
+    ref: str
+    head_sha: str
+    created_at: str
+    expired: bool
 
 
 @dataclass(frozen=True)
@@ -491,35 +515,39 @@ class Pushes:
     def __init__(self, reader: Reader, binary: Path) -> None:
         """A branch with no commit yet, on ``reader``'s host."""
         self.reader, self.binary = reader, binary
-        self.entries: list[JsonValue] = []
-        self.commits: list[JsonValue] = []
+        self.entries: list[ListedEntry] = []
+        self.commits: list[HostCommit] = []
 
     def run(self, at: int) -> Path:
         """Commit ``at``'s saved run, written beside the others."""
-        run = json.loads(PULL_7_RUN.read_text()) | {
-            "repository": ROLLED,
-            "head_sha": f"{at:040x}",
-            "run_id": f"run-{at}",
-            "completed_at": f"2026-01-03T{at:02}:30:00Z",
-        }
+        run = BudgetRun.model_validate_json(PULL_7_RUN.read_text()).model_copy(
+            update={
+                "repository": ROLLED,
+                "head_sha": f"{at:040x}",
+                "run_id": f"run-{at}",
+                "completed_at": datetime(2026, 1, 3, at, 30, tzinfo=UTC),
+            }
+        )
         path = self.reader.path / f"run-{at}.json"
-        path.write_text(json.dumps(run))
+        path.write_text(json.dumps(_json(run)))
         return path
 
     def commit(self, at: int) -> None:
         """Commit ``at`` to the branch, as the provider lists it."""
         self.commits.insert(
             0,
-            {
-                "sha": f"{at:040x}",
-                "summary": f"commit {at}",
-                "author": "An Author",
-                "committed_at": f"2026-01-03T{at:02}:00:00Z",
-                "url": None,
-                "parents": [],
-            },
+            HostCommit(
+                sha=f"{at:040x}",
+                summary=f"commit {at}",
+                author="An Author",
+                committed_at=f"2026-01-03T{at:02}:00:00Z",
+                url=None,
+                parents=[],
+            ),
         )
-        (self.reader.host / "commits.json").write_text(json.dumps(self.commits))
+        (self.reader.host / "commits.json").write_text(
+            json.dumps([asdict(commit) for commit in self.commits])
+        )
 
     def push(self, at: int, every: int, filled: list[int] | None = None) -> HistoryUpdate:
         """Commit ``at`` pushed: what its call returned, its entry saved on the host."""
@@ -536,16 +564,17 @@ class Pushes:
         )
         self.entries.insert(
             0,
-            {
-                "key": f"b{at}",
-                "ref": "main",
-                "head_sha": f"{at:040x}",
-                "created_at": f"2026-01-03T{at:02}:40:00Z",
-            },
+            ListedEntry(
+                key=f"b{at}",
+                ref="main",
+                head_sha=f"{at:040x}",
+                created_at=f"2026-01-03T{at:02}:40:00Z",
+                expired=False,
+            ),
         )
         listing = self.reader.host / "artifacts" / "budget-history-rolling.json"
         listing.parent.mkdir(exist_ok=True)
-        listing.write_text(json.dumps(self.entries))
+        listing.write_text(json.dumps([asdict(entry) for entry in self.entries]))
         return update
 
 
@@ -827,29 +856,6 @@ def test_a_python_report_is_read_back_from_a_folder_history_as_it_was_reported(
     assert point.measured_at == datetime(2026, 3, 4, 5, 6, 7, 250000, tzinfo=UTC)
     assert point.link is not None
     assert (point.link.url, point.link.label) == (link["url"], link["label"])
-
-
-@dataclass(frozen=True)
-class HostCommit:
-    """One base commit as the stand-in provider's ``commits.json`` holds it."""
-
-    sha: str
-    summary: str
-    author: str
-    committed_at: str
-    url: str | None
-    parents: list[str]
-
-
-@dataclass(frozen=True)
-class ListedEntry:
-    """One entry as the stand-in provider's ``artifacts/<artifact>.json`` lists it."""
-
-    key: str
-    ref: str
-    head_sha: str
-    created_at: str
-    expired: bool
 
 
 def _past_its_checkpoint(reader: Reader, pushes: int) -> str:
