@@ -1156,10 +1156,10 @@ impl Reader<'_> {
     ) -> Result<(), HistoryError> {
         match &self.unit.measurements {
             Measurements::Ci { history, artifact } => {
-                let listing = self.with_rolling(self.look(history, started)?, newest)?;
+                let listing = self.with_rolling(self.look(history, started)?, newest, |_| true)?;
                 let results = self.look(artifact, started)?;
                 if base_entries(&listing, &self.unit.base_ref).next().is_some() {
-                    let packs = self.packs(&listing)?;
+                    let packs = self.packs(&listing, |_| true)?;
                     if let Some((_, _, checkpoint)) = packs.first() {
                         self.fetch_updates(Some(checkpoint), &results, started)?;
                     }
@@ -1458,10 +1458,12 @@ impl Reader<'_> {
 
     /// The compact histories a history needs, each fetched once: the newest, and each other
     /// saved since its oldest run whose result it lacks, as where two base pushes overlapped.
-    /// The first is the one whose commits the base branch comes from.
+    /// The first is the one whose commits the base branch comes from. One whose newest commit
+    /// is not `eligible` neither covers runs nor sets how far back to look.
     fn packs(
         &self,
         listing: &StoredListing,
+        eligible: impl Fn(&str) -> bool,
     ) -> Result<Vec<(String, Framed, Summary)>, HistoryError> {
         let entries = base_entries(listing, &self.unit.base_ref)
             .filter(|entry| !entry.expired || self.holds(&entry.key));
@@ -1484,6 +1486,7 @@ impl Reader<'_> {
                 .base_ref
                 .as_ref()
                 .is_some_and(|branch| *branch != self.unit.base_ref)
+                || !summary.newest.as_deref().is_none_or(&eligible)
             {
                 continue;
             }
@@ -1960,11 +1963,11 @@ impl Reader<'_> {
                     && base_entries(&newest, &self.unit.base_ref).next().is_some()
                 {
                     self.look_whole(&newest, made)?;
-                    listing = self.with_rolling(self.look(history, made)?, &newest)?;
+                    listing = self.with_rolling(self.look(history, made)?, &newest, |_| true)?;
                 }
                 let results = self.listing(artifact)?;
                 if base_entries(&listing, &self.unit.base_ref).next().is_some() {
-                    let mut packs = self.packs(&listing)?;
+                    let mut packs = self.packs(&listing, |_| true)?;
                     // A results listing never looked at, as by an earlier release's look,
                     // holds no update: the checkpoint alone is read, as that release read it.
                     let (Some(results), false) = (results, packs.is_empty()) else {

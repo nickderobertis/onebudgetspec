@@ -566,7 +566,9 @@ entry was not. `--filled FILE` adds a run the push measured for a base commit th
 Once `checkpoints.every` base commits follow the checkpoint, the entry holds a new checkpoint
 instead, and the ones after it name that; where the one before cannot be downloaded, or cannot
 take this push's run, the entry is written without one, saying so on stderr. With a repository's first entry it starts from the
-history already saved. It downloads the entry before it, the checkpoint where it writes the
+history already saved. A checkpoint whose newest commit the push's checkout does not list, as
+one a force push abandoned, is never built on: the push starts from the newest one it does
+list, or from the results saved where it lists none. It downloads the entry before it, the checkpoint where it writes the
 next one, and each entry it takes in. Its `provider` lists the checkout's commits, which must
 go back to the checkpoint's, or for a first entry to the branch's start: a shallower checkout
 is refused with 3. Rust's `history::roll` is the same over a `Push`, and

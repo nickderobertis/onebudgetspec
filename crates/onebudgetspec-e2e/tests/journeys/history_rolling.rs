@@ -8,12 +8,15 @@
 //! `checkpoints.every` from the settings, takes a filled run in, says on stderr that a due
 //! checkpoint was put off where the one before cannot be downloaded, and refuses a file that
 //! is no valid run with 2 and a host that fails, a checkout too shallow to hold the checkpoint and a
-//! directory it cannot make with 3, writing nothing.
+//! directory it cannot make with 3, writing nothing. After a force push that abandoned a
+//! checkpoint, the next one is built without it and read as the current branch's saved runs are.
 
 use std::fs;
 use std::path::Path;
 
-use onebudgetspec_core::history::{PACK_FILE, ROLLING_ARTIFACT, RUN_FILE, UPDATE_FILE};
+use onebudgetspec_core::history::{
+    Commit, HistoryPack, PACK_FILE, ROLLING_ARTIFACT, RUN_FILE, UPDATE_FILE,
+};
 use onebudgetspec_core::testing::Generated;
 use onebudgetspec_e2e::history::{
     CacheKind, Host, REPOSITORY, Setup, generated, save_history, saved_at,
@@ -198,6 +201,82 @@ fn a_history_rolled_by_each_base_push_is_read_from_the_newest_entry_as_the_readm
         &["b0016"],
     );
     same(&reader, 12);
+}
+
+#[test]
+fn a_checkpoint_after_a_force_push_holds_only_the_current_branch() {
+    // `current` is the same repository had it never seen the abandoned pushes.
+    let (host, current) = (Host::new(), Host::new());
+    let history = generated(131, 11);
+    let mut branch: Vec<usize> = Vec::new();
+    let commits = |branch: &[usize]| -> Vec<Commit> {
+        branch
+            .iter()
+            .map(|at| history.commit(*at).clone())
+            .collect()
+    };
+    let push = |branch: &mut Vec<usize>, at: usize| {
+        branch.push(at);
+        save_push(&host, &history, at, &[]);
+        let newest_first: Vec<Commit> = commits(branch).into_iter().rev().collect();
+        host.set_commits(&newest_first);
+        let checkout = Setup::new(&host, CacheKind::Host, "");
+        let every = ["--json", "--set", "checkpoints.every=4"];
+        let rolled = roll(&checkout, &history, at, &[], &every);
+        rolled.expect_status(0);
+        publish(&host, &checkout, &history, at);
+        fs::read(checkout.path().join("rolling").join(PACK_FILE)).ok()
+    };
+    let checkpoints: Vec<usize> = (0..9)
+        .filter(|at| push(&mut branch, *at).is_some())
+        .collect();
+    assert_eq!(checkpoints, [3, 7]);
+
+    // Reset to the seventh push's commit, abandoning the second checkpoint's.
+    branch.truncate(7);
+    let checkpoint = push(&mut branch, 9).expect("the fourth commit after the kept checkpoint");
+    let checkpoint: HistoryPack = serde_json::from_slice(&checkpoint).expect("a checkpoint");
+    let held: Vec<Commit> = checkpoint
+        .earlier()
+        .into_iter()
+        .chain(checkpoint.commits())
+        .collect();
+    assert_eq!(held, commits(&branch));
+    let measured: Vec<String> = checkpoint
+        .runs()
+        .into_iter()
+        .map(|run| run.run.head_sha)
+        .collect();
+    let shas: Vec<String> = held.into_iter().map(|commit| commit.sha).collect();
+    assert_eq!(measured, shas);
+    assert_eq!(push(&mut branch, 10), None);
+
+    for at in &branch {
+        save_push(&current, &history, *at, &[]);
+    }
+    let newest_first: Vec<Commit> = commits(&branch).into_iter().rev().collect();
+    current.set_commits(&newest_first);
+    let read = |host: &Host, said: &str| {
+        let reader = Setup::new(host, CacheKind::Host, "");
+        let refreshed = refresh(&reader, &["--unit", REPOSITORY]);
+        refreshed.expect_status(0);
+        assert!(refreshed.stdout.contains(said), "{}", refreshed.stdout);
+        documents(&reader, "build-seconds", &history.commit(9).sha)
+    };
+    let from = host.requests().len();
+    let rolled = read(&host, "9 base run(s) held; 3 request(s), 3 charged");
+    assert_eq!(
+        asked_since(&host, from)[..3],
+        [
+            format!("entries {ROLLING_ARTIFACT}"),
+            "entry b0010".to_owned(),
+            "entry b0009".to_owned()
+        ]
+    );
+    for marker in ["past_fold_limit", "listing_incomplete"] {
+        assert_eq!(rolled[0]["units"][0].get(marker), None, "{marker}");
+    }
+    assert_eq!(rolled, read(&current, "9 base run(s) held"));
 }
 
 #[test]

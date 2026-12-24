@@ -781,6 +781,10 @@ fn a_branch_rewritten_after_the_newest_update_is_read_as_its_next_push_records_i
             branch.push(at);
         }
         let runs = rewrite(&mut branch, from);
+        if from <= 4 {
+            // Abandoned with its commit, so the next checkpoint is not folded onto it.
+            branch.whole.remove(HISTORY, "checkpoint-b0004");
+        }
         // One push of the rewritten commits: its own run, the others filled in.
         let (own, filled) = runs.split_last().unwrap();
         branch.save_run("r-rewritten", own, filled.to_vec());
@@ -789,6 +793,60 @@ fn a_branch_rewritten_after_the_newest_update_is_read_as_its_next_push_records_i
         branch.assert_read(&format!("rewritten from {from}"));
         branch.push(8);
         branch.assert_read(&format!("the push after one rewritten from {from}"));
+    }
+}
+
+/// The base branch reset to before a checkpoint and pushed to again: the next push builds on the
+/// newest checkpoint still on the branch, or on none, and never on the abandoned one.
+#[test]
+fn a_checkpoint_a_force_push_abandoned_is_never_built_on() {
+    // How many pushes there were, how many the reset keeps, whether the host still lists the
+    // results the kept checkpoint covers, and the checkpoint entry abandoned.
+    for (pushes, kept, results_listed, abandoned) in [
+        (9, 7, true, "b0007"),
+        (9, 7, false, "b0007"),
+        (5, 2, true, "b0003"),
+    ] {
+        let what = format!("{pushes} pushes reset to {kept}, results listed: {results_listed}");
+        let mut branch = Branch::new(pushes + 6, 4, 8);
+        for at in 0..pushes {
+            branch.push(at);
+        }
+        if !results_listed {
+            for at in 0..4 {
+                for ci in [&branch.rolling, &branch.whole] {
+                    ci.remove(RESULTS, &format!("r{at:04}"));
+                }
+            }
+        }
+        // The other host never saw the abandoned pushes.
+        let checkpoint = format!("checkpoint-{abandoned}");
+        branch.whole.remove(HISTORY, &checkpoint);
+        for at in kept..pushes {
+            branch.whole.remove(RESULTS, &format!("r{at:04}"));
+        }
+        branch.commits.truncate(kept);
+
+        let mut rollovers = 0;
+        for at in pushes..pushes + 6 {
+            // `publish` holds a checkpoint to the one the other host's pushes fold to.
+            let Some(checkpoint) = branch.push(at).checkpoint else {
+                continue;
+            };
+            rollovers += 1;
+            let held = checkpoint.earlier().into_iter().chain(checkpoint.commits());
+            assert!(held.eq(branch.commits.iter().cloned()), "{what}: {at}");
+            let measured = checkpoint.runs().into_iter().map(|run| run.run.head_sha);
+            let shas = branch.commits.iter().map(|commit| commit.sha.clone());
+            assert!(measured.eq(shas), "{what}: {at}");
+            branch.assert_read(&format!("{what}: the checkpoint at {at}"));
+        }
+        assert!(rollovers >= 2, "{what}: {rollovers}");
+        assert_eq!(branch.assert_read(&what)[0], LOOK, "{what}");
+        let store = branch.store(&branch.rolling, &Memory::default());
+        history::refresh(&store, &[unit()]).unwrap();
+        let held = history::held(&store, &unit()).unwrap();
+        assert!(held.commits().into_iter().eq(&branch.commits), "{what}");
     }
 }
 

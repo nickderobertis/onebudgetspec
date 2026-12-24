@@ -194,7 +194,8 @@ impl RolledPush {
 /// It downloads the push before's entry, the entries it takes in and, for a new checkpoint,
 /// the one before where that entry does not hold it. With no entry to roll forward, or none
 /// that can be, the history is read whole once, as [`refresh`](super::refresh) reads it
-/// without rolling entries, and saved as a checkpoint.
+/// without rolling entries but from no checkpoint of a commit `push`'s checkout does not list,
+/// and saved as a checkpoint.
 ///
 /// # Errors
 /// When `unit` names nothing or keeps its measurements in a folder; `push`'s run is not a
@@ -819,8 +820,9 @@ impl<'a> Roller<'a> {
     }
 
     /// The push's entry with no update before it to roll forward: the history read whole, as a
-    /// reader without rolling entries reads it, up to this push, and saved as a checkpoint; a
-    /// branch with none and fewer than `every` commits is rolled forward from its start.
+    /// reader without rolling entries reads it, up to this push, from the newest checkpoint of a
+    /// commit on its branch, and saved as a checkpoint; a branch with none and fewer than
+    /// `every` commits is rolled forward from its start.
     fn afresh(&self, rolling: &Listing) -> Result<RolledPush, HistoryError> {
         let reader = &self.reader;
         let Measurements::Ci { history, .. } = &reader.unit.measurements else {
@@ -840,16 +842,14 @@ impl<'a> Roller<'a> {
             let query = EntriesQuery::new(reader.unit.repository.clone(), artifact);
             self.list(&query).map(|listing| stored(&listing))
         };
-        let listing = reader.with_rolling(listed(history)?, &stored(rolling))?;
+        // A checkpoint of any other commit, one a force push abandoned or a later push's, holds
+        // runs that are no part of this push's history.
+        let on_branch = |sha: &str| self.place.contains_key(sha);
+        let listing = reader.with_rolling(listed(history)?, &stored(rolling), on_branch)?;
         let results = listed(&self.results)?;
-        let mut packs = reader.packs(&listing)?;
-        // One that does not read is passed over, as a reader passes it over, and one a later
-        // push wrote holds more than this push's history.
+        let mut packs = reader.packs(&listing, on_branch)?;
+        // One that does not read is passed over, as a reader passes it over.
         packs.retain(|(_, _, summary)| summary.newest.is_some());
-        packs.retain(|(_, _, summary)| {
-            summary.newest.as_ref() == Some(&self.own().sha)
-                || !summary.commits.contains(&self.own().sha)
-        });
         let own_commits = self.stored_commits(started);
         let summary = packs.first().map(|(_, _, summary)| summary);
         // However many there are, all are folded: only a checkpoint ends their being too many.
