@@ -1,6 +1,6 @@
 {
   "name": "@onebudgetspec/cli",
-  "version": "0.4.2",
+  "version": "0.4.3",
   "description": "The onebudgetspec command line: check, validate and list the budgets registered in budgets.yaml files.",
   "license": "MIT",
   "repository": {
