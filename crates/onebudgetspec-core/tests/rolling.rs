@@ -1077,7 +1077,10 @@ fn a_raced_push_taken_in_by_the_next_is_still_read_past_a_page_of_pushes() {
 #[test]
 fn a_page_of_pushes_that_all_missed_one_are_read_whole_until_a_push_lists_back_to_it() {
     let mut branch = Branch::new(112, 200, 400);
-    for at in 0..3 {
+    branch.commit(0);
+    branch.save_run("r0000", &branch.run(0), Vec::new());
+    save_earlier_checkpoint(&branch, 0);
+    for at in 1..3 {
         branch.push(at);
     }
     // Every one of these listed before any other's entry appeared.
@@ -1143,7 +1146,18 @@ fn a_page_of_pushes_that_all_missed_one_are_read_whole_until_a_push_lists_back_t
     );
     assert!(asked.contains(&"entry b0003".to_owned()));
     assert_eq!(gaps(&next), Vec::<&str>::new());
-    assert_eq!(branch.assert_read("the push after"), [LOOK, "entry b0109"]);
+    // The checkpoint, older than all it listed, is still the one it follows.
+    assert!(next.checkpoint.is_none());
+    assert!(
+        !asked
+            .iter()
+            .any(|line| line.starts_with("entries budget-history:")),
+        "{asked:?}"
+    );
+    assert_eq!(
+        branch.assert_read("the push after"),
+        [LOOK, "entry b0109", "entry b0001"]
+    );
 }
 
 #[test]
@@ -1399,6 +1413,19 @@ fn a_push_that_cannot_be_rolled_forward_is_refused_saying_why() {
     let push = Push::new(branch.run(3), branch.commits.clone());
     let reason = refused(&push, &folder);
     assert!(reason.contains("folder"), "{reason}");
+    let mut unnamed = branch.rolling.listing(ROLLING_ARTIFACT);
+    unnamed.entries[0].key = " ".into();
+    let results = branch.rolling.listing(RESULTS);
+    for listed in [
+        PushListings::new(unnamed.clone(), results.clone()),
+        PushListings::new(branch.rolling.listing(ROLLING_ARTIFACT), unnamed),
+    ] {
+        let refused = history::roll_listed(&store, &unit(), &push, count(5), &listed).unwrap_err();
+        assert!(
+            refused.reason.contains("no key, branch or commit"),
+            "{refused}"
+        );
+    }
     // Nothing to roll forward, and listings that stop short: no checkpoint would be exact.
     branch.rolling.saved().entries.remove(ROLLING_ARTIFACT);
     branch.rolling.saved().cut = [(RESULTS.to_owned(), 1)].into();
@@ -1834,6 +1861,163 @@ fn a_first_push_that_finishes_after_the_second_starts_the_history_all_the_same()
     assert_eq!(branch.assert_read("the push after"), [LOOK, "entry b0002"]);
 }
 
+/// Save on both hosts the compact history an earlier release wrote at commit `at`, as `h<at>`.
+fn save_earlier_checkpoint(branch: &Branch, at: usize) {
+    let head_sha = &branch.commits[at].sha;
+    let bytes = serde_json::to_vec(&branch.checkpoint_through(head_sha)).unwrap();
+    for ci in [&branch.rolling, &branch.whole] {
+        ci.save(
+            HISTORY,
+            branch.entry(&format!("h{at:04}"), head_sha),
+            vec![(PACK_FILE.into(), bytes.clone())],
+        );
+    }
+}
+
+/// A job run again after later pushes, one of whose entries does not read: whether it is of a
+/// later push cannot be said, and the push after both takes every run in all the same.
+#[test]
+fn a_later_entry_that_does_not_read_loses_no_push() {
+    // The newest update, and the checkpoint the newest names.
+    for (late, until, damaged, file) in [(6, 8, "b0007", UPDATE_FILE), (8, 11, "b0009", PACK_FILE)]
+    {
+        let mut branch = Branch::new(14, 5, 10);
+        for at in 0..until {
+            branch.push(at);
+        }
+        let hosts = [
+            (&branch.rolling, damaged.to_owned()),
+            (&branch.whole, format!("checkpoint-{damaged}")),
+        ];
+        for (ci, key) in hosts {
+            let mut saved = ci.saved();
+            // The other host holds checkpoints alone.
+            if let Some(files) = saved.files.get_mut(&key) {
+                files.iter_mut().find(|(name, _)| name == file).unwrap().1 = b"{".to_vec();
+            }
+        }
+        let again = branch.rerun(late);
+        branch.save_run(&format!("r{late:04}-2"), &again, Vec::new());
+        branch.save_late(&format!("b{late:04}-2"), &branch.rolled(&again, Vec::new()));
+        branch.commit(until);
+        branch.save_run(&format!("r{until:04}"), &branch.run(until), Vec::new());
+        let next = branch.rolled(&branch.run(until), Vec::new());
+        assert_eq!(gaps(&next), Vec::<&str>::new(), "{damaged}");
+        branch.save_late(&format!("b{until:04}"), &next);
+        let store = branch.store(&branch.rolling, &Memory::default());
+        history::refresh(&store, &[unit()]).unwrap();
+        let held = history::held(&store, &unit()).unwrap();
+        assert!(held.commits().into_iter().eq(&branch.commits), "{damaged}");
+    }
+}
+
+/// A push whose own listing of results stops short says it reached no further than the one
+/// before, so that the next lists back and takes in what it could not see.
+#[test]
+fn a_results_listing_that_stops_short_leaves_the_rest_to_the_next_push() {
+    let mut branch = Branch::new(8, 10, 20);
+    let before = (0..4).map(|at| branch.push(at)).last().unwrap();
+    // Commit 4's rolling entry failed to upload.
+    branch.commit(4);
+    branch.save_run("r0004", &branch.run(4), Vec::new());
+    branch.commit(5);
+    branch.save_run("r0005", &branch.run(5), Vec::new());
+    let mut results = branch.rolling.listing(RESULTS);
+    results.entries.truncate(1);
+    results.complete = false;
+    let listed = PushListings::new(branch.rolling.listing(ROLLING_ARTIFACT), results);
+    let store = branch.store(&branch.rolling, &Memory::default());
+    let push = Push::new(branch.run(5), branch.commits.clone());
+    let short = history::roll_listed(&store, &unit(), &push, count(10), &listed).unwrap();
+    assert_eq!(gaps(&short), [&branch.commits[4].sha]);
+    let reached = |rolled: &RolledPush| {
+        rolled
+            .update
+            .rolled
+            .as_ref()
+            .unwrap()
+            .listed
+            .results
+            .clone()
+    };
+    assert!(reached(&short).is_some());
+    assert_eq!(reached(&short), reached(&before));
+    branch.publish("b0005", &short);
+    assert_eq!(gaps(&branch.push(6)), Vec::<&str>::new());
+    assert_eq!(branch.assert_read("the push after"), [LOOK, "entry b0006"]);
+}
+
+/// Results no history holds stay out of a checkpoint, and give way to a sound run of the same
+/// commit saved since.
+#[test]
+fn results_that_are_no_run_stay_out_of_a_checkpoint_until_measured_again() {
+    let mut branch = Branch::new(10, 9, 18);
+    for at in 0..5 {
+        branch.push(at);
+    }
+    for at in 5..7 {
+        branch.commit(at);
+        let head_sha = branch.commits[at].sha.clone();
+        branch.save_results(
+            &format!("r{at:04}"),
+            &head_sha,
+            &[(RUN_FILE.into(), b"{}".to_vec())],
+        );
+    }
+    branch.push(7);
+    branch.save_run("r0006-2", &branch.rerun(6), Vec::new());
+    let runs = branch.push(8).checkpoint.expect("a checkpoint").runs();
+    let held: Vec<&str> = runs.iter().map(|run| run.run.head_sha.as_str()).collect();
+    assert!(!held.contains(&branch.commits[5].sha.as_str()));
+    assert!(held.contains(&branch.commits[6].sha.as_str()));
+    assert_eq!(branch.assert_read("the checkpoint"), [LOOK, "entry b0008"]);
+}
+
+/// A checkpoint is due at a push its history cannot take, as after the repository is renamed:
+/// the push is saved without one, saying so, and so are the ones after, each read as the
+/// results alone are.
+#[test]
+fn a_checkpoint_due_at_a_push_it_cannot_take_is_put_off() {
+    let mut branch = Branch::new(8, 5, 10);
+    for at in 0..4 {
+        branch.push(at);
+    }
+    for at in 4..6 {
+        branch.commit(at);
+        let mut run = branch.run(at);
+        run.run.repository = "owner/renamed".into();
+        branch.save_run(&format!("r{at:04}"), &run, Vec::new());
+        let rolled = branch.rolled(&run, Vec::new());
+        assert!(rolled.checkpoint.is_none());
+        assert_eq!(rolled.notes.len(), 1, "{:?}", rolled.notes);
+        assert!(
+            rolled.notes[0].contains("could not be folded"),
+            "{:?}",
+            rolled.notes
+        );
+        let key = format!("b{at:04}");
+        branch.publish(&key, &rolled);
+        assert_eq!(
+            branch.assert_read(&key),
+            [LOOK.to_owned(), format!("entry {key}")]
+        );
+    }
+}
+
+/// The first push of a branch, rolled before its own results are listed.
+#[test]
+fn a_first_push_with_no_results_listed_starts_the_history() {
+    let mut branch = Branch::new(4, 5, 10);
+    branch.commit(0);
+    let first = branch.rolled(&branch.run(0), Vec::new());
+    assert!(first.checkpoint.is_none());
+    branch.save_run("r0000", &branch.run(0), Vec::new());
+    branch.publish("b0000", &first);
+    assert_eq!(branch.assert_read("the first"), [LOOK, "entry b0000"]);
+    branch.push(1);
+    assert_eq!(branch.assert_read("the second"), [LOOK, "entry b0001"]);
+}
+
 /// The checkpoint lies past the newest page: one the host refuses for now fails the read, and
 /// one that is gone is read whole, from the checkpoint of an earlier release before it, until a
 /// push due a checkpoint starts again.
@@ -1844,14 +2028,7 @@ fn a_checkpoint_past_the_newest_page_is_told_apart_from_one_that_is_gone() {
         branch.commit(at);
         branch.save_run(&format!("r{at:04}"), &branch.run(at), Vec::new());
     }
-    let earlier = branch.checkpoint_through(&branch.commits[1].sha);
-    for ci in [&branch.rolling, &branch.whole] {
-        ci.save(
-            HISTORY,
-            branch.entry("h0001", &branch.commits[1].sha),
-            vec![(PACK_FILE.into(), serde_json::to_vec(&earlier).unwrap())],
-        );
-    }
+    save_earlier_checkpoint(&branch, 1);
     for at in 2..107 {
         branch.push(at);
     }
@@ -1884,6 +2061,20 @@ fn a_checkpoint_past_the_newest_page_is_told_apart_from_one_that_is_gone() {
     branch.rolling.asked();
     let asked = branch.assert_read("a checkpoint gone past the page");
     assert!(asked.contains(&"entry h0001".to_owned()), "{asked:?}");
+    // Two older rolling checkpoints, past the page too: the newer is read, and none after it.
+    for (key, at) in [("old", 1), ("older", 0)] {
+        let bytes = branch.rolling.saved().files["h0001"][0].1.clone();
+        let entry = branch.entry(key, &branch.commits[at].sha);
+        let mut saved = branch.rolling.saved();
+        saved
+            .files
+            .insert(key.into(), vec![(PACK_FILE.into(), bytes)]);
+        saved.entries.get_mut(ROLLING_ARTIFACT).unwrap().push(entry);
+    }
+    branch.rolling.asked();
+    let asked = branch.assert_read("older rolling checkpoints past the page");
+    assert!(asked.contains(&"entry old".to_owned()), "{asked:?}");
+    assert!(!asked.contains(&"entry older".to_owned()), "{asked:?}");
     let rolled = branch.push(107);
     assert!(rolled.checkpoint.is_some(), "a new one is started from");
     assert_eq!(branch.assert_read("the push after"), [LOOK, "entry b0107"]);

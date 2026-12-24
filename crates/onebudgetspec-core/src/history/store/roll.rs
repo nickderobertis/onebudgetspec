@@ -213,22 +213,20 @@ pub fn roll(
         return roller.afresh(&rolling);
     };
     let reached = before.rolled.listed.rolling.as_deref();
-    if !reaches(&rolling, reached) {
+    let mut back = Reach::from(reaches(&rolling, reached));
+    if !back.is_whole() {
         // The page of newest entries stops short of the last one accounted for.
         let mut query = EntriesQuery::new(unit.repository.clone(), ROLLING_ARTIFACT);
         query.after = reached.map(str::to_owned);
-        let mut back = roller.list(&query)?;
-        for entry in rolling.entries {
-            if back.entries.iter().all(|held| held.key != entry.key) {
-                back.entries.push(entry);
-            }
-        }
-        rolling = back;
+        rolling = roller.list(&query)?;
+        back = Reach::from(rolling.complete);
+        // Every entry since that one is not every entry: the checkpoint may be older.
+        rolling.complete &= query.after.is_none();
     }
     let mut query = EntriesQuery::new(unit.repository.clone(), roller.results.clone());
     query.after.clone_from(&before.rolled.listed.results);
     let results = roller.list(&query)?;
-    roller.forward(&before, &PushListings::new(rolling, results))
+    roller.forward(&before, &PushListings::new(rolling, results), back)
 }
 
 /// [`roll`] over `listed`, the push's own listings, asking for no other but where the history
@@ -237,7 +235,7 @@ pub fn roll(
 /// back to.
 ///
 /// # Errors
-/// As [`roll`].
+/// As [`roll`], and when `listed` holds an entry with no key, branch or commit.
 pub fn roll_listed(
     store: &Store,
     unit: &Unit,
@@ -245,9 +243,20 @@ pub fn roll_listed(
     every: NonZeroU32,
     listed: &PushListings,
 ) -> Result<RolledPush, HistoryError> {
+    let blank = |text: &str| text.trim().is_empty();
+    let mut entries = listed.rolling.entries.iter().chain(&listed.results.entries);
+    if entries.any(|entry| blank(&entry.key) || blank(&entry.branch) || blank(&entry.head_sha)) {
+        return Err(HistoryError::new(
+            "the push's listings hold an entry with no key, branch or commit",
+        ));
+    }
     let roller = Roller::new(store, unit, push, every)?;
     match roller.before(&listed.rolling.entries)? {
-        Some(before) => roller.forward(&before, listed),
+        Some(before) => {
+            let reached = before.rolled.listed.rolling.as_deref();
+            let back = Reach::from(reaches(&listed.rolling, reached));
+            roller.forward(&before, listed, back)
+        }
         None => roller.afresh(&listed.rolling),
     }
 }
@@ -478,9 +487,14 @@ impl<'a> Roller<'a> {
         Ok(summary.commits.contains(own))
     }
 
-    /// The update rolled forward from `before` over `listed`, with a checkpoint when one is
-    /// due.
-    fn forward(&self, before: &Before, listed: &PushListings) -> Result<RolledPush, HistoryError> {
+    /// The update rolled forward from `before` over `listed`, whose rolling entries go `back` to
+    /// the newest `before` listed or stop short of it, with a checkpoint when one is due.
+    fn forward(
+        &self,
+        before: &Before,
+        listed: &PushListings,
+        back: Reach,
+    ) -> Result<RolledPush, HistoryError> {
         // One the host no longer keeps leaves every reader with the whole read.
         if before.rolled.checkpoint.as_ref().is_some_and(|checkpoint| {
             let key = checkpoint.entry(&before.key);
@@ -525,7 +539,7 @@ impl<'a> Roller<'a> {
             &mut unplaced,
         )?;
         let reached = RolledListed {
-            rolling: if reaches(&listed.rolling, before.rolled.listed.rolling.as_deref()) {
+            rolling: if back.is_whole() {
                 seen.reached(&listed.rolling.entries)
                     .or(before.rolled.listed.rolling.clone())
             } else {
@@ -554,15 +568,24 @@ impl<'a> Roller<'a> {
             match self.checkpoint_before(checkpoint.as_ref(), &listed.rolling) {
                 Ok(CheckpointBefore::Read(pack)) => {
                     // One an earlier push could not place either is of no commit to come.
-                    unplaced.retain(|entry| !before.rolled.unplaced.contains(entry));
-                    let reach = Listed { reached, unplaced };
-                    return self.checkpointed(pack.map(|pack| *pack), &seen, start, reach, &listed.rolling.entries);
+                    let mut placeable = unplaced.clone();
+                    placeable.retain(|entry| !before.rolled.unplaced.contains(entry));
+                    let reach = Listed {
+                        reached: reached.clone(),
+                        unplaced: placeable,
+                    };
+                    let entries = &listed.rolling.entries;
+                    match self.checkpointed(pack.map(|pack| *pack), &seen, start, reach, entries) {
+                        Err(error) if after > 0 => notes.push(put_off(after, &error)),
+                        written => return written,
+                    }
                 }
                 Ok(CheckpointBefore::Gone) => return self.afresh(&listed.rolling),
                 // The update still holds every push, so the next one can write the checkpoint.
-                Err(error) if after > 0 => notes.push(format!(
-                    "No checkpoint was written, though {after} base commits follow the last one, as that one was not read: {error}"
-                )),
+                Err(error) if after > 0 => notes.push(put_off(after, &error)),
+                // Only a failing cache gets here, a push run again having its checkpoint in
+                // `before`'s own entry: a test would need a cache double failing at this one
+                // read, for a line that only passes on what `history_cache.rs` proves is named.
                 Err(error) => return Err(error),
             }
         }
@@ -820,7 +843,9 @@ impl<'a> Roller<'a> {
         let listing = reader.with_rolling(listed(history)?, &stored(rolling))?;
         let results = listed(&self.results)?;
         let mut packs = reader.packs(&listing)?;
-        // One a later push wrote holds more than this push's history.
+        // One that does not read is passed over, as a reader passes it over, and one a later
+        // push wrote holds more than this push's history.
+        packs.retain(|(_, _, summary)| summary.newest.is_some());
         packs.retain(|(_, _, summary)| {
             summary.newest.as_ref() == Some(&self.own().sha)
                 || !summary.commits.contains(&self.own().sha)
@@ -1022,6 +1047,11 @@ impl Seen {
             self.pushes.insert(head_sha.to_owned(), push);
         }
     }
+}
+
+/// What is said of a checkpoint due after `after` commits that `error` kept from being written.
+fn put_off(after: usize, error: &HistoryError) -> String {
+    format!("No checkpoint was written, though {after} base commits follow the last one: {error}")
 }
 
 fn newest_key(listing: &Listing) -> Option<String> {

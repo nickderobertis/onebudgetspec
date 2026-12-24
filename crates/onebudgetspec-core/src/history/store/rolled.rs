@@ -8,7 +8,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 use super::{
-    Framed, HistoryError, KeyKind, Reach, Reader, StoredListing, base_entries, fingerprint,
+    Bundle, Framed, HistoryError, KeyKind, Reach, Reader, StoredListing, base_entries, fingerprint,
     fold_bytes, read_exactly, read_fold, sha256_hex,
 };
 use crate::history::checkpoint::{HistoryUpdate, PastFoldLimit, UPDATE_FILE, fold_push};
@@ -220,11 +220,7 @@ impl Reader<'_> {
         {
             return Ok(outline);
         }
-        let bundle = match framed.bundle() {
-            Some(bundle) => bundle,
-            None => self.entry(key)?,
-        };
-        let bundle = self.whole(key, bundle)?;
+        let bundle = self.unframed(key, framed)?;
         let file = bundle.file(UPDATE_FILE);
         let mut outline = Outline::of(
             file.and_then(|bytes| serde_json::from_slice(bytes).ok()),
@@ -353,11 +349,7 @@ impl Reader<'_> {
         (key, framed): (String, Framed),
         checkpoint: Option<(String, Framed)>,
     ) -> Result<Option<HistoryPack>, HistoryError> {
-        let bundle = match framed.bundle() {
-            Some(bundle) => bundle,
-            None => self.entry(&key)?,
-        };
-        let bundle = self.whole(&key, bundle)?;
+        let bundle = self.unframed(&key, framed)?;
         let update: HistoryUpdate = bundle
             .file(UPDATE_FILE)
             .and_then(|bytes| read_exactly(bytes).ok())
@@ -412,17 +404,19 @@ impl Reader<'_> {
         Ok(pack)
     }
 
+    /// Entry `key`'s files, `framed` as the cache holds them, their contents checked whole.
+    fn unframed(&self, key: &str, framed: Framed) -> Result<Bundle, HistoryError> {
+        let bundle = framed.bundle().map_or_else(|| self.entry(key), Ok)?;
+        self.whole(key, bundle)
+    }
+
     /// The compact history entry `key` holds, its contents checked whole.
     pub(super) fn checkpoint_pack(
         &self,
         key: &str,
         framed: Framed,
     ) -> Result<HistoryPack, HistoryError> {
-        let bundle = match framed.bundle() {
-            Some(bundle) => bundle,
-            None => self.entry(key)?,
-        };
-        let bundle = self.whole(key, bundle)?;
+        let bundle = self.unframed(key, framed)?;
         serde_json::from_slice(bundle.file(PACK_FILE).unwrap_or_default()).map_err(|error| {
             HistoryError::new(format!(
                 "{PACK_FILE} of entry {key} of {} does not read: {error}",

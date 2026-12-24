@@ -564,7 +564,8 @@ It takes the entry the push before saved, adds this push, and takes in every bas
 entry misses: one saved by a push racing it, or one whose results were saved and whose rolling
 entry was not. `--filled FILE` adds a run the push measured for a base commit that had none.
 Once `checkpoints.every` base commits follow the checkpoint, the entry holds a new checkpoint
-instead, and the ones after it name that. With a repository's first entry it starts from the
+instead, and the ones after it name that; where the one before cannot be downloaded, or cannot
+take this push's run, the entry is written without one, saying so on stderr. With a repository's first entry it starts from the
 history already saved. It downloads the entry before it, the checkpoint where it writes the
 next one, and each entry it takes in. Its `provider` lists the checkout's commits, which must
 go back to the checkpoint's, or for a first entry to the branch's start: a shallower checkout
