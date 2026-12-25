@@ -16608,7 +16608,7 @@
         "measured_at": "2026-01-03T11:10:35Z",
         "over_limit": false,
         "path": ["apps", "web", "perf"],
-        "position": 0.2436557896764931,
+        "position": -0.2436557896764931,
         "previous": {
           "first": {
             "author": "Generated Author",
@@ -17801,7 +17801,7 @@
         "measured_at": "2026-01-03T11:10:35Z",
         "over_limit": false,
         "path": ["apps", "web", "perf"],
-        "position": 0.2436557896764931,
+        "position": -0.2436557896764931,
         "previous": {
           "first": {
             "author": "Generated Author",

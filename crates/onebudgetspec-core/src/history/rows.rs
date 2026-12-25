@@ -351,7 +351,8 @@ pub fn overview(history: &History, unit: &str, window: &Window) -> Overview {
 }
 
 /// The row of budget `id` of `file`, also one no longer declared, which then names where it
-/// was removed and keeps its state as it stood before; `None` when no base run holds it.
+/// was removed and keeps its state as it stood before, where the history documents read one
+/// that was worse as `normal` and removed; `None` when no base run holds it.
 #[must_use]
 pub fn row(
     history: &History,
@@ -481,6 +482,18 @@ pub(super) fn budget_row(
         suspects,
         trend: trend(&in_window),
     })
+}
+
+/// Read `row`, of a budget the base no longer declares, as removed: neither worse nor with
+/// a regression open, since a removal ends one. What changed, and its suspects, stay.
+pub(super) fn read_as_removed(row: &mut BudgetRow, removed: &Removed) {
+    if row.state == BudgetState::Worse {
+        row.state = BudgetState::Normal;
+    }
+    if row.regression.as_ref().is_some_and(Regression::is_open) {
+        row.regression = None;
+    }
+    row.removed = Some(removed.clone());
 }
 
 /// A budgets file's folder segments.
