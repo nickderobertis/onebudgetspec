@@ -7,14 +7,17 @@
 //! past any percentage; and unsound runs. Every command answers alike on a host holding
 //! every entry, after the derived file is deleted, on a fresh host given only the newest
 //! compact file, and from a folder; and as `history::analyse` judges the same runs, under the
-//! repository's own settings and with each one changed by a reader.
+//! repository's own settings and with each one changed by a reader. A change's row has the
+//! `position` the list gives, positive when worse in either direction; a budget worse from
+//! the commit a change landed as and then removed reads as removed, worse in no answer.
 
 use std::fs;
 use std::path::Path;
 
 use chrono::{DateTime, Utc};
+use onebudgetspec_core::Direction;
 use onebudgetspec_core::history::{self, AnalysisSettings, BudgetState, RUN_FILE, Window};
-use onebudgetspec_core::testing::{Generated, Invalid};
+use onebudgetspec_core::testing::{BudgetScenario, Event, Generated, Invalid, Scenario};
 use onebudgetspec_e2e::history::{
     CacheKind, Host, JUDGED, JUDGED_COMMITS, RESULTS, Setup, judged_history, save_history, saved_at,
 };
@@ -540,5 +543,164 @@ fn a_reader_s_setting_judges_the_list_tree_and_each_budget_as_the_library_does_w
     assert_eq!(
         own_answers["list"]["units"][0]["analysis"]["min_noise_ratio"],
         json!({"value": 3.5, "layer": "project", "name": format!("run {}", history.runs.last().expect("a run").run.run_id)}),
+    );
+}
+
+/// `budgets` over 60 commits of `JUDGED`, saved as its compact history on a host that also
+/// holds commit `at`'s results as those of the change `pull/1`, of head `HEAD`.
+fn changed_at(at: usize, budgets: Vec<BudgetScenario>) -> (Generated, Host, Setup) {
+    let mut scenario = Scenario::new(37, 60);
+    scenario.repository = JUDGED.into();
+    scenario.budgets = budgets;
+    let history = scenario.generate();
+    let host = Host::new();
+    host.set_commits(&history.base.commits);
+    save_history(&host, &history, 59);
+    let mut run = history.run_at(at).expect("measured").clone();
+    run.run.head_sha = HEAD.into();
+    host.save(
+        RESULTS,
+        "results-pull-1",
+        "pull/1",
+        HEAD,
+        saved_at(&history, at),
+        &[(RUN_FILE, serde_json::to_vec(&run).expect("JSON"))],
+    );
+    let setup = Setup::new(&host, CacheKind::Host, &repository());
+    (history, host, setup)
+}
+
+const HEAD: &str = "1111111111111111111111111111111111111111";
+
+fn ask_json(setup: &Setup, root: &str, args: &[&str]) -> Value {
+    let mut args = args.to_vec();
+    args.push("--json");
+    let answer = ask(setup, &args).json();
+    validate(root, &answer);
+    answer
+}
+
+#[test]
+fn a_change_s_position_is_the_list_s_positive_when_worse_in_either_direction() {
+    let ending = |id: &str, direction: Direction, newest: f64| {
+        let mut budget = BudgetScenario::new(id, 100.0, 1.0);
+        budget.direction = direction;
+        budget.threshold = match direction {
+            Direction::Max => 140.0,
+            Direction::Min => 60.0,
+        };
+        budget.figures = [99.0, 101.0, 100.0].repeat(20);
+        budget.figures[59] = newest;
+        budget
+    };
+    let (_, _host, setup) = changed_at(
+        59,
+        vec![
+            ending("lower-worse", Direction::Max, 130.0),
+            ending("lower-better", Direction::Max, 70.0),
+            ending("higher-worse", Direction::Min, 70.0),
+            ending("higher-better", Direction::Min, 130.0),
+        ],
+    );
+    let list = ask_json(
+        &setup,
+        "history-list",
+        &["history", "list", "--since", SINCE, "--until", UNTIL],
+    );
+    let change = ask_json(
+        &setup,
+        "history-change",
+        &[
+            "history", "change", "pull/1", "--unit", JUDGED, "--head", HEAD,
+        ],
+    );
+    for (id, state) in [
+        ("lower-worse", "worse"),
+        ("lower-better", "better"),
+        ("higher-worse", "worse"),
+        ("higher-better", "better"),
+    ] {
+        let (changed, listed) = (row(&change, id), row(&list, id));
+        assert_eq!(changed["state"], state, "{changed}");
+        let position = changed["position"].as_f64().expect("a position");
+        assert_eq!(position > 0.0, state == "worse", "{id}: {position}");
+        assert_eq!(changed["current"], listed["current"], "{id}");
+        assert_eq!(changed["position"], listed["position"], "{id}");
+    }
+}
+
+#[test]
+fn a_budget_worse_from_a_landed_commit_and_then_removed_reads_removed_in_every_answer() {
+    let worse = |id: &str| {
+        let mut budget = BudgetScenario::new(id, 100.0, 2.0);
+        budget.events.push(Event::Shift { at: 30, by: 10.0 });
+        budget
+    };
+    let mut gone = worse("gone");
+    gone.events.push(Event::Remove { at: 50 });
+    let (history, _host, setup) = changed_at(30, vec![gone, worse("kept")]);
+    let removed_at = json!(history.commit(50).committed_at);
+    let open = |row: &Value| row["regression"]["state"] == "open";
+
+    let landed = &history.commit(30).sha;
+    let change = ask_json(
+        &setup,
+        "history-change",
+        &[
+            "history", "change", "pull/1", "--unit", JUDGED, "--head", HEAD, "--commit", landed,
+        ],
+    );
+    let gone = row(&change, "gone");
+    assert_eq!(gone["state"], "normal", "{gone}");
+    assert_eq!(gone["removed"]["at"], removed_at);
+    assert!(!open(gone), "{gone}");
+    assert_eq!(row(&change, "kept")["state"], "worse");
+    assert!(open(row(&change, "kept")));
+    assert_eq!(change["totals"]["worse"], 1);
+
+    let window = ["--since", SINCE, "--until", UNTIL];
+    let budget = |id: &str| {
+        let mut args = vec!["history", "budget", id, "--unit", JUDGED];
+        args.extend(window);
+        ask_json(&setup, "history-budget", &args)
+    };
+    let gone = budget("gone");
+    assert_eq!(gone["row"]["state"], "normal", "{}", gone["row"]);
+    assert_eq!(gone["row"]["removed"]["at"], removed_at);
+    assert!(!open(&gone["row"]), "{}", gone["row"]);
+    assert_eq!(gone["regressions"], json!([]));
+    let kept = budget("kept");
+    assert_eq!(kept["row"]["state"], "worse");
+    assert_eq!(kept["regressions"][0]["state"], "open");
+
+    let mut args = vec!["history", "list"];
+    args.extend(window);
+    let list = ask_json(&setup, "history-list", &args);
+    assert_eq!(list["totals"]["budgets"], 1, "{list}");
+    assert_eq!(list["totals"]["worse"], 1);
+    assert_eq!(row(&list, "kept")["state"], "worse");
+    let mut args = vec!["history", "tree", "--unit", JUDGED];
+    args.extend(window);
+    assert_eq!(
+        ask_json(&setup, "history-tree", &args)["totals"]["worse"],
+        1
+    );
+
+    let mut args = vec!["history", "shifts"];
+    args.extend(window);
+    let shifts = ask_json(&setup, "history-shifts", &args);
+    let states: Vec<(&Value, &Value)> = shifts["shifts"]
+        .as_array()
+        .expect("shifts")
+        .iter()
+        .map(|shift| (&shift["id"], &shift["state"]))
+        .collect();
+    assert!(
+        states.contains(&(&json!("gone"), &json!("normal"))),
+        "{states:?}"
+    );
+    assert!(
+        states.contains(&(&json!("kept"), &json!("worse"))),
+        "{states:?}"
     );
 }

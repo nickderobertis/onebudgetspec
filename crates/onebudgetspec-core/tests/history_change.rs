@@ -2,14 +2,15 @@
 //! lands, against the base as it stood then; after, followed until the base confirms, fixes,
 //! accepts, measures differently or does not bear it out.
 
-use onebudgetspec_core::config::Analysis;
+use onebudgetspec_core::config::{Analysis, Sources};
 use onebudgetspec_core::history::{
-    BudgetRow, BudgetState, ChangeKind, ChangeQuery, ChangeState, HistoryChange, RegressionState,
-    Remeasure, SavedRuns, change,
+    self, AnalysisSettings, BudgetQuery, BudgetRow, BudgetState, ChangeKind, ChangeQuery,
+    ChangeState, HistoryChange, HistorySetup, ListQuery, Reader, RegressionState, Remeasure,
+    SavedRuns, ShiftsQuery, Window, analyse, change, overview,
 };
 use onebudgetspec_core::measured::MeasuredRun;
 use onebudgetspec_core::testing::{BudgetScenario, Event, Generated, Scenario};
-use onebudgetspec_core::{Verdict, judge};
+use onebudgetspec_core::{Direction, Verdict, judge};
 
 const UNIT: &str = "owner/repo";
 
@@ -393,4 +394,129 @@ fn after_landing_a_regression_opened_there_and_then_measured_differently_reads_n
     );
     // The reading taken before landing stays.
     assert_eq!(build.change.as_ref().unwrap().kind, ChangeKind::Result);
+}
+
+/// A budget steady around 100, its newest figure `newest`.
+fn ending(id: &str, direction: Direction, newest: f64) -> BudgetScenario {
+    let mut budget = budget(id, vec![]);
+    budget.direction = direction;
+    budget.threshold = match direction {
+        Direction::Max => 140.0,
+        Direction::Min => 60.0,
+    };
+    budget.figures = [99.0, 101.0, 100.0].repeat(20);
+    budget.figures[59] = newest;
+    budget
+}
+
+#[test]
+fn a_row_s_position_is_positive_when_worse_in_either_direction_as_the_list_gives_it() {
+    let generated = generate(
+        29,
+        60,
+        vec![
+            ending("lower-worse", Direction::Max, 130.0),
+            ending("lower-better", Direction::Max, 70.0),
+            ending("higher-worse", Direction::Min, 70.0),
+            ending("higher-better", Direction::Min, 130.0),
+        ],
+    );
+    // The change measures what the newest base run did, against the same step.
+    let saved = with(&generated, &pull_request(&generated, 59, "pr", &[], &[]));
+    let document = asked(&saved, &generated, &ChangeQuery::new("pr/12").head("pr"));
+    let settings = AnalysisSettings::default();
+    let base = analyse(&generated.base, &generated.saved(), None, &settings);
+    let window = Window::ending(generated.commit(59).committed_at + chrono::Duration::hours(1));
+    let listed = overview(&base, UNIT, &window).rows;
+    for (id, state) in [
+        ("lower-worse", BudgetState::Worse),
+        ("lower-better", BudgetState::Better),
+        ("higher-worse", BudgetState::Worse),
+        ("higher-better", BudgetState::Better),
+    ] {
+        let changed = row(&document, id);
+        assert_eq!(changed.state, state, "{id}");
+        let position = changed.position.expect("a position");
+        assert_eq!(
+            position > 0.0,
+            state == BudgetState::Worse,
+            "{id}: {position}"
+        );
+        let listed = listed
+            .iter()
+            .find(|row| row.id == id)
+            .expect("a listed row");
+        assert_eq!(changed.current, listed.current, "{id}");
+        assert_eq!(changed.baseline, listed.baseline, "{id}");
+        assert_eq!(changed.position, listed.position, "{id}");
+    }
+}
+
+#[test]
+fn a_regression_opened_at_the_landed_commit_ends_when_its_budget_is_removed() {
+    let shift = Event::Shift { at: 30, by: 10.0 };
+    let generated = generate(
+        31,
+        60,
+        vec![
+            budget("gone", vec![shift.clone(), Event::Remove { at: 50 }]),
+            budget("kept", vec![shift]),
+        ],
+    );
+    let run = pull_request(&generated, 30, "pr", &[], &[]);
+    let landed = ChangeQuery::new("pr/13")
+        .head("pr")
+        .landed(generated.commit(30).sha.clone());
+    let document = asked(&with(&generated, &run), &generated, &landed);
+    let removed_at = generated.commit(50).committed_at;
+    let gone = row(&document, "gone");
+    assert_eq!(gone.state, BudgetState::Normal);
+    assert_eq!(gone.removed.as_ref().expect("removed").at, removed_at);
+    assert!(gone.regression.is_none(), "{gone:?}");
+    // The reading taken before landing stays.
+    assert_eq!(gone.change.as_ref().unwrap().kind, ChangeKind::Result);
+    let kept = row(&document, "kept");
+    assert_eq!(kept.state, BudgetState::Worse);
+    assert!(kept.regression.as_ref().unwrap().is_open());
+    assert_eq!((document.totals.worse, document.totals.normal), (1, 1));
+
+    // Every question asked of the same saved runs agrees.
+    let store = generated.store(&[]).expect("a store");
+    let sources = Sources::new(env!("CARGO_MANIFEST_DIR"));
+    let setup = HistorySetup::default();
+    let reader = Reader::new(&store, &sources, &setup);
+    let unit = generated.base.repository.clone();
+    let (since, until) = (
+        Some(generated.commit(0).committed_at),
+        Some(generated.commit(59).committed_at + chrono::Duration::hours(1)),
+    );
+    let ask = |id: &str| {
+        let mut query = BudgetQuery::new(unit.clone(), id);
+        (query.since, query.until) = (since, until);
+        history::budget(&reader, &query).expect("an answer")
+    };
+    let gone = ask("gone");
+    assert_eq!(gone.row.state, BudgetState::Normal);
+    assert_eq!(gone.row.removed.as_ref().expect("removed").at, removed_at);
+    assert!(gone.row.regression.is_none(), "{:?}", gone.row);
+    assert!(gone.regressions.is_empty(), "{:?}", gone.regressions);
+    let kept = ask("kept");
+    assert_eq!(kept.row.state, BudgetState::Worse);
+    assert!(kept.regressions[0].is_open());
+
+    let mut query = ListQuery::default();
+    query.units = vec![unit.clone()];
+    (query.since, query.until) = (since, until);
+    let list = history::list(&reader, &query).expect("an answer");
+    let ids: Vec<&str> = list.rows.iter().map(|row| row.id.as_str()).collect();
+    assert_eq!(ids, ["kept"]);
+    assert_eq!((list.totals.budgets, list.totals.worse), (1, 1));
+
+    let mut query = ShiftsQuery::default();
+    query.units = vec![unit.clone()];
+    (query.since, query.until) = (since, until);
+    let shifts = history::shifts(&reader, &query).expect("an answer").shifts;
+    let state = |id: &str| shifts.iter().find(|shift| shift.id == id).unwrap().state;
+    assert_eq!(state("gone"), BudgetState::Normal);
+    assert_eq!(state("kept"), BudgetState::Worse);
 }

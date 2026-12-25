@@ -30,7 +30,8 @@
 //! follows the base:
 //!
 //! - a regression that opened at that commit gives its state: `worse` while open, `fixed`
-//!   or `accepted` once it closed so;
+//!   or `accepted` once it closed so, and `normal`, carrying `removed`, once a later base
+//!   commit no longer declares the budget while it is open;
 //! - once a later base commit measures the budget differently, or no longer declares it, a
 //!   row still reading `worse` reads `normal` and carries `remeasured` or `removed` with
 //!   that commit, whether or not the confirming results had all arrived;
@@ -48,7 +49,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::regressions::{Level, changed};
-use super::rows::{budget_row, rank, totals};
+use super::rows::{budget_row, rank, read_as_removed, totals};
 use super::{
     Base, BudgetHistory, BudgetRow, BudgetState, Change, Commit, Current, History, LimitChange,
     ListingIncomplete, MeasuredAs, NOT_COMPARABLE, PastFoldLimit, Reading, Regression,
@@ -880,6 +881,12 @@ impl Following<'_> {
             return;
         }
         if let Some(regression) = self.opened_here(budget) {
+            // A removal ends an open regression.
+            if let Some(removed) = budget.removed.as_ref().filter(|_| regression.is_open()) {
+                row.state = BudgetState::Normal;
+                read_as_removed(row, removed);
+                return;
+            }
             row.state = match regression.state {
                 RegressionState::Open => BudgetState::Worse,
                 RegressionState::Fixed => BudgetState::Fixed,
@@ -900,8 +907,7 @@ impl Following<'_> {
             .as_ref()
             .filter(|removed| removed.at >= self.commit.committed_at)
         {
-            row.state = BudgetState::Normal;
-            row.removed = Some(removed.clone());
+            read_as_removed(row, removed);
             return;
         }
         if let Some(remeasured) = self.later_remeasure(budget) {

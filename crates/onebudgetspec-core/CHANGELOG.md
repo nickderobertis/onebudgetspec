@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- *(history)* a `history-change` row's `position` is positive when worse under `min` too, as in `history-list`; so is `Standing::Judged`'s
+- *(history)* a budget that was worse and is then removed reads as removed in every history document: `normal` with `removed` set and no open regression. The Rust `history::row` still gives its state as it stood before the removal
+
 ## [0.4.3](https://github.com/nickderobertis/onebudgetspec/compare/v0.4.2...v0.4.3) - 2026-12-24
 
 ### Fixed

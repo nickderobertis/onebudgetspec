@@ -848,8 +848,8 @@ pub struct Current {
 pub enum Standing {
     /// Against the newest step.
     Judged {
-        /// Its distance from the step's mean in multiples of noise, signed, at most
-        /// [`LARGEST_RATIO`] either way.
+        /// Its distance from the step's mean in multiples of noise, signed, positive meaning
+        /// worse whatever the direction, at most [`LARGEST_RATIO`] either way.
         position: f64,
         /// A change of kind [`ChangeKind::Result`] when it lies outside the expected range.
         change: Option<Change>,
@@ -2654,22 +2654,13 @@ fn judge_current(
         (Baseline::Learning { reason }, _) => return unjudged(reading, reason),
         (Baseline::Steady, None) => return unjudged(reading, "no baseline step"),
     };
-    let amount = value - step.mean;
-    if !amount.is_finite() {
+    let Some(position) = rows::position_of(settings, budget.direction, value, step) else {
         return unjudged(
             reading,
             "the result's difference from its baseline exceeds the largest finite number",
         );
-    }
-    let level = steps::Level {
-        mean: step.mean,
-        sd: step.sd,
-        noise: step.noise,
-        low: step.low,
-        high: step.high,
     };
-    let noise = steps::moved_noise(&level, value, settings);
-    let position = steps::ratio(amount, noise).copysign(amount);
+    let amount = value - step.mean;
     let outside = value < step.low || value > step.high;
     Current {
         reading,

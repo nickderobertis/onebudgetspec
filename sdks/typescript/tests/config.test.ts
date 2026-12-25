@@ -244,7 +244,8 @@ test("a shown configuration the binary's own reader refuses is rejected", async 
     const refused = await rejection(configShow({ binary }), OnebudgetspecError);
     expect(refused.message).toContain("no valid config-show");
   }
-});
+  // Eight processes in turn, past the default 5 seconds on a slow Windows host.
+}, 60_000);
 
 test("a setting the SDK cannot pass is refused before anything runs", async () => {
   const noBinary = join(scratch(), "no-binary-runs");
