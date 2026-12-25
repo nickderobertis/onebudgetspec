@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.5](https://github.com/nickderobertis/onebudgetspec/compare/v0.4.4...v0.4.5) - 2026-12-25
+
+### Performance
+
+- *(core)* look up each result's budget by key when validating a run ([#135](https://github.com/nickderobertis/onebudgetspec/pull/135))
+
 ### Performance
 
 - *(history)* checking a saved run finds each result's budget in constant time, so it grows linearly with the run's budgets
