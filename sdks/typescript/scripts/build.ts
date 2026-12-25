@@ -5,7 +5,8 @@
 // into a fresh staging directory, then renames each file over its dist/ counterpart and
 // removes what the new build no longer has. A rename replaces a file in one step, so a task
 // importing dist/index.js while another rebuilds it, as `github-workflows:budgets` does
-// beside the packaging journeys, reads either the old build or the new one.
+// beside the packaging journeys, reads either the old build or the new one. Windows can refuse
+// to replace a file while another process has it open, so a refused rename is tried again.
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
@@ -30,6 +31,29 @@ function files(dir: string): string[] {
     .map((entry) => relative(dir, join(entry.parentPath, entry.name)));
 }
 
+/** How long a refused rename is tried again before the build fails with its error. */
+const RENAME_WAIT_MS = 2_000;
+const RENAME_RETRY_MS = 10;
+/** The codes a rename is refused with while another process has the file open. */
+const IN_USE = new Set(["EPERM", "EACCES", "EBUSY"]);
+
+/** Rename `from` over `to`, waiting up to `RENAME_WAIT_MS` for a reader to let go of `to`. */
+function replace(from: string, to: string): void {
+  const deadline = performance.now() + RENAME_WAIT_MS;
+  while (true) {
+    try {
+      renameSync(from, to);
+      return;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code ?? "";
+      if (!IN_USE.has(code) || performance.now() >= deadline) {
+        throw error;
+      }
+      Bun.sleepSync(RENAME_RETRY_MS);
+    }
+  }
+}
+
 // node_modules/ is ignored, never packed and on dist/'s filesystem, so a rename cannot cross
 // devices; a directory per build keeps two concurrent builds apart.
 const cache = join(ROOT, "node_modules", ".cache");
@@ -42,7 +66,7 @@ try {
   const built = files(stage);
   for (const file of built) {
     mkdirSync(dirname(join(DIST, file)), { recursive: true });
-    renameSync(join(stage, file), join(DIST, file));
+    replace(join(stage, file), join(DIST, file));
   }
   const kept = new Set(built);
   for (const file of files(DIST)) {
