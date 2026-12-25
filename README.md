@@ -741,7 +741,8 @@ or better.
 
 A budget that is removed, renamed or moved leaves every row and count. It is answered by its
 old file and id, `history budget --unit R ID --file FILE`, and listed in an export's
-`removed`. A rename or a move is a new budget, whose history starts fresh.
+`removed`. One that was worse is then `normal`, with no regression open. A rename or a move
+is a new budget, whose history starts fresh.
 
 ### Regressions
 

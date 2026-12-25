@@ -38,7 +38,7 @@ use super::documents::{
     HistoryBudget, HistoryIndex, HistoryList, HistoryShifts, HistoryTree, HistoryUnavailable,
     IndexChange, IndexRemoved, IndexRow, ListedUnit, Shift, ShiftsUnit, TreeChild, TreeKind,
 };
-use super::rows::{budget_row, position_of};
+use super::rows::{budget_row, position_of, read_as_removed};
 use super::store::{held_opened, held_rebuilt};
 use super::{
     AnalysisSettings, Baseline, BudgetHistory, BudgetRow, BudgetState, ChangeKind, ChangeQuery,
@@ -1219,8 +1219,11 @@ fn budget_document(
     window: &Window,
 ) -> HistoryBudget {
     let base = &described.held.base;
-    let row = budget_row(described.settings, budget, described.unit, window)
+    let mut row = budget_row(described.settings, budget, described.unit, window)
         .unwrap_or_else(|| unreachable_row(budget));
+    if let Some(removed) = &budget.removed {
+        read_as_removed(&mut row, removed);
+    }
     let positions: HashMap<&str, usize> = base
         .commits
         .iter()
@@ -1283,7 +1286,10 @@ fn budget_document(
         regressions: budget
             .stretches
             .iter()
-            .flat_map(|stretch| stretch.regressions.iter().cloned())
+            .flat_map(|stretch| &stretch.regressions)
+            // A removal ends an open regression.
+            .filter(|regression| budget.removed.is_none() || !regression.is_open())
+            .cloned()
             .collect(),
         limits: limits_of(base, &positions, budget),
         limit_known_from: budget.limit_known_from.clone(),
@@ -1505,6 +1511,11 @@ fn budget_shifts(unit: &str, budget: &BudgetHistory, window: &Window) -> Vec<Shi
             if found.change.kind == ChangeKind::Result || !window.contains(found.begins) {
                 continue;
             }
+            let state = match found_state(stretch, found) {
+                // A removal ends the regression it opened.
+                BudgetState::Worse if budget.removed.is_some() => BudgetState::Normal,
+                state => state,
+            };
             shifts.push(Shift {
                 unit: unit.to_owned(),
                 file: budget.file.clone(),
@@ -1512,7 +1523,7 @@ fn budget_shifts(unit: &str, budget: &BudgetHistory, window: &Window) -> Vec<Shi
                 commit: suspect(stretch, found),
                 at: found.begins,
                 gradual: found.change.kind == ChangeKind::Gradual,
-                state: found_state(stretch, found),
+                state,
                 noise_ratio: found.change.noise_ratio,
             });
         }
