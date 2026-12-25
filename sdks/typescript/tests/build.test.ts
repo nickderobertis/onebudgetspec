@@ -12,7 +12,7 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { WINDOWS } from "./helpers.ts";
 
 const ROOT = join(import.meta.dir, "..");
@@ -67,22 +67,26 @@ test("a rebuild never leaves dist/index.js missing or partial, and drops stale f
 }, 60_000);
 
 /**
- * Build a copy of the SDK whose dist/ refuses every rename from before the build starts, and
- * lift that `liftAfter` milliseconds after the new build is staged, or never. The copy sits
- * under node_modules/, where its imports resolve, so no other task reads or builds its dist/.
+ * Build a copy of the SDK whose dist/ refuses a rename from before the build starts, and lift
+ * that `liftAfter` milliseconds after the new build is staged, or never. Unix refuses it by the
+ * directory's mode; Windows, which has no such mode, by a directory standing at index.js, where
+ * a file cannot be renamed. The copy sits under node_modules/, where its imports resolve, so no
+ * other task reads or builds its dist/.
  */
 async function buildRefused(liftAfter: number | undefined) {
   const cache = join(ROOT, "node_modules", ".cache");
   mkdirSync(cache, { recursive: true });
   const copy = mkdtempSync(join(cache, "build-test-"));
   const dist = join(copy, "dist");
+  const entry = join(dist, "index.js");
+  const old = WINDOWS ? join(entry, "old.js") : entry;
   try {
     for (const part of ["package.json", "tsconfig.json", "tsconfig.build.json", "scripts", "src"]) {
       cpSync(join(ROOT, part), join(copy, part), { recursive: true });
     }
-    mkdirSync(dist);
-    writeFileSync(join(dist, "index.js"), "old\n");
-    chmodSync(dist, 0o555);
+    mkdirSync(dirname(old), { recursive: true });
+    writeFileSync(old, "old\n");
+    if (!WINDOWS) chmodSync(dist, 0o555);
     const child = spawn(process.execPath, ["scripts/build.ts"], {
       cwd: copy,
       stdio: ["ignore", "ignore", "pipe"],
@@ -99,37 +103,28 @@ async function buildRefused(liftAfter: number | undefined) {
         readdirSync(stages).some((stage) => existsSync(join(stages, stage, "index.d.ts")));
       while (child.exitCode === null && !staged()) await Bun.sleep(5);
       await Bun.sleep(liftAfter);
-      chmodSync(dist, 0o755);
+      if (WINDOWS) rmSync(entry, { recursive: true });
+      else chmodSync(dist, 0o755);
     }
     const status = await exited;
-    return { status, stderr, entry: readFileSync(join(dist, "index.js"), "utf8") };
+    return { status, stderr, left: readFileSync(liftAfter === undefined ? old : entry, "utf8") };
   } finally {
-    chmodSync(dist, 0o755);
+    if (!WINDOWS) chmodSync(dist, 0o755);
     rmSync(copy, { recursive: true, force: true });
   }
 }
 
-// Gated to Unix, where a directory's mode refuses a rename with EACCES on demand. On Windows
-// the refusal comes from the reader in the test above, which meets it there.
-test.skipIf(WINDOWS)(
-  "a rename refused for a moment is tried again until it succeeds",
-  async () => {
-    const { status, stderr, entry } = await buildRefused(500);
-    expect(stderr).toBe("");
-    expect(status).toBe(0);
-    expect(entry).toContain("export");
-  },
-  60_000,
-);
+test("a rename refused for a moment is tried again until it succeeds", async () => {
+  const { status, stderr, left } = await buildRefused(500);
+  expect(stderr).toBe("");
+  expect(status).toBe(0);
+  expect(left).toContain("export");
+}, 60_000);
 
-test.skipIf(WINDOWS)(
-  "a rename that stays refused fails the build saying what to do, keeping the old file",
-  async () => {
-    const { status, stderr, entry } = await buildRefused(undefined);
-    expect(status).toBe(1);
-    expect(stderr).toMatch(/build: cannot replace .*index\.js: .*EACCES/);
-    expect(stderr).toContain("check that its directory is writable, and re-run `bun run build`");
-    expect(entry).toBe("old\n");
-  },
-  60_000,
-);
+test("a rename that stays refused fails the build saying what to do, keeping the old file", async () => {
+  const { status, stderr, left } = await buildRefused(undefined);
+  expect(status).toBe(1);
+  expect(stderr).toMatch(/build: cannot replace .*: .*(EACCES|EPERM)/);
+  expect(stderr).toContain("check that its directory is writable, and re-run `bun run build`");
+  expect(left).toBe("old\n");
+}, 60_000);
