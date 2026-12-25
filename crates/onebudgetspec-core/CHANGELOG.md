@@ -7,14 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Performance
+
+- *(history)* checking a saved run finds each result's budget in constant time, so it grows linearly with the run's budgets
+
+## [0.4.4](https://github.com/nickderobertis/onebudgetspec/compare/v0.4.3...v0.4.4) - 2026-12-25
+
+### Fixed
+
+- *(history)* sign change positions by direction and end a removed budget's regression ([#132](https://github.com/nickderobertis/onebudgetspec/pull/132))
+
 ### Fixed
 
 - *(history)* a `history-change` row's `position` is positive when worse under `min` too, as in `history-list`; so is `Standing::Judged`'s
 - *(history)* a budget that was worse and is then removed reads as removed in every history document: `normal` with `removed` set and no open regression. The Rust `history::row` still gives its state as it stood before the removal
-
-### Performance
-
-- *(history)* checking a saved run finds each result's budget in constant time, so it grows linearly with the run's budgets
 
 ## [0.4.3](https://github.com/nickderobertis/onebudgetspec/compare/v0.4.2...v0.4.3) - 2026-12-24
 

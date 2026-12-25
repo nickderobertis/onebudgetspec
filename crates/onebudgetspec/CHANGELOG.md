@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.4](https://github.com/nickderobertis/onebudgetspec/compare/v0.4.3...v0.4.4) - 2026-12-25
+
+### Fixed
+
+- *(history)* sign change positions by direction and end a removed budget's regression ([#132](https://github.com/nickderobertis/onebudgetspec/pull/132))
+
 ## [0.4.3](https://github.com/nickderobertis/onebudgetspec/compare/v0.4.2...v0.4.3) - 2026-12-24
 
 ### Fixed
