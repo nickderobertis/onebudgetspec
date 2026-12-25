@@ -291,13 +291,27 @@ fn renewed_past_fifteen_seconds(host: &Host, setup: &Setup, op: &str, round: &st
     let first = Watched::start(Program::Binary, setup);
     until(&format!("the provider holds {op}"), || host.held_any(op));
     let granted = Instant::now();
-    let second = Watched::start(Program::Binary, setup);
-    until("the second waits", || second.says(WAITING));
-    let asked = host.count(op);
-    let initial = stamps(setup);
+    // Read before the second starts, which can take past the first renewal on a slow host.
+    let mut initial = Vec::new();
+    until("the claim's stamp is read", || {
+        initial = stamps(setup);
+        !initial.is_empty()
+    });
     assert_eq!(initial.len(), 1, "one claim is held: {initial:?}");
     let (mark, expires) = initial[0].clone();
     let mut renewed_by = None;
+    let second = Watched::start(Program::Binary, setup);
+    until("the second waits", || {
+        if renewed_by.is_none()
+            && stamps(setup)
+                .iter()
+                .any(|(held, until)| *held == mark && *until > expires)
+        {
+            renewed_by = Some(granted.elapsed());
+        }
+        second.says(WAITING)
+    });
+    let asked = host.count(op);
     while granted.elapsed() < Duration::from_secs(17) {
         let now = stamps(setup);
         // A stamp being replaced can be unreadable for a moment, as on Windows.
