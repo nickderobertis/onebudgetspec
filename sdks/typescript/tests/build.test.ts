@@ -123,11 +123,12 @@ test.skipIf(WINDOWS)(
 );
 
 test.skipIf(WINDOWS)(
-  "a rename that stays refused fails the build with its error, keeping the old file",
+  "a rename that stays refused fails the build saying what to do, keeping the old file",
   async () => {
     const { status, stderr, entry } = await buildRefused(undefined);
     expect(status).toBe(1);
-    expect(stderr).toContain("EACCES");
+    expect(stderr).toMatch(/build: cannot replace .*index\.js: .*EACCES/);
+    expect(stderr).toContain("check that its directory is writable, and re-run `bun run build`");
     expect(entry).toBe("old\n");
   },
   60_000,

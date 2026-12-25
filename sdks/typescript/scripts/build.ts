@@ -31,7 +31,8 @@ function files(dir: string): string[] {
     .map((entry) => relative(dir, join(entry.parentPath, entry.name)));
 }
 
-/** How long a refused rename is tried again before the build fails with its error. */
+// A reader holds a dist/ file for milliseconds, so a refusal that outlasts this is a held lock or
+// a permission, which waiting longer does not clear.
 const RENAME_WAIT_MS = 2_000;
 const RENAME_RETRY_MS = 10;
 /** The codes a rename is refused with while another process has the file open. */
@@ -45,9 +46,12 @@ function replace(from: string, to: string): void {
       renameSync(from, to);
       return;
     } catch (error) {
-      const code = (error as NodeJS.ErrnoException).code ?? "";
-      if (!IN_USE.has(code) || performance.now() >= deadline) {
-        throw error;
+      const inUse = error instanceof Error && "code" in error && IN_USE.has(String(error.code));
+      if (!inUse || performance.now() >= deadline) {
+        throw new Error(
+          `build: cannot replace ${to}: ${error}; close any program that has it open, check that its directory is writable, and re-run \`bun run build\``,
+          { cause: error },
+        );
       }
       Bun.sleepSync(RENAME_RETRY_MS);
     }
