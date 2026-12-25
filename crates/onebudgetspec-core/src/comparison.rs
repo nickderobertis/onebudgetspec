@@ -533,20 +533,16 @@ pub fn validate_run(run: &BudgetRun) -> Result<(), String> {
     {
         return Err("invalid enforcement exclusion label".into());
     }
-    let mut keys = std::collections::BTreeSet::new();
+    let mut budgets = std::collections::HashMap::with_capacity(run.catalog.len());
     for b in &run.catalog {
         validate_declaration(b, id_pattern, unit_pattern)?;
-        if !keys.insert((&b.file, &b.id)) {
+        if budgets.insert((&b.file, &b.id), b).is_some() {
             return Err("nonfinite threshold or duplicate catalog entry".into());
         }
     }
     let mut measured = std::collections::BTreeSet::new();
     for r in &run.results.results {
-        let Some(b) = run
-            .catalog
-            .iter()
-            .find(|b| b.file == r.file && b.id == r.id)
-        else {
+        let Some(b) = budgets.get(&(&r.file, &r.id)) else {
             return Err("result absent from catalog".into());
         };
         validate_result(r)?;
@@ -568,7 +564,7 @@ pub fn validate_run(run: &BudgetRun) -> Result<(), String> {
     }
     let mut unavailable = std::collections::BTreeSet::new();
     for item in &run.unavailable {
-        if !keys.contains(&(&item.file, &item.id))
+        if !budgets.contains_key(&(&item.file, &item.id))
             || !unavailable.insert((&item.file, &item.id))
             || item.reason.trim().is_empty()
             || measured.contains(&(&item.file, &item.id))
@@ -578,7 +574,7 @@ pub fn validate_run(run: &BudgetRun) -> Result<(), String> {
     }
     let mut noted = std::collections::BTreeSet::new();
     for item in &run.result_notes {
-        if !keys.contains(&(&item.file, &item.id))
+        if !budgets.contains_key(&(&item.file, &item.id))
             || !noted.insert((&item.file, &item.id))
             || item.note.trim().is_empty()
         {

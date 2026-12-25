@@ -325,6 +325,92 @@ fn rolling_history_rejects_invalid_headers_duplicates_and_nested_runs() {
     assert!(validate_run(&run).is_err());
 }
 
+/// A run of `keys`' budgets in that order, each with a limit and unit of its own, whose
+/// results are saved in the reverse order.
+fn run_of(keys: &[(&str, &str)]) -> BudgetRun {
+    let mut run = observation(15.0);
+    let (budget, result) = (run.catalog.remove(0), run.results.results.remove(0));
+    for (at, (file, id)) in (1_u32..).zip(keys) {
+        let mut budget = budget.clone();
+        budget.file = (*file).into();
+        budget.id = (*id).into();
+        budget.threshold = f64::from(at);
+        budget.unit = format!("unit-{at}");
+        let mut result = result.clone();
+        result.file.clone_from(&budget.file);
+        result.id.clone_from(&budget.id);
+        result.threshold = budget.threshold;
+        result.unit.clone_from(&budget.unit);
+        run.catalog.push(budget);
+        run.results.results.insert(0, result);
+        set_actual(&mut run, 15.0);
+    }
+    run
+}
+
+const KEYS: [(&str, &str); 4] = [
+    ("b/budgets.yaml", "latency"),
+    ("a/budgets.yaml", "size"),
+    ("a/budgets.yaml", "latency"),
+    ("b/budgets.yaml", "size"),
+];
+
+/// Each result is held to the budget of its own file and id, wherever in the catalog that is.
+#[test]
+fn results_naming_known_budgets_are_each_held_to_their_own() {
+    let run = run_of(&KEYS);
+    assert_eq!(validate_run(&run), Ok(()));
+    // `latency` in one file declared as `latency` in the other is.
+    let mut swapped = run;
+    let (first, third) = (swapped.catalog[0].clone(), swapped.catalog[2].clone());
+    swapped.catalog[0].file = third.file;
+    swapped.catalog[2].file = first.file;
+    assert_eq!(
+        validate_run(&swapped),
+        Err("latency: invalid or mismatched result".into())
+    );
+}
+
+#[test]
+fn a_result_naming_an_unknown_budget_is_refused() {
+    let absent = Err("result absent from catalog".into());
+    let mut unknown_id = run_of(&KEYS);
+    unknown_id.results.results[2].id = "unlisted".into();
+    assert_eq!(validate_run(&unknown_id), absent);
+    // Its id and its file are each in the catalog, but not together.
+    let mut unknown_file = run_of(&KEYS[..3]);
+    unknown_file.results.results[1].file = "b/budgets.yaml".into();
+    assert_eq!(validate_run(&unknown_file), absent);
+    // Absence is told before anything else wrong with that result, and after anything wrong
+    // with an earlier one.
+    unknown_id.results.results[2].verdict = Verdict::Within;
+    assert_eq!(validate_run(&unknown_id), absent);
+    unknown_id.results.results[0].unit = "bytes".into();
+    assert_eq!(
+        validate_run(&unknown_id),
+        Err("size: invalid or mismatched result".into())
+    );
+}
+
+#[test]
+fn a_budget_appearing_twice_is_refused() {
+    let twice = Err("nonfinite threshold or duplicate catalog entry".into());
+    let mut run = run_of(&KEYS);
+    run.catalog.push(run.catalog[1].clone());
+    assert_eq!(validate_run(&run), twice);
+    // Neither another declaration under the same name nor an unknown result changes that.
+    run.catalog[4].threshold = 99.0;
+    run.results.results[0].id = "unlisted".into();
+    assert_eq!(validate_run(&run), twice);
+    let mut measured_twice = run_of(&KEYS);
+    let again = measured_twice.results.results[2].clone();
+    measured_twice.results.results.push(again);
+    assert_eq!(
+        validate_run(&measured_twice),
+        Err("size: invalid or mismatched result".into())
+    );
+}
+
 #[test]
 fn markdown_escapes_saved_paths_error_reasons_and_provenance() {
     let mut input = saved(0);
