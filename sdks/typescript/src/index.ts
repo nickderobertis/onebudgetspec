@@ -103,7 +103,7 @@ export type Measure = ListedBudget["measure"];
 export type Layer = Setting["layer"];
 
 /** The version of this package, which releases in lock step with the `onebudgetspec` binary. */
-export const VERSION = "0.4.3";
+export const VERSION = "0.4.4";
 
 export type {
   BudgetRun,
