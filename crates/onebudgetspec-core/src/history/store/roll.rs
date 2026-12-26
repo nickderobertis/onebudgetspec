@@ -996,12 +996,20 @@ impl<'a> Roller<'a> {
         stored
     }
 
-    /// `runs` by their commit's place on the branch, the first of each commit.
+    /// `runs` by their commit's place on the branch, the run of each commit a fold of them all
+    /// keeps: its newest attempt.
     fn placed(&self, runs: impl IntoIterator<Item = MeasuredRun>) -> BTreeMap<usize, MeasuredRun> {
-        let mut placed = BTreeMap::new();
+        fn precedence(run: &MeasuredRun) -> (u32, Option<DateTime<Utc>>, &str) {
+            (run.run.attempt, completed(run), &run.run.run_id)
+        }
+        let mut placed: BTreeMap<usize, MeasuredRun> = BTreeMap::new();
         for run in runs {
-            if let Some(at) = self.place.get(run.run.head_sha.as_str()) {
-                placed.entry(*at).or_insert(run);
+            if let Some(at) = self.place.get(run.run.head_sha.as_str())
+                && placed
+                    .get(at)
+                    .is_none_or(|held| precedence(&run) > precedence(held))
+            {
+                placed.insert(*at, run);
             }
         }
         placed
@@ -1130,13 +1138,9 @@ impl Seen {
     fn take(&mut self, head_sha: &str, push: BasePush) {
         fn saved(push: &BasePush) -> Option<(Option<DateTime<Utc>>, u32, &str)> {
             match push {
-                BasePush::Run { run, .. } => Some((
-                    DateTime::parse_from_rfc3339(&run.run.completed_at)
-                        .ok()
-                        .map(|time| time.with_timezone(&Utc)),
-                    run.run.attempt,
-                    &run.run.run_id,
-                )),
+                BasePush::Run { run, .. } => {
+                    Some((completed(run), run.run.attempt, &run.run.run_id))
+                }
                 BasePush::Skipped { .. } => None,
             }
         }
@@ -1148,6 +1152,13 @@ impl Seen {
             self.pushes.insert(head_sha.to_owned(), push);
         }
     }
+}
+
+/// When `run` ended, where it says so in a time that reads.
+fn completed(run: &MeasuredRun) -> Option<DateTime<Utc>> {
+    DateTime::parse_from_rfc3339(&run.run.completed_at)
+        .ok()
+        .map(|time| time.with_timezone(&Utc))
 }
 
 fn same_run(one: &MeasuredRun, other: &MeasuredRun) -> bool {
