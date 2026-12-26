@@ -1,7 +1,7 @@
 //! Writing a base push's rolling entry: everything since the newest checkpoint, rolled forward
 //! from the entry of the push before.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::num::NonZeroU32;
 use std::path::Path;
@@ -295,6 +295,15 @@ struct Seen {
     later: Option<String>,
 }
 
+/// What earlier files hold for a new checkpoint to start from.
+#[derive(Default)]
+struct Earlier {
+    /// The compact history folded onto.
+    pack: Option<HistoryPack>,
+    /// Runs held one by one elsewhere, by their commit's place on the branch.
+    runs: BTreeMap<usize, MeasuredRun>,
+}
+
 /// The checkpoint before a new one.
 enum CheckpointBefore {
     /// Its compact history; `None` where the branch had none yet.
@@ -576,7 +585,11 @@ impl<'a> Roller<'a> {
                         unplaced: placeable,
                     };
                     let entries = &listed.rolling.entries;
-                    match self.checkpointed(pack.map(|pack| *pack), &seen, start, reach, entries) {
+                    let earlier = Earlier {
+                        pack: pack.map(|pack| *pack),
+                        ..Earlier::default()
+                    };
+                    match self.checkpointed(earlier, &seen, start, reach, entries) {
                         Err(error) if after > 0 => notes.push(put_off(after, &error)),
                         written => return written,
                     }
@@ -766,31 +779,44 @@ impl<'a> Roller<'a> {
         }
     }
 
-    /// The push's entry holding a new checkpoint: `seen`'s pushes from place `start`, then this
-    /// one, folded onto `pack`.
+    /// The push's entry holding a new checkpoint: `earlier`, `seen`'s pushes from place `start`,
+    /// then this one, folded oldest first.
     fn checkpointed(
         &self,
-        mut pack: Option<HistoryPack>,
+        earlier: Earlier,
         seen: &Seen,
         start: usize,
         listed: Listed,
         entries: &[ListedEntry],
     ) -> Result<RolledPush, HistoryError> {
         let mut notes = Vec::new();
-        let own = Update::new(self.push.run.clone(), self.push.filled.clone());
-        let pushes = self.commits[start..]
+        let (mut pack, mut runs) = self.filled_in(earlier);
+        let own_place = self.commits.len() - 1;
+        let mut pushes: BTreeMap<usize, Update> = self
+            .commits
             .iter()
-            .filter(|commit| commit.sha != self.own().sha)
-            .filter_map(|commit| match seen.pushes.get(&commit.sha)? {
+            .enumerate()
+            .skip(start)
+            .filter_map(|(at, commit)| match seen.pushes.get(&commit.sha)? {
                 BasePush::Run { run, filled } => {
-                    Some(Update::new(run.as_ref().clone(), filled.clone()))
+                    Some((at, Update::new(run.as_ref().clone(), filled.clone())))
                 }
                 BasePush::Skipped { .. } => None,
-            });
-        for push in pushes.chain(std::iter::once(own)) {
-            if let Some(packed) = fold_push(pack.as_ref(), &push, self.commits) {
-                pack = Some(packed.history);
-                notes = packed.notes;
+            })
+            .collect();
+        pushes.insert(
+            own_place,
+            Update::new(self.push.run.clone(), self.push.filled.clone()),
+        );
+        runs.retain(|at, run| pushes.get(at).is_none_or(|push| !same_run(&push.run, run)));
+        // A fold takes every commit after the one it folds to be older than the branch.
+        for at in 0..=own_place {
+            let alone = runs.remove(&at).map(|run| Update::new(run, Vec::new()));
+            for update in alone.into_iter().chain(pushes.remove(&at)) {
+                if let Some(packed) = fold_push(pack.as_ref(), &update, self.commits) {
+                    pack = Some(packed.history);
+                    notes = packed.notes;
+                }
             }
         }
         let own = self.own();
@@ -904,13 +930,14 @@ impl<'a> Roller<'a> {
             .next()
             .map(|(key, framed, _)| reader.checkpoint_pack(&key, framed))
             .transpose()?;
-        let mut others = Vec::new();
-        for (key, framed, _) in packs {
-            others.extend(reader.checkpoint_pack(&key, framed)?.runs());
-        }
-        if pack.is_none() {
-            others = self.twenty_commits(&results)?;
-            if others.is_empty() && self.commits.len() < self.every {
+        let earlier = if let Some(newest) = pack {
+            let others = packs
+                .map(|(key, framed, _)| reader.checkpoint_pack(&key, framed))
+                .collect::<Result<Vec<_>, _>>()?;
+            self.overlapping(newest, others)
+        } else {
+            let runs = self.placed(self.twenty_commits(&results)?);
+            if runs.is_empty() && self.commits.len() < self.every {
                 let rolled = Rolled {
                     checkpoint: None,
                     commits: self.rolled_commits(&seen, 0),
@@ -920,9 +947,9 @@ impl<'a> Roller<'a> {
                 };
                 return Ok(self.saved(rolled, None, Vec::new()));
             }
-        }
-        let pack = self.with_others(pack, others);
-        self.checkpointed(pack, &seen, start, listed, &rolling.entries)
+            Earlier { pack: None, runs }
+        };
+        self.checkpointed(earlier, &seen, start, listed, &rolling.entries)
     }
 
     /// The entries of `rolling` as accounted for by a history read whole up to this push: each
@@ -969,26 +996,100 @@ impl<'a> Roller<'a> {
         stored
     }
 
-    /// `pack` with each of `others` whose commit it lacks, as where two checkpoints overlapped.
-    fn with_others(
-        &self,
-        mut pack: Option<HistoryPack>,
-        others: Vec<MeasuredRun>,
-    ) -> Option<HistoryPack> {
-        let held: HashSet<String> = pack
-            .iter()
-            .flat_map(HistoryPack::runs)
-            .map(|run| run.run.head_sha)
-            .collect();
-        for run in others {
-            if !held.contains(&run.run.head_sha) {
-                let alone = Update::new(run, Vec::new());
-                if let Some(packed) = fold_push(pack.as_ref(), &alone, self.commits) {
-                    pack = Some(packed.history);
+    /// `runs` by their commit's place on the branch, the first of each commit.
+    fn placed(&self, runs: impl IntoIterator<Item = MeasuredRun>) -> BTreeMap<usize, MeasuredRun> {
+        let mut placed = BTreeMap::new();
+        for run in runs {
+            if let Some(at) = self.place.get(run.run.head_sha.as_str()) {
+                placed.entry(*at).or_insert(run);
+            }
+        }
+        placed
+    }
+
+    /// What `newest` and `others`, the checkpoints that overlap it, newest first, hold together.
+    /// The oldest that counts all the ones after it dropped is folded onto, so that the runs
+    /// they still hold follow it in order.
+    fn overlapping(&self, newest: HistoryPack, others: Vec<HistoryPack>) -> Earlier {
+        let runs = self.placed(
+            std::iter::once(&newest)
+                .chain(&others)
+                .flat_map(runs_with_settings),
+        );
+        let pack = others.into_iter().fold(newest, |newer, older| {
+            if self.counts_dropped(&older, &newer) {
+                older
+            } else {
+                newer
+            }
+        });
+        Earlier {
+            pack: Some(pack),
+            runs,
+        }
+    }
+
+    /// Whether `older` counts every measurement `newer` holds only as carried history. That
+    /// history names no run, so the two are compared by how many each budget has.
+    fn counts_dropped(&self, older: &HistoryPack, newer: &HistoryPack) -> bool {
+        let dropped = carried_measurements(newer);
+        if dropped.is_empty() {
+            return true;
+        }
+        let place = |sha: Option<&str>| sha.and_then(|sha| self.place.get(sha)).copied();
+        let (Some(oldest_held), Some(through)) =
+            (place(newer.oldest_sha()), place(older.newest_sha()))
+        else {
+            return false;
+        };
+        // Steps left out of `newer` are in no count, so a gap between the two is looked for too.
+        if through + 1 < oldest_held {
+            return false;
+        }
+        let mut counted = carried_measurements(older);
+        for (_, run) in self.placed(older.runs()).range(..oldest_held) {
+            for result in &run.run.results.results {
+                if result.actual.is_some() {
+                    *counted
+                        .entry((result.file.clone(), result.id.clone()))
+                        .or_default() += 1;
                 }
             }
         }
-        pack
+        dropped
+            .iter()
+            .all(|(budget, count)| counted.get(budget).is_some_and(|held| held >= count))
+    }
+
+    /// `earlier`'s compact history with those of its runs up to that history's newest commit it
+    /// does not count yet filled in, and the runs after it. Where it carries history, that
+    /// counts every commit before its oldest run.
+    fn filled_in(&self, earlier: Earlier) -> (Option<HistoryPack>, BTreeMap<usize, MeasuredRun>) {
+        let Earlier { pack, mut runs } = earlier;
+        let Some(mut pack) = pack else {
+            return (None, runs);
+        };
+        let held = self.placed(runs_with_settings(&pack));
+        let Some((newest, newest_run)) = held.last_key_value() else {
+            return (Some(pack), runs);
+        };
+        let later = runs.split_off(&(newest + 1));
+        let counted = if pack.carried_budgets().is_empty() {
+            0
+        } else {
+            held.first_key_value().map_or(0, |(oldest, _)| *oldest)
+        };
+        for (at, run) in runs.split_off(&counted) {
+            if held.get(&at).is_some_and(|held| same_run(held, &run)) {
+                continue;
+            }
+            // Folded as the newest push's, so that every commit keeps its place.
+            let update = Update::new(newest_run.clone(), vec![run]);
+            if let Some(packed) = fold_push(Some(&pack), &update, self.commits) {
+                pack = packed.history;
+            }
+        }
+        (Some(pack), later)
     }
 
     /// The runs of the newest results entry's 20-commit file, where it holds one: the history of
@@ -1047,6 +1148,32 @@ impl Seen {
             self.pushes.insert(head_sha.to_owned(), push);
         }
     }
+}
+
+fn same_run(one: &MeasuredRun, other: &MeasuredRun) -> bool {
+    (&one.run.run_id, one.run.attempt) == (&other.run.run_id, other.run.attempt)
+}
+
+/// `pack`'s runs, each stating the settings `pack` was packed under: it keeps only its newest
+/// run's, and folding an earlier one without any would find its steps under the defaults.
+fn runs_with_settings(pack: &HistoryPack) -> Vec<MeasuredRun> {
+    let mut runs = pack.runs();
+    for run in &mut runs {
+        run.analysis = pack.analysis().cloned();
+    }
+    runs
+}
+
+/// How many measurements the steps `pack` carries of each budget, by file and id, count.
+fn carried_measurements(pack: &HistoryPack) -> HashMap<(String, String), u64> {
+    pack.carried_budgets()
+        .into_iter()
+        .map(|(budget, carried)| {
+            let steps = carried.stretches.iter().flat_map(|stretch| &stretch.steps);
+            let count = steps.map(|step| u64::from(step.measurements)).sum();
+            (budget, count)
+        })
+        .collect()
 }
 
 /// What is said of a checkpoint due after `after` commits that `error` kept from being written.

@@ -26,7 +26,7 @@ use onebudgetspec_core::history::{
     ROLLING_FILE, RUN_FILE, Reader, RolledPush, ShiftsQuery, Store, TreeQuery, UPDATE_FILE, Unit,
     Update,
 };
-use onebudgetspec_core::measured::MeasuredRun;
+use onebudgetspec_core::measured::{MeasuredRun, SavedAnalysis};
 use onebudgetspec_core::testing::{BudgetScenario, Event, Generated, Scenario};
 use serde_json::Value;
 
@@ -333,6 +333,14 @@ impl Branch {
             files.push((UPDATE_FILE.to_owned(), serde_json::to_vec(&update).unwrap()));
         }
         self.save_results(key, head_sha, &files);
+    }
+
+    /// Save commit `at`'s results on the whole host alone, among the others as if in time.
+    fn whole_result(&self, at: usize) {
+        let entry = self.entry(&format!("r{at:04}"), &self.commits[at].sha);
+        let run = serde_json::to_vec(&long_run(self, at)).unwrap();
+        self.whole
+            .save(RESULTS, entry, vec![(RUN_FILE.into(), run)]);
     }
 
     /// What a push of `run` that filled in `filled` writes, its cache empty.
@@ -2287,6 +2295,216 @@ fn a_first_rolling_entry_takes_in_the_twenty_commits_a_results_entry_holds() {
     let store = branch.store(&branch.rolling, &Memory::default());
     let held = history::held(&store, &unit()).unwrap();
     assert!(held.commits().into_iter().eq(&branch.commits));
+}
+
+/// More base commits than a compact history holds one by one, and two pushes after them.
+const LONG: usize = 226;
+
+/// A branch of `LONG` base commits and their results, saved on both hosts with no checkpoint:
+/// steps few enough that a compact history leaves none out, found under settings its runs
+/// state, and a commit in `unlisted` without results of its own.
+fn long_branch(unlisted: &[usize]) -> Branch {
+    let mut branch = Branch::new(LONG + 2, 20, 2 * LONG);
+    let mut scenario = Scenario::new(43, LONG + 2);
+    let mut shifting = BudgetScenario::new("shifting", 100.0, 1.0);
+    for (at, by) in [(12, 4.0), (40, 12.0), (104, 12.0), (170, 12.0)] {
+        shifting.events.push(Event::Shift { at, by });
+    }
+    scenario.budgets = vec![shifting, BudgetScenario::new("steady", 20.0, 0.5)];
+    branch.generated = scenario.generate();
+    for at in 0..LONG {
+        branch.commit(at);
+        if !unlisted.contains(&at) {
+            branch.save_run(&format!("r{at:04}"), &long_run(&branch, at), Vec::new());
+        }
+    }
+    branch
+}
+
+/// The run of commit `at`, stating settings that find every shift but the first, which the
+/// defaults find too.
+fn long_run(branch: &Branch, at: usize) -> MeasuredRun {
+    let mut run = branch.run(at);
+    let mut analysis = SavedAnalysis::default();
+    analysis.min_noise_ratio = Some(7.0);
+    run.analysis = Some(analysis);
+    run
+}
+
+/// What folding the runs of commits `ats` one push at a time, oldest first, gives.
+fn folded_in_order(branch: &Branch, ats: impl IntoIterator<Item = usize>) -> HistoryPack {
+    let updates: Vec<Update> = ats
+        .into_iter()
+        .map(|at| Update::new(long_run(branch, at), Vec::new()))
+        .collect();
+    let folded = history::fold(None, &updates, &branch.commits).unwrap();
+    folded.packed.history
+}
+
+/// Commit `at` pushed to a long branch, its rolling entry read back as a reader reads it.
+fn long_push(branch: &mut Branch, at: usize) -> RolledPush {
+    branch.commit(at);
+    let run = long_run(branch, at);
+    branch.save_run(&format!("r{at:04}"), &run, Vec::new());
+    branch.rolled(&run, Vec::new())
+}
+
+/// The checkpoint `rolled` saves, read back from its file.
+fn read_back(rolled: &RolledPush) -> HistoryPack {
+    let files = rolled.files().unwrap();
+    let (_, bytes) = files
+        .iter()
+        .find(|(name, _)| *name == PACK_FILE)
+        .expect("a checkpoint");
+    serde_json::from_slice(bytes).unwrap_or_else(|error| panic!("the checkpoint: {error}"))
+}
+
+/// Save the checkpoint `first` holds and push the commit after it, which rolls forward from it:
+/// each is read as the results of every push are, folded whole.
+fn assert_rolls_on(branch: &mut Branch, first: &RolledPush) {
+    branch.save_late("first", first);
+    branch.assert_read("the checkpoint");
+    let next = long_push(branch, LONG + 1);
+    let rolled = next.update.rolled.as_ref().unwrap();
+    assert_eq!(
+        rolled.checkpoint.as_ref().map(RolledCheckpoint::sha),
+        Some(branch.commits[LONG].sha.as_str())
+    );
+    assert_eq!(rolled.commits.len(), 1);
+    branch.save_late("next", &next);
+    assert_eq!(
+        branch.assert_read("the push after"),
+        [LOOK, "entry next", "entry first"]
+    );
+}
+
+/// How many measurements of budget `id` `pack` holds, in its carried steps and one by one.
+fn measurements(pack: &HistoryPack, id: &str) -> u64 {
+    assert_eq!(pack.left_out("budgets.yaml", id), None, "{id}");
+    let written = serde_json::to_value(pack).unwrap();
+    let carried: u64 = written["carried"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|item| {
+            let budget = usize::try_from(item["budget"].as_u64().unwrap()).unwrap();
+            written["budgets"][budget]["id"] == id
+        })
+        .flat_map(|item| item["steps"].as_array().unwrap())
+        .map(|step| step[6].as_u64().unwrap())
+        .sum();
+    let held = pack.runs().into_iter().filter(|run| {
+        let mut results = run.run.results.results.iter();
+        results.any(|result| result.id == id && result.actual.is_some())
+    });
+    carried + u64::try_from(held.count()).unwrap()
+}
+
+/// The first checkpoint of a long history whose newest results entry holds the last 20
+/// commits' runs too, is the one its pushes fold to in order, a commit in `unlisted` among them
+/// where only that file holds its run.
+fn assert_first_checkpoint_in_order(unlisted: &[usize]) {
+    let mut branch = long_branch(unlisted);
+    let newest = LONG - 1;
+    let runs: Vec<MeasuredRun> = (LONG - 20..LONG).map(|at| long_run(&branch, at)).collect();
+    let twenty = serde_json::json!({
+        "schema_version": 1, "repository": "owner/repo", "base_ref": "main", "runs": runs,
+    });
+    let key = format!("r{newest:04}");
+    for ci in [&branch.rolling, &branch.whole] {
+        let mut saved = ci.saved();
+        let files = saved.files.get_mut(&key).unwrap();
+        files.push((ROLLING_FILE.into(), serde_json::to_vec(&twenty).unwrap()));
+    }
+    let first = long_push(&mut branch, LONG);
+    // The newest results are this push's own, which hold no 20-commit file.
+    let without = read_back(&first);
+    let listed = (0..=LONG).filter(|at| !unlisted.contains(at));
+    assert!(without == folded_in_order(&branch, listed), "without it");
+
+    for ci in [&branch.rolling, &branch.whole] {
+        ci.remove(RESULTS, &format!("r{LONG:04}"));
+    }
+    let first = branch.rolled(&long_run(&branch, LONG), Vec::new());
+    let checkpoint = read_back(&first);
+    assert!(checkpoint == folded_in_order(&branch, 0..=LONG), "with it");
+    for at in unlisted {
+        let run = checkpoint
+            .runs()
+            .into_iter()
+            .find(|run| run.run.head_sha == branch.commits[*at].sha);
+        assert_eq!(run.unwrap().run.run_id, branch.run(*at).run.run_id);
+        // The whole read has only results to go by.
+        branch.whole_result(*at);
+    }
+    branch.save_run(&format!("r{LONG:04}"), &long_run(&branch, LONG), Vec::new());
+    assert_rolls_on(&mut branch, &first);
+}
+
+#[test]
+fn a_first_checkpoint_of_a_long_history_is_folded_in_order_whatever_the_twenty_commits_hold() {
+    assert_first_checkpoint_in_order(&[]);
+}
+
+#[test]
+fn a_run_only_the_twenty_commits_hold_takes_its_commit_s_place_in_a_long_history() {
+    assert_first_checkpoint_in_order(&[LONG - 7]);
+}
+
+/// The next push of a long branch on which an older checkpoint, of commits `older`, saved
+/// after commit `saved_at`, overlaps the newest, of every commit but `missing`.
+fn after_overlapping(
+    older: impl IntoIterator<Item = usize>,
+    saved_at: usize,
+    missing: &[usize],
+) -> (Branch, RolledPush) {
+    let mut branch = long_branch(&[]);
+    let newer = folded_in_order(&branch, (0..LONG).filter(|at| !missing.contains(at)));
+    let older = folded_in_order(&branch, older);
+    for (key, pack, saved_at) in [("older", older, saved_at), ("newer", newer, LONG - 1)] {
+        let head_sha = pack.commits().last().unwrap().sha.clone();
+        let mut entry = branch.entry(key, &head_sha);
+        entry.created_at = branch.commits[saved_at].committed_at + Duration::minutes(30);
+        let bytes = serde_json::to_vec(&pack).unwrap();
+        branch
+            .rolling
+            .save(HISTORY, entry, vec![(PACK_FILE.into(), bytes)]);
+    }
+    branch.rolling.asked();
+    let next = long_push(&mut branch, LONG);
+    let asked = branch.rolling.asked();
+    assert!(asked.contains(&"entry older".to_owned()), "{asked:?}");
+    let checkpoint = read_back(&next);
+    for id in ["shifting", "steady"] {
+        let runs = u64::try_from(LONG + 1).unwrap();
+        assert_eq!(measurements(&checkpoint, id), runs, "{id}");
+    }
+    (branch, next)
+}
+
+/// The older checkpoint holds the run of a push that raced the newer one's, and commits the
+/// newer has only as carried history.
+#[test]
+fn a_checkpoint_after_two_that_overlap_over_a_long_history_counts_each_run_once() {
+    let (mut branch, next) = after_overlapping(0..=100, 100, &[100]);
+    assert_eq!(read_back(&next), folded_in_order(&branch, 0..=LONG));
+    assert_rolls_on(&mut branch, &next);
+}
+
+/// Each lacks a run the other has, the newer's now only carried history.
+#[test]
+fn an_older_checkpoint_missing_a_run_the_newer_carries_only_fills_the_newer_in() {
+    let older = (0..=100).filter(|at| *at != 5);
+    let (mut branch, next) = after_overlapping(older, 100, &[100]);
+    assert_rolls_on(&mut branch, &next);
+}
+
+/// Saved late, the older checkpoint ends before the oldest run the newer holds one by one.
+#[test]
+fn an_older_checkpoint_the_newer_carries_whole_adds_nothing() {
+    let (mut branch, next) = after_overlapping(0..=10, 100, &[]);
+    assert_eq!(read_back(&next), folded_in_order(&branch, 0..=LONG));
+    assert_rolls_on(&mut branch, &next);
 }
 
 /// Two runs of one commit, the later a new run and so a first attempt, whose rolling entry
