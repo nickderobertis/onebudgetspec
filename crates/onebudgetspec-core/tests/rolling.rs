@@ -2301,7 +2301,7 @@ fn a_first_rolling_entry_takes_in_the_twenty_commits_a_results_entry_holds() {
 /// A branch of `commits` base commits, a checkpoint due every 5, whose newest results hold a
 /// 20-commit file of `twenty` too.
 fn with_twenty(commits: usize, twenty: impl Fn(&Branch) -> Vec<MeasuredRun>) -> Branch {
-    let mut branch = Branch::new(8, 5, 10);
+    let mut branch = Branch::new(commits + 3, 5, 10);
     for at in 0..commits {
         branch.commit(at);
         if at + 1 < commits {
@@ -2355,42 +2355,74 @@ fn a_twenty_commit_file_of_abandoned_commits_starts_no_checkpoint_before_one_is_
     branch.assert_read("abandoned commits");
 }
 
-/// Where the 20-commit file and a commit's own results hold different attempts of its run, the
-/// newest is held, whichever holds it, and the commit is counted once.
+/// Three runs of the commit `run` measured, each of which is newer than it by one thing alone:
+/// `rerun`, its next attempt; one of its attempt that completed later, though its run id is
+/// lower; and one that completed with it too, whose run id is higher.
+fn newer_runs(run: &MeasuredRun, rerun: MeasuredRun) -> [MeasuredRun; 3] {
+    let mut later = rerun.clone();
+    later.run.attempt = run.run.attempt;
+    later.run.run_id = "0".into();
+    assert!(later.run.run_id < run.run.run_id);
+    let completed: chrono::DateTime<Utc> = run.run.completed_at.parse().unwrap();
+    later.run.completed_at = (completed + Duration::minutes(9)).to_rfc3339();
+    let mut higher = rerun.clone();
+    higher.run.attempt = run.run.attempt;
+    higher.run.run_id = format!("{}-again", run.run.run_id);
+    assert_eq!(higher.run.completed_at, run.run.completed_at);
+    [rerun, later, higher]
+}
+
+/// Where the 20-commit file and a commit's own results hold different runs of it, the newest is
+/// held, by attempt, then completion, then run id, whichever holds it, and the commit is
+/// counted once.
 #[test]
-fn a_commit_the_twenty_commits_hold_another_attempt_of_is_held_once_by_its_newest() {
-    let mut branch = with_twenty(5, |branch| {
-        vec![branch.run(0), branch.rerun(1), branch.run(2), branch.run(3)]
+fn a_commit_the_twenty_commits_hold_another_run_of_is_held_once_by_its_newest() {
+    let newer = |branch: &Branch, at: usize| {
+        let [attempt, later, higher] = newer_runs(&branch.run(at), branch.rerun(at));
+        match at {
+            1 | 4 => attempt,
+            2 | 5 => later,
+            3 | 6 => higher,
+            _ => branch.run(at),
+        }
+    };
+    // The file holds the newer runs of commits 1 to 3; results of their own, those of 4 to 6.
+    let mut branch = with_twenty(9, |branch| {
+        let held = |at| {
+            if at < 4 {
+                newer(branch, at)
+            } else {
+                branch.run(at)
+            }
+        };
+        (0..8).map(held).collect()
     });
-    let again = branch.rerun(2);
-    branch.save_run("r0002-2", &again, Vec::new());
+    for at in 4..7 {
+        branch.save_run(&format!("r{at:04}-2"), &newer(&branch, at), Vec::new());
+    }
     // Listed in the order saved, before the results that hold the file.
     for ci in [&branch.rolling, &branch.whole] {
         let mut saved = ci.saved();
         let listed = saved.entries.get_mut(RESULTS).unwrap();
         listed.sort_by_key(|entry| std::cmp::Reverse(entry.created_at));
     }
-    let first = branch.rolled(&branch.run(4), Vec::new());
-    let newest = [
-        branch.run(0),
-        branch.rerun(1),
-        again,
-        branch.run(3),
-        branch.run(4),
-    ];
+    let first = branch.rolled(&branch.run(8), Vec::new());
     let checkpoint = read_back(&first);
+    let newest = (0..9).map(|at| newer(&branch, at));
     assert_eq!(checkpoint, folded(&branch, newest));
     for id in ["shifting", "steady"] {
-        assert_eq!(measurements(&checkpoint, id), 5, "{id}");
+        assert_eq!(measurements(&checkpoint, id), 9, "{id}");
     }
 
     // The whole read has only results to go by.
-    branch.whole_result("r0001-2", &branch.rerun(1));
+    for at in 1..4 {
+        branch.whole_result(&format!("r{at:04}-2"), &newer(&branch, at));
+    }
     branch.save_late("first", &first);
-    branch.assert_read("another attempt");
-    branch.commit(5);
-    branch.save_run("r0005", &branch.run(5), Vec::new());
-    branch.save_late("next", &branch.rolled(&branch.run(5), Vec::new()));
+    branch.assert_read("another run");
+    branch.commit(9);
+    branch.save_run("r0009", &branch.run(9), Vec::new());
+    branch.save_late("next", &branch.rolled(&branch.run(9), Vec::new()));
     assert_eq!(
         branch.assert_read("the push after"),
         [LOOK, "entry next", "entry first"]
@@ -2645,43 +2677,62 @@ fn an_older_checkpoint_that_carries_history_itself_counts_each_run_once() {
     assert_rolls_on(&mut branch, &next);
 }
 
-/// Where two checkpoints that overlap hold different attempts of a commit's run, the newest is
-/// held, whichever holds it and whichever is folded onto: the older, or, where that lacks
-/// commit 5, the newer.
+/// Where two checkpoints that overlap hold different runs of a commit, the newest is held, by
+/// attempt, then completion, then run id, whichever holds it and whichever is folded onto: the
+/// older, or, where that lacks commit 5, the newer.
 #[test]
-fn a_commit_two_checkpoints_hold_different_attempts_of_is_held_once_by_its_newest() {
-    let (older_again, newer_again) = (40, 60);
+fn a_commit_two_checkpoints_hold_different_runs_of_is_held_once_by_its_newest() {
+    // The commits whose newer run each checkpoint holds.
+    let (in_older, in_newer) = (40..43, 60..63);
     for lacking in [None, Some(5)] {
         let mut branch = long_branch(&[]);
-        let runs = |branch: &Branch, ats: std::ops::Range<usize>, again: &[usize]| {
+        let newer_run = |branch: &Branch, at: usize| {
+            let runs = newer_runs(&long_run(branch, at), long_rerun(branch, at));
+            runs[at % 20].clone()
+        };
+        let runs = |branch: &Branch, ats: std::ops::Range<usize>, newer: &[usize]| {
             let run = |at| {
-                if again.contains(&at) {
-                    long_rerun(branch, at)
+                if newer.contains(&at) {
+                    newer_run(branch, at)
                 } else {
                     long_run(branch, at)
                 }
             };
             ats.map(run).collect::<Vec<_>>()
         };
-        let mut held = runs(&branch, 0..101, &[older_again]);
+        let mut held = runs(&branch, 0..101, &in_older.clone().collect::<Vec<_>>());
         if let Some(at) = lacking {
             held.remove(at);
         }
         let older = folded(&branch, held);
-        let mut held = runs(&branch, 0..LONG, &[newer_again]);
+        let mut held = runs(&branch, 0..LONG, &in_newer.clone().collect::<Vec<_>>());
         // The run of the push the older checkpoint was saved by, which raced the newer's.
         held.remove(100);
         let newer = folded(&branch, held);
         let next = push_after(&mut branch, &older, 100, &newer);
-        let newest = runs(&branch, 0..LONG + 1, &[older_again, newer_again]);
-        assert_eq!(
-            read_back(&next),
-            folded(&branch, newest),
-            "lacking {lacking:?}"
-        );
+        let replaced: Vec<usize> = in_older.clone().chain(in_newer.clone()).collect();
+        let checkpoint = read_back(&next);
+        for at in &replaced {
+            let held = checkpoint
+                .runs()
+                .into_iter()
+                .find(|run| run.run.head_sha == branch.commits[*at].sha);
+            let (held, newest) = (held.unwrap().run, newer_run(&branch, *at).run);
+            assert_eq!(
+                (held.run_id, held.attempt, held.results.results[1].actual),
+                (
+                    newest.run_id,
+                    newest.attempt,
+                    newest.results.results[1].actual
+                ),
+                "commit {at}, lacking {lacking:?}"
+            );
+        }
+        let newest = runs(&branch, 0..LONG + 1, &replaced);
+        assert_eq!(checkpoint, folded(&branch, newest), "lacking {lacking:?}");
         // The whole read has only results to go by.
-        for at in [older_again, newer_again] {
-            branch.whole_result(&format!("r{at:04}-2"), &long_rerun(&branch, at));
+        for at in replaced {
+            branch.whole_result(&format!("r{at:04}-2"), &newer_run(&branch, at));
         }
         assert_rolls_on(&mut branch, &next);
     }
