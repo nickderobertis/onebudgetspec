@@ -1154,7 +1154,6 @@ impl Seen {
     }
 }
 
-/// When `run` ended, where it says so in a time that reads.
 fn completed(run: &MeasuredRun) -> Option<DateTime<Utc>> {
     DateTime::parse_from_rfc3339(&run.run.completed_at)
         .ok()

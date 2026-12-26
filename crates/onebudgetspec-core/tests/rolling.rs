@@ -2431,7 +2431,7 @@ fn long_run(branch: &Branch, at: usize) -> MeasuredRun {
     run
 }
 
-/// The run of commit `at` of a long branch measured again by a re-run of its job.
+/// Stating [`long_run`]'s settings, without which its steps would be found under the defaults.
 fn long_rerun(branch: &Branch, at: usize) -> MeasuredRun {
     let mut run = branch.rerun(at);
     run.analysis = long_run(branch, at).analysis;
@@ -2448,7 +2448,6 @@ fn folded(branch: &Branch, runs: impl IntoIterator<Item = MeasuredRun>) -> Histo
     folded.packed.history
 }
 
-/// What folding the runs of commits `ats` of a long branch gives.
 fn folded_in_order(branch: &Branch, ats: impl IntoIterator<Item = usize>) -> HistoryPack {
     folded(branch, ats.into_iter().map(|at| long_run(branch, at)))
 }
@@ -2461,7 +2460,6 @@ fn long_push(branch: &mut Branch, at: usize) -> RolledPush {
     branch.rolled(&run, Vec::new())
 }
 
-/// The checkpoint `rolled` saves, read back from its file.
 fn read_back(rolled: &RolledPush) -> HistoryPack {
     let files = rolled.files().unwrap();
     let (_, bytes) = files
