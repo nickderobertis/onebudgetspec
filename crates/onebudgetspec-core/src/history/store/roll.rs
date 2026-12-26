@@ -1111,8 +1111,8 @@ impl<'a> Roller<'a> {
     }
 
     /// The runs of the newest results entry's 20-commit file, where it holds one: the history of
-    /// a repository that saved no checkpoint. One no history can hold, not valid or not of the
-    /// branch, is passed over alone.
+    /// a repository that saved no checkpoint. One that no history this push's run folds onto can
+    /// hold, not valid or not of the branch, is passed over alone.
     fn twenty_commits(&self, results: &StoredListing) -> Result<Vec<MeasuredRun>, HistoryError> {
         let Some(entry) = base_entries(results, &self.reader.unit.base_ref)
             .find(|entry| self.readable(entry) && self.place.contains_key(entry.head_sha.as_str()))
@@ -1124,10 +1124,14 @@ impl<'a> Roller<'a> {
         if let Some(bytes) = bundle.file(ROLLING_FILE) {
             saved.read(&*entry.key, bytes);
         }
+        let own = &self.push.run.run;
         Ok(saved
             .entries
             .into_iter()
             .filter_map(|entry| entry.run.ok())
+            .filter(|run| {
+                (&run.run.repository, &run.run.base_ref) == (&own.repository, &own.base_ref)
+            })
             .filter(|run| {
                 let alone = Update::new(run.clone(), Vec::new());
                 fold_push(None, &alone, self.commits).is_some()

@@ -2379,60 +2379,62 @@ fn a_twenty_commit_file_of_a_short_branch_starts_its_first_checkpoint() {
     );
 }
 
-/// `run` with a later attempt than any other of its commit, but of no valid schema, or stating
-/// settings out of range, neither of which any history holds.
-fn invalid_runs(run: &MeasuredRun) -> [MeasuredRun; 2] {
+/// `run` with a later attempt than any other of its commit, but of no valid schema, stating
+/// settings out of range, or of another repository or base branch, none of which the branch's
+/// history holds.
+fn invalid_runs(run: &MeasuredRun) -> [MeasuredRun; 4] {
     let mut unread = run.clone();
     unread.run.attempt = 9;
     let mut unsettled = unread.clone();
+    let mut renamed = unread.clone();
+    renamed.run.repository = "owner/renamed".into();
+    let mut elsewhere = unread.clone();
+    elsewhere.run.base_ref = "release".into();
     unread.run.schema_version = 99;
     let mut analysis = SavedAnalysis::default();
     analysis.min_noise_ratio = Some(-1.0);
     unsettled.analysis = Some(analysis);
-    [unread, unsettled]
+    [unread, unsettled, renamed, elsewhere]
 }
 
 /// An invalid run of a commit the 20-commit file holds a valid one of too is passed over,
-/// though its attempt is later and wherever it is listed: the checkpoint holds the valid one.
+/// though its attempt is later, wherever it is listed and even of the branch's first commit,
+/// which is folded onto nothing: the checkpoint holds the valid one.
 #[test]
 fn an_invalid_run_the_twenty_commits_hold_displaces_no_valid_run_of_its_commit() {
-    for which in 0..2 {
-        for invalid_first in [true, false] {
-            let mut branch = with_twenty(6, |branch| {
-                let valid = branch.rerun(2);
-                let invalid = invalid_runs(&branch.run(2))[which].clone();
-                let mut runs = vec![valid, invalid];
-                if invalid_first {
-                    runs.reverse();
-                }
-                runs.insert(0, branch.run(1));
-                runs
-            });
-            let what = format!("invalid run {which}, listed first: {invalid_first}");
-            let first = branch.rolled(&branch.run(5), Vec::new());
-            let valid = |at| {
-                if at == 2 {
-                    branch.rerun(at)
-                } else {
-                    branch.run(at)
-                }
-            };
-            assert_eq!(
-                read_back(&first),
-                folded(&branch, (0..6).map(valid)),
-                "{what}"
-            );
-            // The whole read has only results to go by.
-            branch.whole_result("r0002-2", &branch.rerun(2));
-            branch.save_late("first", &first);
-            branch.commit(6);
-            branch.save_run("r0006", &branch.run(6), Vec::new());
-            branch.save_late("next", &branch.rolled(&branch.run(6), Vec::new()));
-            assert_eq!(
-                branch.assert_read(&what),
-                [LOOK, "entry next", "entry first"]
-            );
-        }
+    for (which, of, invalid_at) in (0..4)
+        .flat_map(|which| [0, 2].map(|of| (which, of)))
+        .flat_map(|(which, of)| (0..3).map(move |at| (which, of, at)))
+    {
+        let mut branch = with_twenty(6, |branch| {
+            let mut runs = vec![branch.run(1), branch.rerun(of)];
+            runs.insert(invalid_at, invalid_runs(&branch.run(of))[which].clone());
+            runs
+        });
+        let what = format!("invalid run {which} of commit {of}, listed at {invalid_at}");
+        let first = branch.rolled(&branch.run(5), Vec::new());
+        let valid = |at| {
+            if at == of {
+                branch.rerun(at)
+            } else {
+                branch.run(at)
+            }
+        };
+        assert_eq!(
+            read_back(&first),
+            folded(&branch, (0..6).map(valid)),
+            "{what}"
+        );
+        // The whole read has only results to go by.
+        branch.whole_result(&format!("r{of:04}-2"), &branch.rerun(of));
+        branch.save_late("first", &first);
+        branch.commit(6);
+        branch.save_run("r0006", &branch.run(6), Vec::new());
+        branch.save_late("next", &branch.rolled(&branch.run(6), Vec::new()));
+        assert_eq!(
+            branch.assert_read(&what),
+            [LOOK, "entry next", "entry first"]
+        );
     }
 }
 
