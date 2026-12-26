@@ -2322,6 +2322,15 @@ fn with_twenty(commits: usize, twenty: impl Fn(&Branch) -> Vec<MeasuredRun>) -> 
     branch
 }
 
+/// Take the 20-commit file out of the results of [`with_twenty`], on both hosts.
+fn remove_twenty(branch: &Branch) {
+    for ci in [&branch.rolling, &branch.whole] {
+        let mut saved = ci.saved();
+        let files = saved.files.get_mut("newest").unwrap();
+        files.retain(|(name, _)| name != ROLLING_FILE);
+    }
+}
+
 /// A 20-commit file of commits a force push abandoned alone holds nothing of the branch, which
 /// starts its history as one without the file does: rolled forward, with no checkpoint yet.
 #[test]
@@ -2333,12 +2342,7 @@ fn a_twenty_commit_file_of_abandoned_commits_starts_no_checkpoint_before_one_is_
     });
     let first = branch.rolled(&branch.run(2), Vec::new());
     assert!(first.checkpoint.is_none());
-    // Without the file, both hosts hold the same results.
-    for ci in [&branch.rolling, &branch.whole] {
-        let mut saved = ci.saved();
-        let files = saved.files.get_mut("newest").unwrap();
-        files.retain(|(name, _)| name != ROLLING_FILE);
-    }
+    remove_twenty(&branch);
     let without = branch.rolled(&branch.run(2), Vec::new());
     assert_eq!(first.files().unwrap(), without.files().unwrap());
     let rolled = first.update.rolled.as_ref().unwrap();
@@ -2373,6 +2377,87 @@ fn a_twenty_commit_file_of_a_short_branch_starts_its_first_checkpoint() {
         branch.assert_read("the push after"),
         [LOOK, "entry next", "entry first"]
     );
+}
+
+/// `run` with a later attempt than any other of its commit, but of no valid schema, or stating
+/// settings out of range, neither of which any history holds.
+fn invalid_runs(run: &MeasuredRun) -> [MeasuredRun; 2] {
+    let mut unread = run.clone();
+    unread.run.attempt = 9;
+    let mut unsettled = unread.clone();
+    unread.run.schema_version = 99;
+    let mut analysis = SavedAnalysis::default();
+    analysis.min_noise_ratio = Some(-1.0);
+    unsettled.analysis = Some(analysis);
+    [unread, unsettled]
+}
+
+/// An invalid run of a commit the 20-commit file holds a valid one of too is passed over,
+/// though its attempt is later and wherever it is listed: the checkpoint holds the valid one.
+#[test]
+fn an_invalid_run_the_twenty_commits_hold_displaces_no_valid_run_of_its_commit() {
+    for which in 0..2 {
+        for invalid_first in [true, false] {
+            let mut branch = with_twenty(6, |branch| {
+                let valid = branch.rerun(2);
+                let invalid = invalid_runs(&branch.run(2))[which].clone();
+                let mut runs = vec![valid, invalid];
+                if invalid_first {
+                    runs.reverse();
+                }
+                runs.insert(0, branch.run(1));
+                runs
+            });
+            let what = format!("invalid run {which}, listed first: {invalid_first}");
+            let first = branch.rolled(&branch.run(5), Vec::new());
+            let valid = |at| {
+                if at == 2 {
+                    branch.rerun(at)
+                } else {
+                    branch.run(at)
+                }
+            };
+            assert_eq!(
+                read_back(&first),
+                folded(&branch, (0..6).map(valid)),
+                "{what}"
+            );
+            // The whole read has only results to go by.
+            branch.whole_result("r0002-2", &branch.rerun(2));
+            branch.save_late("first", &first);
+            branch.commit(6);
+            branch.save_run("r0006", &branch.run(6), Vec::new());
+            branch.save_late("next", &branch.rolled(&branch.run(6), Vec::new()));
+            assert_eq!(
+                branch.assert_read(&what),
+                [LOOK, "entry next", "entry first"]
+            );
+        }
+    }
+}
+
+/// A 20-commit file of invalid runs alone changes nothing a push writes: no checkpoint before
+/// one is due, and the one its pushes fold to once it is.
+#[test]
+fn a_twenty_commit_file_of_invalid_runs_alone_is_passed_over() {
+    for (commits, due) in [(3, false), (6, true)] {
+        let branch = with_twenty(commits, |branch| {
+            (0..commits)
+                .flat_map(|at| invalid_runs(&branch.run(at)))
+                .collect()
+        });
+        let first = branch.rolled(&branch.run(commits - 1), Vec::new());
+        assert_eq!(first.checkpoint.is_some(), due, "{commits} commits");
+        if due {
+            let runs = (0..commits).map(|at| branch.run(at));
+            assert_eq!(read_back(&first), folded(&branch, runs));
+        }
+        remove_twenty(&branch);
+        let without = branch.rolled(&branch.run(commits - 1), Vec::new());
+        assert_eq!(first.files().unwrap(), without.files().unwrap());
+        branch.save_late("first", &first);
+        branch.assert_read(&format!("{commits} commits"));
+    }
 }
 
 /// Three runs of the commit `run` measured, each of which is newer than it by one thing alone:
@@ -2727,6 +2812,29 @@ fn runs_before_an_older_checkpoint_that_carries_nothing_are_filled_in() {
     let next = push_after(&mut branch, &older, 100, &newer);
     assert_eq!(read_back(&next), folded_in_order(&branch, 0..=LONG));
     assert_rolls_on(&mut branch, &next);
+}
+
+/// The older checkpoint is of the repository under another name, which no fold takes with the
+/// newer's: its later attempts displace none of the newer one's runs, nor is it folded onto.
+#[test]
+fn an_overlapping_checkpoint_of_another_repository_is_passed_over() {
+    let mut branch = long_branch(&[]);
+    let renamed = |at| {
+        let mut run = long_rerun(&branch, at);
+        run.run.repository = "owner/renamed".into();
+        run
+    };
+    let older = folded(&branch, (0..=100).map(renamed));
+    // Only a commit the newer lacks has the older one read at all.
+    let lacking = |through| (0..=through).filter(|at| *at != 100);
+    let newer = folded_in_order(&branch, lacking(LONG - 1));
+    save_checkpoint(&branch, "older", &older, 100);
+    save_checkpoint(&branch, "newer", &newer, LONG - 1);
+    branch.rolling.asked();
+    let next = long_push(&mut branch, LONG);
+    let asked = branch.rolling.asked();
+    assert!(asked.contains(&"entry older".to_owned()), "{asked:?}");
+    assert_eq!(read_back(&next), folded_in_order(&branch, lacking(LONG)));
 }
 
 /// The older checkpoint holds a run of commit 3 whose measurement failed, the newer one's
