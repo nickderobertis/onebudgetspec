@@ -13,6 +13,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use chrono::{Duration, Utc};
+use onebudgetspec_core::Verdict;
 use onebudgetspec_core::config::Sources;
 use onebudgetspec_core::history::cache::{Cache, CacheError};
 use onebudgetspec_core::history::provider::{
@@ -2355,6 +2356,25 @@ fn a_twenty_commit_file_of_abandoned_commits_starts_no_checkpoint_before_one_is_
     branch.assert_read("abandoned commits");
 }
 
+/// One that holds a commit of the branch starts its first checkpoint, even before one is due.
+#[test]
+fn a_twenty_commit_file_of_a_short_branch_starts_its_first_checkpoint() {
+    let mut branch = with_twenty(3, |branch| (0..3).map(|at| branch.run(at)).collect());
+    let first = branch.rolled(&branch.run(2), Vec::new());
+    let runs = (0..3).map(|at| branch.run(at));
+    assert_eq!(read_back(&first), folded(&branch, runs));
+    branch.save_late("first", &first);
+    branch.commit(3);
+    branch.save_run("r0003", &branch.run(3), Vec::new());
+    let next = branch.rolled(&branch.run(3), Vec::new());
+    assert!(next.checkpoint.is_none());
+    branch.save_late("next", &next);
+    assert_eq!(
+        branch.assert_read("the push after"),
+        [LOOK, "entry next", "entry first"]
+    );
+}
+
 /// Three runs of the commit `run` measured, each of which is newer than it by one thing alone:
 /// `rerun`, its next attempt; one of its attempt that completed later, though its run id is
 /// lower; and one that completed with it too, whose run id is higher.
@@ -2523,8 +2543,17 @@ fn assert_rolls_on(branch: &mut Branch, first: &RolledPush) {
 /// How many measurements of budget `id` `pack` holds, in its carried steps and one by one.
 fn measurements(pack: &HistoryPack, id: &str) -> u64 {
     assert_eq!(pack.left_out("budgets.yaml", id), None, "{id}");
+    let held = pack.runs().into_iter().filter(|run| {
+        let mut results = run.run.results.results.iter();
+        results.any(|result| result.id == id && result.actual.is_some())
+    });
+    carried_measurements(pack, id) + u64::try_from(held.count()).unwrap()
+}
+
+/// How many measurements of budget `id` the steps `pack` carries count.
+fn carried_measurements(pack: &HistoryPack, id: &str) -> u64 {
     let written = serde_json::to_value(pack).unwrap();
-    let carried: u64 = written["carried"]
+    written["carried"]
         .as_array()
         .unwrap()
         .iter()
@@ -2534,12 +2563,7 @@ fn measurements(pack: &HistoryPack, id: &str) -> u64 {
         })
         .flat_map(|item| item["steps"].as_array().unwrap())
         .map(|step| step[6].as_u64().unwrap())
-        .sum();
-    let held = pack.runs().into_iter().filter(|run| {
-        let mut results = run.run.results.results.iter();
-        results.any(|result| result.id == id && result.actual.is_some())
-    });
-    carried + u64::try_from(held.count()).unwrap()
+        .sum()
 }
 
 /// The first checkpoint of a long history whose newest results entry holds the last 20
@@ -2607,6 +2631,16 @@ fn after_overlapping(
     (branch, next)
 }
 
+/// Save `pack` on the rolling host as compact history `key`, after commit `saved_at`.
+fn save_checkpoint(branch: &Branch, key: &str, pack: &HistoryPack, saved_at: usize) {
+    let mut entry = branch.entry(key, &pack.commits().last().unwrap().sha);
+    entry.created_at = branch.commits[saved_at].committed_at + Duration::minutes(30);
+    let bytes = serde_json::to_vec(pack).unwrap();
+    branch
+        .rolling
+        .save(HISTORY, entry, vec![(PACK_FILE.into(), bytes)]);
+}
+
 /// The next push of a long `branch` on which `older`, saved after commit `saved_at`, and
 /// `newer` overlap: each commit is counted once in its checkpoint.
 fn push_after(
@@ -2615,15 +2649,8 @@ fn push_after(
     saved_at: usize,
     newer: &HistoryPack,
 ) -> RolledPush {
-    for (key, pack, saved_at) in [("older", older, saved_at), ("newer", newer, LONG - 1)] {
-        let head_sha = pack.commits().last().unwrap().sha.clone();
-        let mut entry = branch.entry(key, &head_sha);
-        entry.created_at = branch.commits[saved_at].committed_at + Duration::minutes(30);
-        let bytes = serde_json::to_vec(pack).unwrap();
-        branch
-            .rolling
-            .save(HISTORY, entry, vec![(PACK_FILE.into(), bytes)]);
-    }
+    save_checkpoint(branch, "older", older, saved_at);
+    save_checkpoint(branch, "newer", newer, LONG - 1);
     branch.rolling.asked();
     let next = long_push(branch, LONG);
     let asked = branch.rolling.asked();
@@ -2675,6 +2702,99 @@ fn an_older_checkpoint_that_carries_history_itself_counts_each_run_once() {
     // Its carried history lacks a run the newer's counts, so it only fills the newer in.
     let (mut branch, next) = after_overlapping((0..=215).filter(|at| *at != 5), 215, &[215]);
     assert_rolls_on(&mut branch, &next);
+}
+
+/// The newer checkpoint started late, and lacks the run of the push that saved the older one:
+/// it carries nothing, so what the older one carries is in that one alone.
+#[test]
+fn a_newer_checkpoint_that_carries_nothing_leaves_the_older_one_s_carried_history_counted() {
+    let mut branch = long_branch(&[]);
+    let older = folded_in_order(&branch, 0..=215);
+    assert!(older.carried("budgets.yaml", "steady").is_some());
+    let newer = folded_in_order(&branch, (150..LONG).filter(|at| *at != 215));
+    assert!(newer.carried("budgets.yaml", "steady").is_none());
+    let next = push_after(&mut branch, &older, 215, &newer);
+    assert_eq!(read_back(&next), folded_in_order(&branch, 0..=LONG));
+    assert_rolls_on(&mut branch, &next);
+}
+
+/// Neither carries history, and only the newer holds the branch's first runs.
+#[test]
+fn runs_before_an_older_checkpoint_that_carries_nothing_are_filled_in() {
+    let mut branch = long_branch(&[]);
+    let older = folded_in_order(&branch, 10..=100);
+    let newer = folded_in_order(&branch, (0..150).filter(|at| *at != 100));
+    let next = push_after(&mut branch, &older, 100, &newer);
+    assert_eq!(read_back(&next), folded_in_order(&branch, 0..=LONG));
+    assert_rolls_on(&mut branch, &next);
+}
+
+/// The older checkpoint holds a run of commit 3 whose measurement failed, the newer one's
+/// carried history the measurement a re-run gave.
+#[test]
+fn a_failed_measurement_an_older_checkpoint_holds_is_not_counted_for_the_one_the_newer_carries() {
+    let mut branch = long_branch(&[]);
+    let mut failed = long_run(&branch, 3);
+    let result = &mut failed.run.results.results[1];
+    assert_eq!(result.id, "steady");
+    result.verdict = Verdict::Error;
+    result.actual = None;
+    result.headroom = None;
+    result.headroom_percent = None;
+    result.error = Some("the command exited with status 1".into());
+    let mut runs: Vec<_> = (0..=LONG + 1).map(|at| long_run(&branch, at)).collect();
+    runs[3] = failed;
+    let older = folded(&branch, runs[..=100].to_vec());
+    runs[3] = long_rerun(&branch, 3);
+    let mut held = runs[..LONG].to_vec();
+    held.remove(100);
+    let newer = folded(&branch, held);
+    let next = push_after(&mut branch, &older, 100, &newer);
+    assert_eq!(read_back(&next), folded(&branch, runs[..=LONG].to_vec()));
+    branch.whole_result("r0003-2", &runs[3]);
+    assert_rolls_on(&mut branch, &next);
+}
+
+/// The newer checkpoint left out its oldest steps, so what it still carries is fewer
+/// measurements than the older one holds, though commits it dropped are after all of those.
+#[test]
+fn an_older_checkpoint_that_ends_before_what_the_newer_carries_is_not_folded_onto() {
+    let commits = 460;
+    let mut branch = Branch::new(commits + 1, 20, commits);
+    let mut scenario = Scenario::new(47, commits + 1);
+    let mut stepping = BudgetScenario::new("stepping", 100.0, 1.0);
+    for at in (12..commits).step_by(12) {
+        stepping.events.push(Event::Shift { at, by: 12.0 });
+    }
+    scenario.budgets = vec![stepping];
+    branch.generated = scenario.generate();
+    for at in 0..commits {
+        branch.commit(at);
+    }
+    let packed = |branch: &Branch, through: usize| {
+        let runs: Vec<_> = (0..=through).map(|at| branch.run(at)).collect();
+        let packed = history::pack_append(None, &runs, &branch.commits);
+        packed.unwrap().history
+    };
+    let older = packed(&branch, 190);
+    let newer = packed(&branch, commits - 1);
+    assert!(newer.left_out("budgets.yaml", "stepping").is_some());
+    assert!(carried_measurements(&newer, "stepping") < measurements(&older, "stepping"));
+    // Saved late, after the oldest run the newer holds one by one.
+    save_checkpoint(&branch, "older", &older, 300);
+    save_checkpoint(&branch, "newer", &newer, commits - 1);
+    branch.commit(commits);
+    let own = branch.run(commits);
+    branch.rolling.asked();
+    let next = branch.rolled(&own, Vec::new());
+    let asked = branch.rolling.asked();
+    assert!(asked.contains(&"entry older".to_owned()), "{asked:?}");
+    let onto_newer = history::fold(
+        Some(&newer),
+        &[Update::new(own, Vec::new())],
+        &branch.commits,
+    );
+    assert_eq!(read_back(&next), onto_newer.unwrap().packed.history);
 }
 
 /// Where two checkpoints that overlap hold different runs of a commit, the newest is held, by
