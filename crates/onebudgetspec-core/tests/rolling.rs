@@ -2322,7 +2322,6 @@ fn with_twenty(commits: usize, twenty: impl Fn(&Branch) -> Vec<MeasuredRun>) -> 
     branch
 }
 
-/// Take the 20-commit file out of the results of [`with_twenty`], on both hosts.
 fn remove_twenty(branch: &Branch) {
     for ci in [&branch.rolling, &branch.whole] {
         let mut saved = ci.saved();
@@ -2536,7 +2535,7 @@ fn a_commit_the_twenty_commits_hold_another_run_of_is_held_once_by_its_newest() 
     );
 }
 
-/// More base commits than a compact history holds one by one, and two pushes after them.
+/// More base commits than a compact history holds one by one.
 const LONG: usize = 226;
 
 /// A branch of `LONG` base commits and their results, saved on both hosts with no checkpoint:
@@ -2591,7 +2590,6 @@ fn folded_in_order(branch: &Branch, ats: impl IntoIterator<Item = usize>) -> His
     folded(branch, ats.into_iter().map(|at| long_run(branch, at)))
 }
 
-/// Commit `at` pushed to a long branch, its rolling entry read back as a reader reads it.
 fn long_push(branch: &mut Branch, at: usize) -> RolledPush {
     branch.commit(at);
     let run = long_run(branch, at);
@@ -2627,7 +2625,7 @@ fn assert_rolls_on(branch: &mut Branch, first: &RolledPush) {
     );
 }
 
-/// How many measurements of budget `id` `pack` holds, in its carried steps and one by one.
+/// Those of carried steps and of runs held one by one, together.
 fn measurements(pack: &HistoryPack, id: &str) -> u64 {
     assert_eq!(pack.left_out("budgets.yaml", id), None, "{id}");
     let held = pack.runs().into_iter().filter(|run| {
@@ -2637,7 +2635,6 @@ fn measurements(pack: &HistoryPack, id: &str) -> u64 {
     carried_measurements(pack, id) + u64::try_from(held.count()).unwrap()
 }
 
-/// How many measurements of budget `id` the steps `pack` carries count.
 fn carried_measurements(pack: &HistoryPack, id: &str) -> u64 {
     let written = serde_json::to_value(pack).unwrap();
     written["carried"]
@@ -2718,7 +2715,6 @@ fn after_overlapping(
     (branch, next)
 }
 
-/// Save `pack` on the rolling host as compact history `key`, after commit `saved_at`.
 fn save_checkpoint(branch: &Branch, key: &str, pack: &HistoryPack, saved_at: usize) {
     let mut entry = branch.entry(key, &pack.commits().last().unwrap().sha);
     entry.created_at = branch.commits[saved_at].committed_at + Duration::minutes(30);
@@ -2912,7 +2908,6 @@ fn an_older_checkpoint_that_ends_before_what_the_newer_carries_is_not_folded_ont
 /// older, or, where that lacks commit 5, the newer.
 #[test]
 fn a_commit_two_checkpoints_hold_different_runs_of_is_held_once_by_its_newest() {
-    // The commits whose newer run each checkpoint holds.
     let (in_older, in_newer) = (40..43, 60..63);
     for lacking in [None, Some(5)] {
         let mut branch = long_branch(&[]);
