@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.6](https://github.com/nickderobertis/onebudgetspec/compare/v0.4.5...v0.4.6) - 2026-12-27
+
+### Fixed
+
+- *(core)* write a compact history that reads back when older runs are folded in ([#137](https://github.com/nickderobertis/onebudgetspec/pull/137))
+
 ## [0.4.5](https://github.com/nickderobertis/onebudgetspec/compare/v0.4.4...v0.4.5) - 2026-12-25
 
 ### Performance
