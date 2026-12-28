@@ -8,6 +8,7 @@ import {
   historyBudget,
   listBudgets,
   OnebudgetspecError,
+  record,
   schema,
   validate,
 } from "../src/index.ts";
@@ -101,6 +102,9 @@ async function leftRunning(pids: number[]): Promise<number[]> {
   return pids.filter(running);
 }
 
+const recordNothing = (options: { cwd: string; binary: string }) =>
+  record({ ...options, figures: [] });
+
 const MINUTES_10 = 10 * 60 * 1000;
 const HOURS_24 = 24 * 60 * 60 * 1000;
 
@@ -108,6 +112,8 @@ const HOURS_24 = 24 * 60 * 60 * 1000;
 test.each([
   ["validate", validate, MINUTES_10, "10 minutes", process.versions.bun],
   ["check", check, HOURS_24, "24 hours", process.versions.bun],
+  ["schema", schema, MINUTES_10, "10 minutes", process.versions.bun],
+  ["record", recordNothing, MINUTES_10, "10 minutes", process.versions.bun],
   ["list", listBudgets, MINUTES_10, "10 minutes", undefined],
 ] as const)(
   "a binary that never exits is ended and %s rejects naming it",
@@ -133,7 +139,7 @@ test.each([
       const refused = await refusal;
       expect(running(started[0] ?? 0)).toBe(false);
       expect(refused.exitCode).toBeNull();
-      expect(refused.message).toContain(`${binary} ${verb} --json`);
+      expect(refused.message).toContain(`${binary} ${verb}`);
       expect(refused.message).toContain(`did not finish within ${said}`);
     } finally {
       Object.defineProperty(process, "versions", versions);
@@ -143,8 +149,8 @@ test.each([
   },
 );
 
-/** Call `validate` with a binary that never exits, wait for it to start, let `prepare` change
- * the host, then pass time until the call rejects. */
+/** How `validate` refuses a binary that never exits. The host is changed only once the binary
+ * runs, since starting it needs that host whole. */
 async function overdue(prepare: () => void) {
   const dir = scratch();
   const pids = join(dir, "pids");
