@@ -3,6 +3,7 @@ import { afterAll, expect, jest, spyOn, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import {
   check,
   historyBudget,
@@ -151,7 +152,7 @@ test.each([
 
 /** How `validate` refuses a binary that never exits. The host is changed only once the binary
  * runs, since starting it needs that host whole. */
-async function overdue(prepare: () => void) {
+async function overdue(prepare: (started: number[]) => void) {
   const dir = scratch();
   const pids = join(dir, "pids");
   const binary = standIn(dir, neverExiting(pids));
@@ -163,7 +164,7 @@ async function overdue(prepare: () => void) {
     });
     while (!existsSync(pids)) Bun.sleepSync(5);
     const started: number[] = JSON.parse(readFileSync(pids, "utf8"));
-    prepare();
+    prepare(started);
     jest.advanceTimersByTime(MINUTES_10);
     while (!settled) {
       jest.advanceTimersByTime(1000);
@@ -203,28 +204,65 @@ test.skipIf(WINDOWS)("where the host has no ps, the binary itself is still ended
   expect(process.kill(orphan, "SIGKILL")).toBe(true);
 });
 
-test("under Node, a refusal keeps its message and a binary that never exits is ended", async () => {
-  const dir = scratch();
-  writeFileSync(join(dir, "budgets.yaml"), "schema_version: 1\nbudgets: nope\n");
+// `ps` can list a process that exits before it is killed. Windows lists none with `ps`.
+test.skipIf(WINDOWS)("a listed process that has already exited stops nothing", async () => {
+  const bin = scratch();
+  const path = process.env.PATH;
+  const { binary, started, refused } = await overdue(([root, child]) => {
+    // Above the highest process id either system gives, so it is never a running process.
+    const exited = 2 ** 31 - 1;
+    const listing = `#!/bin/sh\necho "${exited} ${root}"\necho "${child} ${root}"\n`;
+    writeFileSync(join(bin, "ps"), listing, { mode: 0o755 });
+    process.env.PATH = bin;
+  }).finally(() => {
+    process.env.PATH = path;
+  });
+  expect(refused.message).toContain(`${binary} validate --json`);
+  expect(await leftRunning(started)).toEqual([]);
+});
+
+/** The SDK bundled for Node, once: Bun 1.3.14 fails a second build of it in one process. */
+let bundled: Promise<string> | undefined;
+
+async function sdkForNode(): Promise<string> {
+  const outdir = scratch();
   const built = await Bun.build({
     entrypoints: [join(ROOT, "sdks", "typescript", "src", "index.ts")],
-    outdir: dir,
+    outdir,
     target: "node",
     naming: "sdk.mjs",
   });
   expect(built.success).toBe(true);
-  const pids = join(dir, "pids");
-  const binary = standIn(dir, neverExiting(pids));
+  return pathToFileURL(join(outdir, "sdk.mjs")).href;
+}
+
+/** Run the module `body` under Node, where `refusal(binary)` is how `validate` refuses. Node
+ * ends only once nothing the SDK opened holds it, or at the timeout. */
+async function underNode(dir: string, body: string) {
+  bundled ??= sdkForNode();
+  const sdk = await bundled;
   writeFileSync(
     join(dir, "drive.mjs"),
     `import { existsSync } from "node:fs";
 import { mock } from "node:test";
-import { validate } from "./sdk.mjs";
+import { validate } from ${JSON.stringify(sdk)};
 const refusal = (binary) => validate({ binary }).then(
   () => "a resolved call",
   (error) => ({ exitCode: error.exitCode, message: error.message }),
 );
-const invalid = await refusal(${JSON.stringify(builtBinary())});
+${body}`,
+  );
+  return spawnSync("node", ["drive.mjs"], { cwd: dir, encoding: "utf8", timeout: 4000 });
+}
+
+test("under Node, a refusal keeps its message and a binary that never exits is ended", async () => {
+  const dir = scratch();
+  writeFileSync(join(dir, "budgets.yaml"), "schema_version: 1\nbudgets: nope\n");
+  const pids = join(dir, "pids");
+  const binary = standIn(dir, neverExiting(pids));
+  const ran = await underNode(
+    dir,
+    `const invalid = await refusal(${JSON.stringify(builtBinary())});
 const absent = await refusal("./absent");
 mock.timers.enable({ apis: ["setTimeout"] });
 const overdue = refusal(${JSON.stringify(binary)});
@@ -233,7 +271,6 @@ mock.timers.tick(${MINUTES_10});
 console.log(JSON.stringify([invalid, absent, await overdue]));
 `,
   );
-  const ran = spawnSync("node", ["drive.mjs"], { cwd: dir, encoding: "utf8" });
   expect(ran.status).toBe(0);
   const [invalid, absent, overdue] = JSON.parse(ran.stdout);
   expect(invalid).toEqual({ exitCode: 2, message: runCli(["validate"], dir).stderr.trim() });
@@ -242,6 +279,33 @@ console.log(JSON.stringify([invalid, absent, await overdue]));
   expect(overdue.message).toContain(`${binary} validate --json`);
   expect(await leftRunning(JSON.parse(readFileSync(pids, "utf8")))).toEqual([]);
 });
+
+// Windows ends a process tree with taskkill, so no descendant is left holding the output there.
+test.skipIf(WINDOWS)(
+  "under Node, a descendant holding the output keeps no caller running",
+  async () => {
+    const dir = scratch();
+    const pids = join(dir, "pids");
+    const binary = standIn(dir, neverExiting(pids));
+    const ran = await underNode(
+      dir,
+      `mock.timers.enable({ apis: ["setTimeout"] });
+const overdue = refusal(${JSON.stringify(binary)});
+while (!existsSync("pids")) await new Promise(setImmediate);
+process.env.PATH = "absent";
+mock.timers.tick(${MINUTES_10});
+console.log(JSON.stringify(await overdue));
+`,
+    );
+    const [ended = 0, orphan = 0]: number[] = JSON.parse(readFileSync(pids, "utf8"));
+    // Without `ps` nothing lists it, so it still held the output when Node ended, and is this
+    // test's to end.
+    expect(process.kill(orphan, "SIGKILL")).toBe(true);
+    expect(ran.status).toBe(0);
+    expect(JSON.parse(ran.stdout).message).toContain(`${binary} validate --json`);
+    expect(await leftRunning([ended])).toEqual([]);
+  },
+);
 
 test("a binary that cannot run rejects", async () => {
   const dir = scratch();
