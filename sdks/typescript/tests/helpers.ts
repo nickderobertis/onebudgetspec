@@ -75,6 +75,8 @@ function standInExecutable(): string {
     writeFileSync(source, 'require(process.execPath.replace(/\\.exe$/i, "") + ".stand-in.cjs");\n');
     const output = join(dir, `stand-in${EXE}`);
     const built = spawnSync(process.execPath, ["build", "--compile", source, "--outfile", output], {
+      // Bun writes a temporary file, unreadable at first, where it runs; other tasks read this project.
+      cwd: dir,
       encoding: "utf8",
     });
     assert(
