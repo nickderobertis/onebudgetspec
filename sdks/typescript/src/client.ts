@@ -3,7 +3,7 @@
 // Nothing here measures, loads or selects a budget: the binary does all of it, and this
 // module turns a call into its argv and its stdout into the generated report type,
 // validated against the schema it was generated from.
-import { spawn, spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
@@ -379,6 +379,11 @@ function startInNode(program: string, argv: string[], cwd?: string, input?: stri
   };
 }
 
+function start(program: string, argv: string[], cwd?: string, input?: string): Started {
+  const startHere = process.versions.bun === undefined ? startInNode : startInBun;
+  return startHere(program, argv, cwd, input);
+}
+
 const MINUTE_MS = 60 * 1000;
 /** The verbs that start no program of the caller's and ask no provider. */
 const READING_VERBS: ReadonlySet<string | undefined> = new Set([
@@ -391,17 +396,39 @@ const READING_VERBS: ReadonlySet<string | undefined> = new Set([
  * command, a provider or a reporter, which may rightly take hours. */
 const READING_LIMIT = { ms: 10 * MINUTE_MS, said: "10 minutes" };
 const RUNNING_LIMIT = { ms: 24 * 60 * MINUTE_MS, said: "24 hours" };
-/** How long an ended process has to be seen to exit before the call rejects regardless. */
+/** How long the host has to list or end processes, and an ended one to be seen to exit, before
+ * the call rejects regardless. */
 const KILL_GRACE_MS = 5_000;
 
-/** The ids of every process under `pid`, or none where the host has no `ps` that lists them. */
-function descendants(pid: number): number[] {
-  const listed = spawnSync("ps", ["-A", "-o", "pid=", "-o", "ppid="], {
-    encoding: "utf8",
-    env: process.env,
+async function within<T>(waited: Promise<T>, ms: number): Promise<T | undefined> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const passed = new Promise<undefined>((resolve) => {
+    timer = setTimeout(() => resolve(undefined), ms);
   });
-  if (listed.status !== 0) return [];
-  const rows = Array.from(listed.stdout.matchAll(/^ *([1-9]\d*) +(\d+) *$/gm), (row) => ({
+  try {
+    return await Promise.race([waited, passed]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** What the host's own `program` prints, or `undefined` where it is absent, fails or stalls.
+ * Never `spawnSync`: one that stalls would hold the caller's whole process, not only this call. */
+async function askHost(program: string, argv: string[]): Promise<string | undefined> {
+  try {
+    const asked = start(program, argv);
+    const ended = await within(asked.ended, KILL_GRACE_MS);
+    if (ended === undefined) asked.kill();
+    return ended?.status === 0 ? ended.stdout : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** The ids of every process under `pid`, or none where the host has no `ps` that lists them. */
+async function descendants(pid: number): Promise<number[]> {
+  const listed = (await askHost("ps", ["-A", "-o", "pid=", "-o", "ppid="])) ?? "";
+  const rows = Array.from(listed.matchAll(/^ *([1-9]\d*) +(\d+) *$/gm), (row) => ({
     child: Number(row[1]),
     of: Number(row[2]),
   }));
@@ -414,11 +441,13 @@ function descendants(pid: number): number[] {
 
 /** End `started` and all it started: the launcher runs the binary as a child of its own, which
  * would outlive it. */
-function endTree({ pid, kill }: Started): void {
+async function endTree({ pid, kill }: Started): Promise<void> {
+  let under: number[] = [];
   if (pid !== undefined && process.platform === "win32") {
-    spawnSync("taskkill", ["/T", "/F", "/PID", String(pid)]);
+    await askHost("taskkill", ["/T", "/F", "/PID", String(pid)]);
+  } else if (pid !== undefined) {
+    under = await descendants(pid);
   }
-  const under = pid === undefined || process.platform === "win32" ? [] : descendants(pid);
   kill();
   for (const child of under) {
     try {
@@ -426,19 +455,6 @@ function endTree({ pid, kill }: Started): void {
     } catch {
       // It has exited since it was listed.
     }
-  }
-}
-
-/** What `waited` settles as, or `undefined` once `ms` have passed. */
-async function within<T>(waited: Promise<T>, ms: number): Promise<T | undefined> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const passed = new Promise<undefined>((resolve) => {
-    timer = setTimeout(() => resolve(undefined), ms);
-  });
-  try {
-    return await Promise.race([waited, passed]);
-  } finally {
-    clearTimeout(timer);
   }
 }
 
@@ -457,7 +473,6 @@ async function run(
   optionalString("cwd", cwd);
   const argv = [...prefix, ...args];
   const limit = READING_VERBS.has(args[0]) ? READING_LIMIT : RUNNING_LIMIT;
-  const start = process.versions.bun === undefined ? startInNode : startInBun;
   let started: Started;
   let ended: Ended | undefined;
   try {
@@ -468,7 +483,7 @@ async function run(
     throw new OnebudgetspecError(`onebudgetspec: cannot run ${program}: ${reason}`, null);
   }
   if (ended === undefined) {
-    endTree(started);
+    await endTree(started);
     await within(started.exited, KILL_GRACE_MS);
     throw new OnebudgetspecError(
       `onebudgetspec: ${[program, ...argv].join(" ")} did not finish within ${limit.said}, so it was killed`,
