@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { afterAll, expect, test } from "bun:test";
 import { spawn } from "node:child_process";
 import {
   chmodSync,
@@ -13,15 +13,19 @@ import {
   writeFileSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
-import { WINDOWS } from "./helpers.ts";
+import { runInNewContext } from "node:vm";
+import { cleanScratch, scratch, WINDOWS } from "./helpers.ts";
 
 const ROOT = join(import.meta.dir, "..");
 const DIST = join(ROOT, "dist");
 const ENTRY = join(DIST, "index.js");
+const RANGE = join(DIST, "range.js");
+
+afterAll(cleanScratch);
 
 // `github-workflows:budgets` imports dist/index.js while the packaging journeys rebuild the
 // SDK through scripts/build-dist.sh; a rebuild that removes dist/ first fails that import.
-test("a rebuild never leaves dist/index.js missing or partial, and drops stale files", async () => {
+test("a rebuild never leaves dist/index.js missing or partial, drops stale files, and gives a range entry a browser runs", async () => {
   const build = (): Promise<number | null> =>
     new Promise((done) => {
       spawn(process.execPath, ["run", "--silent", "build"], { cwd: ROOT, stdio: "ignore" }).on(
@@ -61,9 +65,30 @@ test("a rebuild never leaves dist/index.js missing or partial, and drops stale f
     "generated",
     "index.d.ts",
     "index.js",
+    "range.d.ts",
+    "range.js",
     "report.d.ts",
     "rfc3339.d.ts",
   ]);
+
+  // Read as built, since a browser bundle can hold a polyfill where a Node import was.
+  expect(new Bun.Transpiler({ loader: "js" }).scanImports(readFileSync(RANGE, "utf8"))).toEqual([]);
+  const page = join(scratch(), "page.js");
+  writeFileSync(
+    page,
+    `import { expectedRange } from ${JSON.stringify(RANGE)};\n` +
+      "globalThis.drawn = expectedRange({ mean: 10, sd: 1, measurements: 5 }, 0.95);\n",
+  );
+  const bundled = await Bun.build({ entrypoints: [page], target: "browser", format: "iife" });
+  const script = (await bundled.outputs[0]?.text()) ?? "";
+  expect(new Bun.Transpiler({ loader: "js" }).scanImports(script)).toEqual([]);
+  // A context with the language's own globals and none of Node's, `process` and `require`
+  // among them.
+  const browser: { drawn?: { low: number; high: number } } = {};
+  runInNewContext(script, browser);
+  // 10 ± t(0.95, 4) √(1 + 1/5), with t from a published table.
+  expect(browser.drawn?.low).toBeCloseTo(10 - 2.776 * Math.sqrt(1.2), 2);
+  expect(browser.drawn?.high).toBeCloseTo(10 + 2.776 * Math.sqrt(1.2), 2);
 }, 60_000);
 
 /**

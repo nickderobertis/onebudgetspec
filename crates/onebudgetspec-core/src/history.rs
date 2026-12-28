@@ -179,6 +179,7 @@ pub use setup::{
     CacheChoice, CheckpointSetup, DEFAULT_BASE_REF, DEFAULT_CHECKPOINT_EVERY, DEFAULT_FOLD_LIMIT,
     DEFAULT_HISTORY_ARTIFACT, DEFAULT_RESULTS_ARTIFACT, HistorySetup, Measurements, Unit,
 };
+pub use steps::{ExpectedRange, expected_range};
 pub use store::{
     HistoryError, KEY_LAYOUT, Push, PushListings, RENEW_EVERY, ROLLING_FILE, RUN_FILE, Refreshed,
     RolledPush, Store, change_result, held, held_branch_head, held_change_result, read_run,
