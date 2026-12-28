@@ -1,5 +1,5 @@
 // How a call that gets no report rejects, and what it refuses before anything runs.
-import { afterAll, expect, test } from "bun:test";
+import { afterAll, expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -24,6 +24,12 @@ import {
 } from "./helpers.ts";
 
 afterAll(cleanScratch);
+
+// A test here starts the binary up to four times. Of the 13 macOS runs whose log shows the first
+// test, 11 took it in under 0.2 seconds and two stalled past the 5-second default: likely macOS
+// checking a new file at its first start, since any task's `cargo run` replaces
+// target/debug/onebudgetspec there while this runs.
+setDefaultTimeout(60_000);
 
 test("an invalid file rejects every call with the CLI's own message", async () => {
   const dir = scratch();
