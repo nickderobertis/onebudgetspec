@@ -2,7 +2,7 @@
 import { afterAll, expect, jest, spyOn, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import {
   check,
@@ -189,35 +189,29 @@ test("a binary whose exit is never reported is still ended, and the call rejects
   }
 });
 
-// Windows ends a process tree with taskkill, not with what `ps` lists.
-test.skipIf(WINDOWS)("where the host has no ps, the binary itself is still ended", async () => {
+// Windows ends a process tree with taskkill, so no `ps` is asked there and nothing is left.
+test.each([
+  // The id is above the highest either system gives, so it is never a running process.
+  [
+    "lists a process that has already exited",
+    (root: number, child: number) => `echo "${2 ** 31 - 1} ${root}"\necho "${child} ${root}"`,
+    false,
+  ],
+  ["cannot list processes", () => "exit 1", !WINDOWS],
+] as const)("where ps %s, the binary is still ended", async (_, listing, orphans) => {
+  const bin = scratch();
   const path = process.env.PATH;
-  const { binary, started, refused } = await overdue(() => {
-    process.env.PATH = scratch();
+  const { binary, started, refused } = await overdue(([root = 0, child = 0]) => {
+    writeFileSync(join(bin, "ps"), `#!/bin/sh\n${listing(root, child)}\n`, { mode: 0o755 });
+    process.env.PATH = `${bin}${delimiter}${path}`;
   }).finally(() => {
     process.env.PATH = path;
   });
   const [ended = 0, orphan = 0] = started;
   expect(refused.message).toContain(`${binary} validate --json`);
   expect(await leftRunning([ended])).toEqual([]);
-  // Nothing lists it, so it is this test's to end; its being there shows `ps` was not found.
-  expect(process.kill(orphan, "SIGKILL")).toBe(true);
-});
-
-// `ps` can list a process that exits before it is killed. Windows lists none with `ps`.
-test.skipIf(WINDOWS)("a listed process that has already exited stops nothing", async () => {
-  const bin = scratch();
-  const path = process.env.PATH;
-  const { binary, started, refused } = await overdue(([root, child]) => {
-    // Above the highest process id either system gives, so it is never a running process.
-    const exited = 2 ** 31 - 1;
-    const listing = `#!/bin/sh\necho "${exited} ${root}"\necho "${child} ${root}"\n`;
-    writeFileSync(join(bin, "ps"), listing, { mode: 0o755 });
-    process.env.PATH = bin;
-  }).finally(() => {
-    process.env.PATH = path;
-  });
-  expect(refused.message).toContain(`${binary} validate --json`);
+  // One that nothing listed is this test's to end; its being there shows `ps` was asked.
+  if (orphans) expect(process.kill(orphan, "SIGKILL")).toBe(true);
   expect(await leftRunning(started)).toEqual([]);
 });
 
@@ -255,6 +249,17 @@ ${body}`,
   return spawnSync("node", ["drive.mjs"], { cwd: dir, encoding: "utf8", timeout: 4000 });
 }
 
+/** Script for {@link underNode} that takes a call of `binary` past its limit, as `overdue`,
+ * running `before` once the binary runs. */
+function takenPastLimit(binary: string, before = ""): string {
+  return `mock.timers.enable({ apis: ["setTimeout"] });
+const overdue = refusal(${JSON.stringify(binary)});
+while (!existsSync("pids")) await new Promise(setImmediate);
+${before}
+mock.timers.tick(${MINUTES_10});
+`;
+}
+
 test("under Node, a refusal keeps its message and a binary that never exits is ended", async () => {
   const dir = scratch();
   writeFileSync(join(dir, "budgets.yaml"), "schema_version: 1\nbudgets: nope\n");
@@ -264,11 +269,7 @@ test("under Node, a refusal keeps its message and a binary that never exits is e
     dir,
     `const invalid = await refusal(${JSON.stringify(builtBinary())});
 const absent = await refusal("./absent");
-mock.timers.enable({ apis: ["setTimeout"] });
-const overdue = refusal(${JSON.stringify(binary)});
-while (!existsSync("pids")) await new Promise(setImmediate);
-mock.timers.tick(${MINUTES_10});
-console.log(JSON.stringify([invalid, absent, await overdue]));
+${takenPastLimit(binary)}console.log(JSON.stringify([invalid, absent, await overdue]));
 `,
   );
   expect(ran.status).toBe(0);
@@ -281,31 +282,19 @@ console.log(JSON.stringify([invalid, absent, await overdue]));
 });
 
 // Windows ends a process tree with taskkill, so no descendant is left holding the output there.
-test.skipIf(WINDOWS)(
-  "under Node, a descendant holding the output keeps no caller running",
-  async () => {
-    const dir = scratch();
-    const pids = join(dir, "pids");
-    const binary = standIn(dir, neverExiting(pids));
-    const ran = await underNode(
-      dir,
-      `mock.timers.enable({ apis: ["setTimeout"] });
-const overdue = refusal(${JSON.stringify(binary)});
-while (!existsSync("pids")) await new Promise(setImmediate);
-process.env.PATH = "absent";
-mock.timers.tick(${MINUTES_10});
-console.log(JSON.stringify(await overdue));
-`,
-    );
-    const [ended = 0, orphan = 0]: number[] = JSON.parse(readFileSync(pids, "utf8"));
-    // Without `ps` nothing lists it, so it still held the output when Node ended, and is this
-    // test's to end.
-    expect(process.kill(orphan, "SIGKILL")).toBe(true);
-    expect(ran.status).toBe(0);
-    expect(JSON.parse(ran.stdout).message).toContain(`${binary} validate --json`);
-    expect(await leftRunning([ended])).toEqual([]);
-  },
-);
+test.skipIf(WINDOWS)("under Node, with no ps, a descendant keeps no caller running", async () => {
+  const dir = scratch();
+  const pids = join(dir, "pids");
+  const binary = standIn(dir, neverExiting(pids));
+  const past = takenPastLimit(binary, 'process.env.PATH = "absent";');
+  const ran = await underNode(dir, `${past}console.log(JSON.stringify(await overdue));`);
+  const [ended = 0, orphan = 0]: number[] = JSON.parse(readFileSync(pids, "utf8"));
+  // It still held the output when Node ended, and is this test's to end.
+  expect(process.kill(orphan, "SIGKILL")).toBe(true);
+  expect(ran.status).toBe(0);
+  expect(JSON.parse(ran.stdout).message).toContain(`${binary} validate --json`);
+  expect(await leftRunning([ended])).toEqual([]);
+});
 
 test("a binary that cannot run rejects", async () => {
   const dir = scratch();
