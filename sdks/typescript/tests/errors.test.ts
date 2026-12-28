@@ -1,8 +1,8 @@
 // How a call that gets no report rejects, and what it refuses before anything runs.
-import { afterAll, expect, jest, spyOn, test } from "bun:test";
+import { afterAll, expect, spyOn, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
-import { delimiter, join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import {
   check,
@@ -75,16 +75,23 @@ test("a binary that exits before its spawn returns still rejects with its messag
   }
 });
 
+/** Source that keeps its process running while `dir` is there, so that one a failed test leaves
+ * ends once {@link cleanScratch} has run. */
+function runningWhile(dir: string): string {
+  return `setInterval(() => require("node:fs").existsSync(${JSON.stringify(dir)}) || process.exit(), 1000);\n`;
+}
+
 /** Stand-in source that never exits and starts a child that never does, as the launcher runs
  * the binary, then writes both process ids to `pids`. */
 function neverExiting(pids: string): string {
+  const forever = runningWhile(dirname(pids));
   return (
     'const { spawn } = require("node:child_process");\n' +
     'const { renameSync, writeFileSync } = require("node:fs");\n' +
-    `const child = spawn("node", ["-e", "setInterval(() => {}, 1000)"], { stdio: "inherit" });\n` +
+    `const child = spawn("node", ["-e", ${JSON.stringify(forever)}], { stdio: "inherit" });\n` +
     `writeFileSync(${JSON.stringify(`${pids}.part`)}, JSON.stringify([process.pid, child.pid]));\n` +
     `renameSync(${JSON.stringify(`${pids}.part`)}, ${JSON.stringify(pids)});\n` +
-    "setInterval(() => {}, 1000);\n"
+    forever
   );
 }
 
@@ -101,6 +108,44 @@ function running(pid: number): boolean {
 async function leftRunning(pids: number[]): Promise<number[]> {
   for (let tries = 0; tries < 100 && pids.some(running); tries += 1) await Bun.sleep(20);
   return pids.filter(running);
+}
+
+/** Wait for `met`, failing before the runner's own limit: Bun cannot time out a test that never
+ * yields, and one that stalls would stall every test after it. */
+async function until(met: () => boolean): Promise<void> {
+  const deadline = performance.now() + 4000;
+  while (!met()) {
+    if (performance.now() > deadline) throw new Error(`gave up waiting until ${met}`);
+    await Bun.sleep(5);
+  }
+}
+
+/** Hold every `setTimeout` until `advance` takes this clock to it. Not Bun's fake timers: taken
+ * past the host's uptime, as a new CI runner's is by minutes, they leave Bun 1.3.14 reporting no
+ * child's exit for the rest of the process. */
+function heldClock() {
+  let now = 0;
+  const held = new Map<object, { at: number; ring: () => void }>();
+  const set = spyOn(globalThis, "setTimeout").mockImplementation(((ring: () => void, ms = 0) => {
+    const timer = {};
+    held.set(timer, { at: now + ms, ring });
+    return timer;
+    // The SDK only hands the timer back to `clearTimeout`, so it needs none of a real one's methods.
+  }) as unknown as typeof setTimeout);
+  const clear = spyOn(globalThis, "clearTimeout").mockImplementation(((timer: object) => {
+    held.delete(timer);
+    // `clearTimeout` also takes ids, which the timers above never are.
+  }) as typeof clearTimeout);
+  return {
+    advance(ms: number) {
+      now += ms;
+      for (const [timer, { at, ring }] of held) if (at <= now && held.delete(timer)) ring();
+    },
+    restore() {
+      set.mockRestore();
+      clear.mockRestore();
+    },
+  };
 }
 
 const recordNothing = (options: { cwd: string; binary: string }) =>
@@ -124,7 +169,7 @@ test.each([
     const binary = standIn(dir, neverExiting(pids));
     const versions = Object.getOwnPropertyDescriptor(process, "versions") ?? {};
     let started: number[] = [];
-    jest.useFakeTimers();
+    const clock = heldClock();
     try {
       Object.defineProperty(process, "versions", {
         ...versions,
@@ -132,11 +177,11 @@ test.each([
       });
       const refusal = rejection(call({ cwd: dir, binary }), OnebudgetspecError);
       Object.defineProperty(process, "versions", versions);
-      while (!existsSync(pids)) Bun.sleepSync(5);
+      await until(() => existsSync(pids));
       started = JSON.parse(readFileSync(pids, "utf8"));
-      jest.advanceTimersByTime(limit - 1);
+      clock.advance(limit - 1);
       expect(started.filter(running)).toEqual(started);
-      jest.advanceTimersByTime(1);
+      clock.advance(1);
       const refused = await refusal;
       expect(running(started[0] ?? 0)).toBe(false);
       expect(refused.exitCode).toBeNull();
@@ -144,7 +189,7 @@ test.each([
       expect(refused.message).toContain(`did not finish within ${said}`);
     } finally {
       Object.defineProperty(process, "versions", versions);
-      jest.useRealTimers();
+      clock.restore();
     }
     expect(await leftRunning(started)).toEqual([]);
   },
@@ -153,7 +198,7 @@ test.each([
 const GRACE = 5000;
 
 /** How `validate` refuses a binary that never exits. The host is changed only once the binary
- * runs, since starting it needs that host whole. Once `stalled`, the grace the SDK gives what
+ * runs, since starting it needs that host whole. Once `stalled`, each grace the SDK gives what
  * it waits for passes. */
 async function overdue(
   prepare: (started: number[]) => void,
@@ -162,21 +207,23 @@ async function overdue(
   const dir = scratch();
   const pids = join(dir, "pids");
   const binary = standIn(dir, neverExiting(pids));
-  jest.useFakeTimers();
+  const clock = heldClock();
   try {
     let settled = false;
     const refusal = rejection(validate({ cwd: dir, binary }), OnebudgetspecError).finally(() => {
       settled = true;
     });
-    while (!existsSync(pids)) Bun.sleepSync(5);
+    await until(() => existsSync(pids));
     const started: number[] = JSON.parse(readFileSync(pids, "utf8"));
     prepare(started);
-    jest.advanceTimersByTime(MINUTES_10);
-    while (!settled && !stalled(started)) await new Promise(setImmediate);
-    jest.advanceTimersByTime(GRACE);
+    clock.advance(MINUTES_10);
+    await until(() => {
+      if (stalled(started)) clock.advance(GRACE);
+      return settled;
+    });
     return { binary, started, refused: await refusal };
   } finally {
-    jest.useRealTimers();
+    clock.restore();
   }
 }
 
@@ -187,7 +234,7 @@ test("a binary whose exit is never reported is still ended, and the call rejects
   try {
     const { binary, started, refused } = await overdue(
       () => {},
-      ([ended = 0]) => !running(ended),
+      (started) => !started.some(running),
     );
     expect(refused.message).toContain(`${binary} validate --json`);
     expect(await leftRunning(started)).toEqual([]);
@@ -254,18 +301,19 @@ function endingWith(program: string, asked: string[][]) {
 
 test.each([
   ["is absent", undefined],
-  ["fails", "process.exit(1);\n"],
+  ["fails", () => "process.exit(1);\n"],
   [
     "never answers",
-    'const { renameSync, writeFileSync } = require("node:fs");\n' +
+    (dir: string) =>
+      'const { renameSync, writeFileSync } = require("node:fs");\n' +
       'const pid = require("node:path").join(__dirname, "pid");\n' +
       'writeFileSync(pid + ".part", String(process.pid));\n' +
       'renameSync(pid + ".part", pid);\n' +
-      "setInterval(() => {}, 1000);\n",
+      runningWhile(dir),
   ],
 ] as const)("where taskkill %s, the binary is still ended", async (_, source) => {
   const dir = scratch();
-  const program = source === undefined ? join(dir, "absent") : standIn(dir, source);
+  const program = source === undefined ? join(dir, "absent") : standIn(dir, source(dir));
   const stalled = join(dir, "pid");
   const asked: string[][] = [];
   const restore = endingWith(program, asked);
@@ -297,7 +345,7 @@ function sdkForNode(dir: string): string {
   const built = spawnSync(
     process.execPath,
     ["build", source, "--target=node", "--outfile", outfile],
-    { cwd: dir, encoding: "utf8" },
+    { cwd: dir, encoding: "utf8", timeout: 4000 },
   );
   expect([built.status, built.stderr]).toEqual([0, ""]);
   return pathToFileURL(outfile).href;
