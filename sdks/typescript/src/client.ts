@@ -306,7 +306,6 @@ function saved(saveResults: string | undefined): string[] {
   return path === undefined ? [] : [`--save-results=${path}`];
 }
 
-/** How a process ended, and all it printed. */
 type Ended = { status: number | null; signal: string | null; stdout: string; stderr: string };
 
 /** A started process: `exited` settles once it has exited, `ended` once its output is read. */
@@ -397,12 +396,18 @@ const KILL_GRACE_MS = 5_000;
 
 /** The ids of every process under `pid`, or none where the host has no `ps` that lists them. */
 function descendants(pid: number): number[] {
-  const listed = spawnSync("ps", ["-A", "-o", "pid=", "-o", "ppid="], { encoding: "utf8" });
+  const listed = spawnSync("ps", ["-A", "-o", "pid=", "-o", "ppid="], {
+    encoding: "utf8",
+    env: process.env,
+  });
   if (listed.status !== 0) return [];
-  const rows = listed.stdout.split("\n").map((line) => line.trim().split(/\s+/).map(Number));
+  const rows = Array.from(listed.stdout.matchAll(/^ *([1-9]\d*) +(\d+) *$/gm), (row) => ({
+    child: Number(row[1]),
+    of: Number(row[2]),
+  }));
   const found = [pid];
   for (const parent of found) {
-    for (const [child, of] of rows) if (of === parent && child !== undefined) found.push(child);
+    for (const { child, of } of rows) if (of === parent) found.push(child);
   }
   return found.slice(1);
 }

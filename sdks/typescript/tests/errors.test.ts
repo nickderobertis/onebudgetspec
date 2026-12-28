@@ -38,6 +38,17 @@ test("an invalid file rejects every call with the CLI's own message", async () =
   }
 });
 
+/** Have `Bun.spawn` start the real process and hand it to `then` before its caller. */
+function spawning(then: (child: Bun.Subprocess) => void) {
+  const start = Bun.spawn;
+  return spyOn(Bun, "spawn").mockImplementation(((...given: Parameters<typeof Bun.spawn>) => {
+    const child = start(...given);
+    then(child);
+    return child;
+    // The overloads of `Bun.spawn` have no one signature an implementation can state.
+  }) as typeof Bun.spawn);
+}
+
 // On macOS under `bun test`, Bun can run its event loop before a spawn returns, so a child that
 // exits at once has ended before its caller sees it (oven-sh/bun#45483). Waiting on a promise
 // matcher inside the spawn runs the loop there on every platform.
@@ -45,17 +56,11 @@ test("a binary that exits before its spawn returns still rejects with its messag
   const dir = scratch();
   writeFileSync(join(dir, "budgets.yaml"), "schema_version: 1\nbudgets: nope\n");
   const cli = runCli(["validate"], dir);
-  const start = Bun.spawn;
   const endedInside: (number | null)[] = [];
-  const spawned = spyOn(Bun, "spawn").mockImplementation(((
-    ...given: Parameters<typeof Bun.spawn>
-  ) => {
-    const child = start(...given);
+  const spawned = spawning((child) => {
     void expect(child.exited.then(() => Bun.sleep(50))).resolves.toBeUndefined();
     endedInside.push(child.exitCode);
-    return child;
-    // The overloads of `Bun.spawn` have no one signature an implementation can state.
-  }) as typeof Bun.spawn);
+  });
   try {
     const refused = await rejection(
       validate({ cwd: dir, binary: builtBinary() }),
@@ -137,6 +142,60 @@ test.each([
     expect(await leftRunning(started)).toEqual([]);
   },
 );
+
+/** Call `validate` with a binary that never exits, wait for it to start, let `prepare` change
+ * the host, then pass time until the call rejects. */
+async function overdue(prepare: () => void) {
+  const dir = scratch();
+  const pids = join(dir, "pids");
+  const binary = standIn(dir, neverExiting(pids));
+  jest.useFakeTimers();
+  try {
+    let settled = false;
+    const refusal = rejection(validate({ cwd: dir, binary }), OnebudgetspecError).finally(() => {
+      settled = true;
+    });
+    while (!existsSync(pids)) Bun.sleepSync(5);
+    const started: number[] = JSON.parse(readFileSync(pids, "utf8"));
+    prepare();
+    jest.advanceTimersByTime(MINUTES_10);
+    while (!settled) {
+      jest.advanceTimersByTime(1000);
+      await Promise.resolve();
+    }
+    return { binary, started, refused: await refusal };
+  } finally {
+    jest.useRealTimers();
+  }
+}
+
+test("a binary whose exit is never reported is still ended, and the call rejects", async () => {
+  const spawned = spawning((child) => {
+    Object.defineProperty(child, "exited", { value: new Promise(() => {}) });
+  });
+  try {
+    const { binary, started, refused } = await overdue(() => {});
+    expect(refused.message).toContain(`${binary} validate --json`);
+    expect(await leftRunning(started)).toEqual([]);
+  } finally {
+    spawned.mockRestore();
+  }
+});
+
+// Windows ends a process tree with taskkill, not with what `ps` lists.
+test.skipIf(WINDOWS)("where the host has no ps, the binary itself is still ended", async () => {
+  const path = process.env.PATH;
+  const { binary, started, refused } = await overdue(() => {
+    process.env.PATH = scratch();
+  }).finally(() => {
+    process.env.PATH = path;
+  });
+  const [ended = 0, orphan = 0] = started;
+  expect(refused.message).toContain(`${binary} validate --json`);
+  expect(await leftRunning([ended])).toEqual([]);
+  // Nothing lists it, so it is this test's to end; its being there shows `ps` was not found.
+  expect(process.kill(orphan, "SIGKILL")).toBe(true);
+});
 
 test("under Node, a refusal keeps its message and a binary that never exits is ended", async () => {
   const dir = scratch();
