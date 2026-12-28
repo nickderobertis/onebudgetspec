@@ -1,7 +1,7 @@
 // How a call that gets no report rejects, and what it refuses before anything runs.
-import { afterAll, expect, setDefaultTimeout, test } from "bun:test";
+import { afterAll, expect, jest, spyOn, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   check,
@@ -25,12 +25,6 @@ import {
 
 afterAll(cleanScratch);
 
-// A test here starts the binary up to four times. Of the 13 macOS runs whose log shows the first
-// test, 11 took it in under 0.2 seconds and two stalled past the 5-second default: likely macOS
-// checking a new file at its first start, since any task's `cargo run` replaces
-// target/debug/onebudgetspec there while this runs.
-setDefaultTimeout(60_000);
-
 test("an invalid file rejects every call with the CLI's own message", async () => {
   const dir = scratch();
   writeFileSync(join(dir, "budgets.yaml"), "schema_version: 1\nbudgets: nope\n");
@@ -42,6 +36,146 @@ test("an invalid file rejects every call with the CLI's own message", async () =
     expect(refused.message).toBe(cli.stderr.trim());
     expect(refused.message).toContain("budgets.yaml");
   }
+});
+
+// On macOS under `bun test`, Bun can run its event loop before a spawn returns, so a child that
+// exits at once has ended before its caller sees it (oven-sh/bun#45483). Waiting on a promise
+// matcher inside the spawn runs the loop there on every platform.
+test("a binary that exits before its spawn returns still rejects with its message", async () => {
+  const dir = scratch();
+  writeFileSync(join(dir, "budgets.yaml"), "schema_version: 1\nbudgets: nope\n");
+  const cli = runCli(["validate"], dir);
+  const start = Bun.spawn;
+  const endedInside: (number | null)[] = [];
+  const spawned = spyOn(Bun, "spawn").mockImplementation(((
+    ...given: Parameters<typeof Bun.spawn>
+  ) => {
+    const child = start(...given);
+    void expect(child.exited.then(() => Bun.sleep(50))).resolves.toBeUndefined();
+    endedInside.push(child.exitCode);
+    return child;
+    // The overloads of `Bun.spawn` have no one signature an implementation can state.
+  }) as typeof Bun.spawn);
+  try {
+    const refused = await rejection(
+      validate({ cwd: dir, binary: builtBinary() }),
+      OnebudgetspecError,
+    );
+    expect([refused.exitCode, refused.message]).toEqual([2, cli.stderr.trim()]);
+    expect(endedInside).toEqual([2]);
+  } finally {
+    spawned.mockRestore();
+  }
+});
+
+/** Stand-in source that never exits and starts a child that never does, as the launcher runs
+ * the binary, then writes both process ids to `pids`. */
+function neverExiting(pids: string): string {
+  return (
+    'const { spawn } = require("node:child_process");\n' +
+    'const { renameSync, writeFileSync } = require("node:fs");\n' +
+    `const child = spawn("node", ["-e", "setInterval(() => {}, 1000)"], { stdio: "inherit" });\n` +
+    `writeFileSync(${JSON.stringify(`${pids}.part`)}, JSON.stringify([process.pid, child.pid]));\n` +
+    `renameSync(${JSON.stringify(`${pids}.part`)}, ${JSON.stringify(pids)});\n` +
+    "setInterval(() => {}, 1000);\n"
+  );
+}
+
+function running(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Those of `pids` still running once an orphan's new parent has had time to reap it. */
+async function leftRunning(pids: number[]): Promise<number[]> {
+  for (let tries = 0; tries < 100 && pids.some(running); tries += 1) await Bun.sleep(20);
+  return pids.filter(running);
+}
+
+const MINUTES_10 = 10 * 60 * 1000;
+const HOURS_24 = 24 * 60 * 60 * 1000;
+
+// The last row starts the binary as the SDK does under Node, which this runtime runs too.
+test.each([
+  ["validate", validate, MINUTES_10, "10 minutes", process.versions.bun],
+  ["check", check, HOURS_24, "24 hours", process.versions.bun],
+  ["list", listBudgets, MINUTES_10, "10 minutes", undefined],
+] as const)(
+  "a binary that never exits is ended and %s rejects naming it",
+  async (verb, call, limit, said, bun) => {
+    const dir = scratch();
+    const pids = join(dir, "pids");
+    const binary = standIn(dir, neverExiting(pids));
+    const versions = Object.getOwnPropertyDescriptor(process, "versions") ?? {};
+    let started: number[] = [];
+    jest.useFakeTimers();
+    try {
+      Object.defineProperty(process, "versions", {
+        ...versions,
+        value: { ...process.versions, bun },
+      });
+      const refusal = rejection(call({ cwd: dir, binary }), OnebudgetspecError);
+      Object.defineProperty(process, "versions", versions);
+      while (!existsSync(pids)) Bun.sleepSync(5);
+      started = JSON.parse(readFileSync(pids, "utf8"));
+      jest.advanceTimersByTime(limit - 1);
+      expect(started.filter(running)).toEqual(started);
+      jest.advanceTimersByTime(1);
+      const refused = await refusal;
+      expect(running(started[0] ?? 0)).toBe(false);
+      expect(refused.exitCode).toBeNull();
+      expect(refused.message).toContain(`${binary} ${verb} --json`);
+      expect(refused.message).toContain(`did not finish within ${said}`);
+    } finally {
+      Object.defineProperty(process, "versions", versions);
+      jest.useRealTimers();
+    }
+    expect(await leftRunning(started)).toEqual([]);
+  },
+);
+
+test("under Node, a refusal keeps its message and a binary that never exits is ended", async () => {
+  const dir = scratch();
+  writeFileSync(join(dir, "budgets.yaml"), "schema_version: 1\nbudgets: nope\n");
+  const built = await Bun.build({
+    entrypoints: [join(ROOT, "sdks", "typescript", "src", "index.ts")],
+    outdir: dir,
+    target: "node",
+    naming: "sdk.mjs",
+  });
+  expect(built.success).toBe(true);
+  const pids = join(dir, "pids");
+  const binary = standIn(dir, neverExiting(pids));
+  writeFileSync(
+    join(dir, "drive.mjs"),
+    `import { existsSync } from "node:fs";
+import { mock } from "node:test";
+import { validate } from "./sdk.mjs";
+const refusal = (binary) => validate({ binary }).then(
+  () => "a resolved call",
+  (error) => ({ exitCode: error.exitCode, message: error.message }),
+);
+const invalid = await refusal(${JSON.stringify(builtBinary())});
+const absent = await refusal("./absent");
+mock.timers.enable({ apis: ["setTimeout"] });
+const overdue = refusal(${JSON.stringify(binary)});
+while (!existsSync("pids")) await new Promise(setImmediate);
+mock.timers.tick(${MINUTES_10});
+console.log(JSON.stringify([invalid, absent, await overdue]));
+`,
+  );
+  const ran = spawnSync("node", ["drive.mjs"], { cwd: dir, encoding: "utf8" });
+  expect(ran.status).toBe(0);
+  const [invalid, absent, overdue] = JSON.parse(ran.stdout);
+  expect(invalid).toEqual({ exitCode: 2, message: runCli(["validate"], dir).stderr.trim() });
+  expect(absent.message).toContain("cannot run ./absent");
+  expect(overdue.exitCode).toBeNull();
+  expect(overdue.message).toContain(`${binary} validate --json`);
+  expect(await leftRunning(JSON.parse(readFileSync(pids, "utf8")))).toEqual([]);
 });
 
 test("a binary that cannot run rejects", async () => {
