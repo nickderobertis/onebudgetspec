@@ -230,6 +230,65 @@ test.each([
   }
 });
 
+/** Have the SDK end processes as it does on Windows, each `taskkill` it starts running
+ * `program` instead: Windows can find its own before one on `PATH`. The commands asked for
+ * are added to `asked`. */
+function endingWith(program: string, asked: string[][]) {
+  const platform = Object.getOwnPropertyDescriptor(process, "platform") ?? {};
+  const start = Bun.spawn;
+  const spawned = spyOn(Bun, "spawn").mockImplementation(((
+    command: string[],
+    options: Parameters<typeof Bun.spawn>[1],
+  ) => {
+    if (command[0] !== "taskkill") return start(command, options);
+    asked.push(command);
+    return start([program, ...command.slice(1)], options);
+    // The overloads of `Bun.spawn` have no one signature an implementation can state.
+  }) as typeof Bun.spawn);
+  Object.defineProperty(process, "platform", { ...platform, value: "win32" });
+  return () => {
+    Object.defineProperty(process, "platform", platform);
+    spawned.mockRestore();
+  };
+}
+
+test.each([
+  ["is absent", undefined],
+  ["fails", "process.exit(1);\n"],
+  [
+    "never answers",
+    'const { renameSync, writeFileSync } = require("node:fs");\n' +
+      'const pid = require("node:path").join(__dirname, "pid");\n' +
+      'writeFileSync(pid + ".part", String(process.pid));\n' +
+      'renameSync(pid + ".part", pid);\n' +
+      "setInterval(() => {}, 1000);\n",
+  ],
+] as const)("where taskkill %s, the binary is still ended", async (_, source) => {
+  const dir = scratch();
+  const program = source === undefined ? join(dir, "absent") : standIn(dir, source);
+  const stalled = join(dir, "pid");
+  const asked: string[][] = [];
+  const restore = endingWith(program, asked);
+  const { binary, started, refused } = await overdue(
+    () => {},
+    () => existsSync(stalled),
+  ).finally(restore);
+  const [ended = 0, orphan = 0] = started;
+  expect(asked).toEqual([["taskkill", "/T", "/F", "/PID", String(ended)]]);
+  expect(refused.exitCode).toBeNull();
+  expect(refused.message).toContain(`${binary} validate --json`);
+  expect(await leftRunning([ended])).toEqual([]);
+  try {
+    process.kill(orphan, "SIGKILL");
+  } catch {
+    // Windows can end it with its parent; elsewhere it is this test's to end.
+  }
+  expect(await leftRunning(started)).toEqual([]);
+  if (existsSync(stalled)) {
+    expect(await leftRunning([Number(readFileSync(stalled, "utf8"))])).toEqual([]);
+  }
+});
+
 /** The SDK bundled for Node, by a process of its own: Bun 1.3.14 fails a second `Bun.build` in one
  * process, and a call after it can lose its output. */
 function sdkForNode(dir: string): string {
