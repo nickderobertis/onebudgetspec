@@ -306,10 +306,163 @@ function saved(saveResults: string | undefined): string[] {
   return path === undefined ? [] : [`--save-results=${path}`];
 }
 
+type Ended = { status: number | null; signal: string | null; stdout: string; stderr: string };
+
+/** A started process: `exited` settles once it has exited, `ended` once its output is read. */
+type Started = {
+  pid: number | undefined;
+  exited: Promise<unknown>;
+  ended: Promise<Ended>;
+  kill: () => void;
+};
+
+/**
+ * Start `program` through Bun's own API. On macOS, Bun can run its event loop before a spawn
+ * returns, and there `node:child_process` emits `exit` and `close` and drops the output of a
+ * child that exits at once, before its caller can listen (oven-sh/bun#45483). `Bun.spawn`
+ * holds both until they are read.
+ */
+function startInBun(program: string, argv: string[], cwd?: string, input?: string): Started {
+  const child = Bun.spawn([program, ...argv], {
+    ...(cwd === undefined ? {} : { cwd }),
+    env: process.env,
+    stdin: input === undefined ? "ignore" : Buffer.from(input),
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  const output = [new Response(child.stdout).text(), new Response(child.stderr).text()] as const;
+  return {
+    pid: child.pid,
+    exited: child.exited,
+    ended: Promise.all([...output, child.exited]).then(([stdout, stderr]) => ({
+      status: child.exitCode,
+      signal: child.signalCode,
+      stdout,
+      stderr,
+    })),
+    kill: () => child.kill("SIGKILL"),
+  };
+}
+
+function startInNode(program: string, argv: string[], cwd?: string, input?: string): Started {
+  const child =
+    input === undefined
+      ? spawn(program, argv, { cwd, stdio: ["ignore", "pipe", "pipe"] })
+      : spawn(program, argv, { cwd, stdio: ["pipe", "pipe", "pipe"] });
+  // A binary that exits before reading all of it closes the pipe; its status says why.
+  child.stdin?.on("error", () => {});
+  child.stdin?.end(input);
+  const stdout: Buffer[] = [];
+  const stderr: Buffer[] = [];
+  child.stdout.on("data", (chunk: Buffer) => stdout.push(chunk));
+  child.stderr.on("data", (chunk: Buffer) => stderr.push(chunk));
+  return {
+    pid: child.pid,
+    exited: new Promise((resolve) => child.on("exit", resolve)),
+    ended: new Promise((resolve, reject) => {
+      child.on("error", reject);
+      child.on("close", (status, signal) => {
+        resolve({
+          status,
+          signal,
+          stdout: Buffer.concat(stdout).toString("utf8"),
+          stderr: Buffer.concat(stderr).toString("utf8"),
+        });
+      });
+    }),
+    kill: () => {
+      child.kill("SIGKILL");
+      // Still open where a descendant outlives it, they would keep this process running.
+      child.stdout.destroy();
+      child.stderr.destroy();
+    },
+  };
+}
+
+function start(program: string, argv: string[], cwd?: string, input?: string): Started {
+  const startHere = process.versions.bun === undefined ? startInNode : startInBun;
+  return startHere(program, argv, cwd, input);
+}
+
+const MINUTE_MS = 60 * 1000;
+/** The verbs that start no program of the caller's and ask no provider. */
+const READING_VERBS: ReadonlySet<string | undefined> = new Set([
+  "validate",
+  "list",
+  "schema",
+  "record",
+]);
+/** How long a call waits for the binary before ending it. Every other verb can run a budget's
+ * command, a provider or a reporter, which may rightly take hours. */
+const READING_LIMIT = { ms: 10 * MINUTE_MS, said: "10 minutes" };
+const RUNNING_LIMIT = { ms: 24 * 60 * MINUTE_MS, said: "24 hours" };
+/** How long the host has to list or end processes, and an ended one to be seen to exit, before
+ * the call rejects regardless. */
+const KILL_GRACE_MS = 5_000;
+
+async function within<T>(waited: Promise<T>, ms: number): Promise<T | undefined> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const passed = new Promise<undefined>((resolve) => {
+    timer = setTimeout(() => resolve(undefined), ms);
+  });
+  try {
+    return await Promise.race([waited, passed]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** What the host's own `program` prints, or `undefined` where it is absent, fails or stalls.
+ * Never `spawnSync`: one that stalls would hold the caller's whole process, not only this call. */
+async function askHost(program: string, argv: string[]): Promise<string | undefined> {
+  try {
+    const asked = start(program, argv);
+    const ended = await within(asked.ended, KILL_GRACE_MS);
+    if (ended === undefined) asked.kill();
+    return ended?.status === 0 ? ended.stdout : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** The ids of every process under `pid`, or none where the host has no `ps` that lists them. */
+async function descendants(pid: number): Promise<number[]> {
+  const listed = (await askHost("ps", ["-A", "-o", "pid=", "-o", "ppid="])) ?? "";
+  const rows = Array.from(listed.matchAll(/^ *([1-9]\d*) +(\d+) *$/gm), (row) => ({
+    child: Number(row[1]),
+    of: Number(row[2]),
+  }));
+  const found = [pid];
+  for (const parent of found) {
+    for (const { child, of } of rows) if (of === parent) found.push(child);
+  }
+  return found.slice(1);
+}
+
+/** End `started` and all it started: the launcher runs the binary as a child of its own, which
+ * would outlive it. */
+async function endTree({ pid, kill }: Started): Promise<void> {
+  let under: number[] = [];
+  if (pid !== undefined && process.platform === "win32") {
+    await askHost("taskkill", ["/T", "/F", "/PID", String(pid)]);
+  } else if (pid !== undefined) {
+    under = await descendants(pid);
+  }
+  kill();
+  for (const child of under) {
+    try {
+      process.kill(child, "SIGKILL");
+    } catch {
+      // It has exited since it was listed.
+    }
+  }
+}
+
 /** Run the binary with `args` and resolve its stdout when it exits with one of `statuses`,
  * or reject with its message. `input` is written to its standard input; without it, the
- * binary reads none. */
-function run(
+ * binary reads none. A binary still running at its verb's limit is ended, with every process
+ * it started, and the call rejects naming the command. */
+async function run(
   binary: string | undefined,
   args: string[],
   cwd: string | undefined,
@@ -318,44 +471,33 @@ function run(
 ): Promise<string> {
   const [program, ...prefix] = resolveBinary(optionalString("binary", binary));
   optionalString("cwd", cwd);
-  return new Promise((resolve, reject) => {
-    const argv = [...prefix, ...args];
-    const child =
-      input === undefined
-        ? spawn(program, argv, { cwd, stdio: ["ignore", "pipe", "pipe"] })
-        : spawn(program, argv, { cwd, stdio: ["pipe", "pipe", "pipe"] });
-    if (input !== undefined) {
-      // A binary that exits before reading all of it closes the pipe; its status says why.
-      child.stdin?.on("error", () => {});
-      child.stdin?.end(input);
-    }
-    const stdout: Buffer[] = [];
-    const stderr: Buffer[] = [];
-    child.stdout.on("data", (chunk: Buffer) => stdout.push(chunk));
-    child.stderr.on("data", (chunk: Buffer) => stderr.push(chunk));
-    child.on("error", (error) => {
-      reject(
-        new OnebudgetspecError(`onebudgetspec: cannot run ${program}: ${error.message}`, null),
-      );
-    });
-    child.on("close", (status, signal) => {
-      if (status !== null && statuses.has(status)) {
-        resolve(Buffer.concat(stdout).toString("utf8"));
-        return;
-      }
-      const ended = signal === null ? `exited ${status}` : `was terminated by ${signal}`;
-      const message =
-        Buffer.concat(stderr).toString("utf8").trim() ||
-        `onebudgetspec: ${program} ${ended} with no message`;
-      const unavailable =
-        status === 2 ? unavailableIn(Buffer.concat(stdout).toString("utf8")) : undefined;
-      reject(
-        unavailable === undefined
-          ? new OnebudgetspecError(message, status)
-          : new HistoryUnavailableError(message, unavailable),
-      );
-    });
-  });
+  const argv = [...prefix, ...args];
+  const limit = READING_VERBS.has(args[0]) ? READING_LIMIT : RUNNING_LIMIT;
+  let started: Started;
+  let ended: Ended | undefined;
+  try {
+    started = start(program, argv, cwd, input);
+    ended = await within(started.ended, limit.ms);
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    throw new OnebudgetspecError(`onebudgetspec: cannot run ${program}: ${reason}`, null);
+  }
+  if (ended === undefined) {
+    await endTree(started);
+    await within(started.exited, KILL_GRACE_MS);
+    throw new OnebudgetspecError(
+      `onebudgetspec: ${[program, ...argv].join(" ")} did not finish within ${limit.said}, so it was killed`,
+      null,
+    );
+  }
+  const { status, signal, stdout, stderr } = ended;
+  if (status !== null && statuses.has(status)) return stdout;
+  const how = signal === null ? `exited ${status}` : `was terminated by ${signal}`;
+  const message = stderr.trim() || `onebudgetspec: ${program} ${how} with no message`;
+  const unavailable = status === 2 ? unavailableIn(stdout) : undefined;
+  throw unavailable === undefined
+    ? new OnebudgetspecError(message, status)
+    : new HistoryUnavailableError(message, unavailable);
 }
 
 /** Whether `value` is an RFC 3339 timestamp the binary reads, as the reports' `date-time`
