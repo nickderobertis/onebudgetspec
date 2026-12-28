@@ -6,7 +6,7 @@ use std::collections::HashMap;
 
 use onebudgetspec_core::history::{
     AnalysisSettings, Baseline, BudgetHistory, ChangeKind, History, LARGEST_RATIO, Noise,
-    PACK_FILE, Reading, Standing, analyse, pack_append,
+    PACK_FILE, Reading, Standing, analyse, expected_range, pack_append,
 };
 use onebudgetspec_core::testing::{
     BudgetScenario, Event, Generated, ReplayTimes, Replays, Scenario, Shape,
@@ -693,6 +693,11 @@ fn a_higher_confidence_widens_the_expected_range_and_a_higher_floor_raises_the_n
     let [default, lower] = [&default, &lower].map(|b| b.newest().unwrap().level().unwrap().clone());
     assert!((default.mean - lower.mean).abs() < 1e-9);
     assert!(lower.high - lower.low < default.high - default.low);
+
+    // The step analysed at the default confidence has, asked at the other, the range the
+    // analysis at that one gave it.
+    let asked = expected_range(default.mean, default.sd, 40, narrow.confidence);
+    assert!((asked.low - lower.low).abs() < 1e-9 && (asked.high - lower.high).abs() < 1e-9);
 
     let mut floored = AnalysisSettings::default();
     floored.noise_floor_percent = 20.0;

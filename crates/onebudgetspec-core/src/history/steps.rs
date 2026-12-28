@@ -366,15 +366,39 @@ pub(super) fn level_of(mean: f64, sd: f64, count: usize, settings: &AnalysisSett
     } else {
         (0.0, Noise::Zero)
     };
-    // A prediction interval: one new measurement falls in it with the stated confidence.
-    let n = real(count);
-    let half = student(1.0 - settings.confidence, count.saturating_sub(1))
-        * noise
-        * (1.0 + 1.0 / n).sqrt();
+    let ExpectedRange { low, high } = expected_range(mean, noise, count, settings.confidence);
     Level {
         mean,
         sd: noise,
         noise: kind,
+        low,
+        high,
+    }
+}
+
+/// Where one new measurement of a step is expected to fall.
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ExpectedRange {
+    /// The lower end.
+    pub low: f64,
+    /// The upper end.
+    pub high: f64,
+}
+
+/// The expected range of a step whose mean is `mean` and whose noise is `sd` over
+/// `measurements` distinct measurements, as a [`Step`](super::Step) states them: the
+/// prediction interval one new measurement falls in with `confidence`, a fraction strictly
+/// between 0 and 1, as [`AnalysisSettings::problem`] holds the setting to.
+///
+/// This is the one calculation of it. The TypeScript SDK's `expectedRange` follows it for
+/// browsers, and `sdks/typescript/tests/range.test.ts` fails when the two part.
+#[must_use]
+pub fn expected_range(mean: f64, sd: f64, measurements: usize, confidence: f64) -> ExpectedRange {
+    let n = real(measurements);
+    let half =
+        student(1.0 - confidence, measurements.saturating_sub(1)) * sd * (1.0 + 1.0 / n).sqrt();
+    ExpectedRange {
         low: mean - half,
         high: mean + half,
     }

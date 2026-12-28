@@ -79,6 +79,29 @@ files) and `set` (settings by dotted path, as `{"analysis.min_noise_ratio": 4}`)
   and a failed write throws, and none of them writes anything. It never reads a budgets file or judges the value; `onebudgetspec
   check` does. Every budget's command also gets its id in `ONEBUDGETSPEC_BUDGET_ID`.
 
+## The expected range, in a browser
+
+`@onebudgetspec/sdk/range` is a second entry that loads in a browser: it imports no Node
+module, reads no file and starts no process. A page that holds a budget's history can draw a
+step's expected range at any confidence:
+
+```ts
+import { expectedRange } from "@onebudgetspec/sdk/range";
+
+const { low, high } = expectedRange(budget.steps[0], 0.95);
+```
+
+- `expectedRange(step: {mean, sd, measurements}, confidence: number)` → `{low, high}`: the
+  range one new measurement falls in with that confidence. `step` is any baseline step a
+  history document holds, passed as it is. At the confidence the document was made with, the
+  answer is the step's own `low` and `high`, to within floating-point rounding. `confidence`
+  is a fraction strictly between 0 and 1; anything else throws a `RangeError` naming it.
+
+It is the calculation `onebudgetspec` itself judges by, and the SDK's tests hold the two to
+the same answers.
+
+## Statuses, binary and types
+
 Exit statuses `0` (within), `1` (over) and `3` (a measurement errored) all resolve with the
 report, since the verdicts are in it. Status `2`, an invalid invocation or budgets file,
 rejects with an `OnebudgetspecError` carrying the CLI's own message and `exitCode` `2`. A

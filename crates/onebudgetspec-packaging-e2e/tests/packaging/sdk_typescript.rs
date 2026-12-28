@@ -3,7 +3,8 @@
 //! conformance case and prints the schema through that launcher, with type declarations a
 //! consumer compiles against; and a measurement written in JavaScript reports through it to
 //! that launcher's check. Every history call answers the shared history questions as the
-//! binary does, and its types are among those the consumer compiles against.
+//! binary does, and its types are among those the consumer compiles against. So are those of
+//! `@onebudgetspec/sdk/range`, which gives the ranges the launcher reports.
 
 use std::fs;
 use std::path::Path;
@@ -22,6 +23,7 @@ const HISTORY: &str = r#"
 import { readFileSync, readdirSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
 import * as sdk from "@onebudgetspec/sdk";
+import { expectedRange } from "@onebudgetspec/sdk/range";
 
 const cwd = process.argv[1];
 const widgets = "example.test/owner/widgets";
@@ -38,6 +40,18 @@ const walk = (directory) => {
   }
 };
 walk(out);
+for (const confidence of [0.9, 0.997]) {
+  const { steps } = await sdk.historyBudget("build-seconds", { cwd, unit: widgets, set: { "analysis.confidence": confidence } });
+  if (steps.length === 0) throw Error("no baseline step to compare");
+  for (const step of steps) {
+    const { low, high } = expectedRange(step, confidence);
+    // range.test.ts states why the two may differ by this share of the range's width.
+    const allowed = 1e-10 * (step.high - step.low);
+    if (!(Math.abs(low - step.low) <= allowed && Math.abs(high - step.high) <= allowed)) {
+      throw Error(`expected range drift at ${confidence}: ${JSON.stringify({ step, low, high })}`);
+    }
+  }
+}
 console.log(JSON.stringify({
   refresh,
   list: await sdk.historyList({ cwd, ...window }),
@@ -126,10 +140,14 @@ import {
   historyExport,
   type HistoryIndex,
 } from "@onebudgetspec/sdk";
+import { expectedRange } from "@onebudgetspec/sdk/range";
 
 const ranked: HistoryList = await historyList({ units: ["owner/repo"], states: ["worse"], sort: "name", limit: 10 });
 const story: HistoryBudget = await historyBudget("a", { unit: "owner/repo", since: new Date() });
 const exported: HistoryIndex = await historyExport({ out: "export", changes: [["owner/repo", "pull/1"]] });
+const drawn: { low: number; high: number }[] = story.steps.map((step) => expectedRange(step, 0.95));
+const baseline = ranked.rows[0]?.baseline;
+console.log(drawn, baseline ? expectedRange(baseline, 0.95).high : undefined);
 console.log(ranked.rows[0]?.change?.noise_ratio, story.points[0]?.samples, exported.exported_changes);
 
 const history: RollingHistory = { schema_version: 1, repository: "owner/repo", base_ref: "main", runs: [] };

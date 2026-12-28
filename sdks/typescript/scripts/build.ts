@@ -1,12 +1,13 @@
 // Build the SDK into dist/ without dist/ ever being absent or holding a partial file.
 //
 // `bun run build` (nx `sdk-typescript:build`, and scripts/build-dist.sh's `sdk-typescript`
-// arm, which the packaging journeys drive) bundles src/index.ts and emits its declarations
-// into a fresh staging directory, then renames each file over its dist/ counterpart and
-// removes what the new build no longer has. A rename replaces a file in one step, so a task
-// importing dist/index.js while another rebuilds it, as `github-workflows:budgets` does
-// beside the packaging journeys, reads either the old build or the new one. Windows can refuse
-// to replace a file while another process has it open, so a refused rename is tried again.
+// arm, which the packaging journeys drive) bundles src/index.ts for Node and src/range.ts for
+// a browser and emits their declarations into a fresh staging directory, then renames each
+// file over its dist/ counterpart and removes what the new build no longer has. A rename
+// replaces a file in one step, so a task importing dist/index.js while another rebuilds it, as
+// `github-workflows:budgets` does beside the packaging journeys, reads either the old build or
+// the new one. Windows can refuse to replace a file while another process has it open, so a
+// refused rename is tried again.
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
@@ -65,6 +66,19 @@ mkdirSync(cache, { recursive: true });
 const stage = mkdtempSync(join(cache, "sdk-build-"));
 try {
   run([process.execPath, "build", "src/index.ts", "--outdir", stage, "--target", "node"]);
+  // Left external, a Node module stays an import tests/build.test.ts finds; for a browser, Bun
+  // would otherwise put a polyfill in its place.
+  run([
+    process.execPath,
+    "build",
+    "src/range.ts",
+    "--outdir",
+    stage,
+    "--target",
+    "browser",
+    "--external",
+    "node:*",
+  ]);
   const tsc = join(dirname(require.resolve("typescript/package.json")), "bin", "tsc");
   run([process.execPath, tsc, "-p", "tsconfig.build.json", "--outDir", stage]);
   const built = files(stage);

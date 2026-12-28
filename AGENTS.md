@@ -74,11 +74,16 @@ enforces it. A judged-lint suppression directive is the one exempt occurrence.
 
 <!-- llmlint: ignore-block[instruction_layer_localized] The three SDKs are documented here side by side by requirement: one place states each SDK's package, install, calls, binary order and owed tests so they can be compared, and nesting them would split that comparison across three files. -->
 Three, side by side; the Python and TypeScript SDKs run the binary and parse its JSON, and
-never reimplement or link the engine. Their models are generated from `onebudgetspec
-schema` (`sdks/python/generate.py`, `sdks/typescript/scripts/generate.ts`): `just generate`
-regenerates them, and each generator's `--check` runs under its project's `lint`. Statuses
-0, 1 and 3 return the report; 2 raises or rejects `OnebudgetspecError` with the CLI's message,
-as its `HistoryUnavailableError` where `history budget --json` printed `history-unavailable`.
+never reimplement or link the engine. The one exception is `expectedRange`
+(`sdks/typescript/src/range.ts`, the browser entry `@onebudgetspec/sdk/range`): a web page
+cannot run the binary, and a copy kept elsewhere could disagree with the check. It follows
+Rust's `history::expected_range`, the authority, and `sdks/typescript/tests/range.test.ts`
+holds it to the built binary's ranges; change the two together. Their models are generated
+from `onebudgetspec schema` (`sdks/python/generate.py`,
+`sdks/typescript/scripts/generate.ts`): `just generate` regenerates them, and each
+generator's `--check` runs under its project's `lint`. Statuses 0, 1 and 3 return the
+report; 2 raises or rejects `OnebudgetspecError` with the CLI's message, as its
+`HistoryUnavailableError` where `history budget --json` printed `history-unavailable`.
 
 - **Rust** — `onebudgetspec-core` (`cargo add onebudgetspec-core`): `load`, `select`,
   `check` (and `check_with`, which captures commands' output), `check_subjects` (and
@@ -141,7 +146,7 @@ as its `HistoryUnavailableError` where `history budget --json` printed `history-
   `historyShifts`, `historyChange`, `historyRefresh`, `historyRoll` and `historyExport`, each taking `config`
   and `set`, and `report`, which runs no binary. Binary: `binary`, `ONEBUDGETSPEC_BIN`, the resolved
   `@onebudgetspec/cli` launcher. Owes `sdks/typescript/tests/conformance.test.ts`,
-  `binary.test.ts`, `errors.test.ts`, `generator.test.ts`, `report.test.ts`, `comparison.test.ts`, `subjects.test.ts`, `record.test.ts`, `config.test.ts`, `history.test.ts` (every history call over `conformance/history`), `readme.test.ts` (the README's TypeScript options), `build.test.ts` (a rebuild never empties `dist`) and the
+  `binary.test.ts`, `errors.test.ts`, `generator.test.ts`, `report.test.ts`, `comparison.test.ts`, `subjects.test.ts`, `record.test.ts`, `config.test.ts`, `history.test.ts` (every history call over `conformance/history`), `range.test.ts` (`expectedRange` against the binary's ranges), `readme.test.ts` (the README's TypeScript options), `build.test.ts` (a rebuild never empties `dist`; the range entry holds no Node import) and the
   `sdk_typescript.rs` journey.
 
 A new conformance case must use only flags both SDK runners parse; each fails on any other.
@@ -202,7 +207,7 @@ each entry's files under `host/*/files`, which stay the bytes CI saved and `biom
 - `crates/onebudgetspec-packaging-e2e/tests/packaging/cli_wheel.rs` — the wheel's binary checks a case exactly as the cargo build does; the sequential native release builder installs wheel, npm and Cargo products, drives a real check, and proves payload reuse.
 - `crates/onebudgetspec-packaging-e2e/tests/packaging/npm_launcher.rs` — the launcher runs its carrier like the cargo build, and refuses a missing, broken or killed one.
 - `crates/onebudgetspec-packaging-e2e/tests/packaging/sdk_python.rs` — the SDK wheel pins `onebudgetspec-cli` at the workspace version, and installed beside it answers a conformance case through every call, `check_subjects` included, typed; a Python runner's `report` reaches that binary's check, and its samples, measured time and link a saved report and run; every history call answers the shared history questions as the binary does.
-- `crates/onebudgetspec-packaging-e2e/tests/packaging/sdk_typescript.rs` — the SDK tarball takes `@onebudgetspec/cli` as an optional dependency at the workspace version, answers a conformance case through every call beside the launcher, and type-checks a consumer; a JavaScript runner's `report` reaches the launcher's check, and its samples, measured time and link a saved report and run; every history call answers the shared history questions as the binary does.
+- `crates/onebudgetspec-packaging-e2e/tests/packaging/sdk_typescript.rs` — the SDK tarball takes `@onebudgetspec/cli` as an optional dependency at the workspace version, answers a conformance case through every call beside the launcher, and type-checks a consumer; a JavaScript runner's `report` reaches the launcher's check, and its samples, measured time and link a saved report and run; every history call answers the shared history questions as the binary does; `@onebudgetspec/sdk/range` gives the launcher's ranges.
 <!-- llmlint: ignore-end[instruction_layer_localized] -->
 
 ## Commits, releases, and merging
